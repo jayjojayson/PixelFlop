@@ -194,8 +194,8 @@ fn every_filter_runs_at_defaults_and_limits() {
         filters::apply(f.id, &PixelBuf::filled(1, 1, RED), &d, RED, BLUE);
         filters::apply(f.id, &PixelBuf::new(5, 3), &d, RED, BLUE);
     }
-    // Das Testbild liegt schon im sendefähigen Farbbereich.
-    unchanged.retain(|i| *i != "ntsc");
+    // Das Testbild liegt schon im sendefähigen Farbbereich, und „Foto entwickeln“ beginnt neutral.
+    unchanged.retain(|i| !["ntsc", "develop"].contains(i));
     assert!(unchanged.is_empty(), "ohne Wirkung: {unchanged:?}");
 }
 

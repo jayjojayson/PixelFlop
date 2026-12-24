@@ -12,14 +12,14 @@ Diese Seite sagt offen, was PixelFlop kann und was noch fehlt.
 | Einstellungsebenen | 16: Helligkeit/Kontrast, Tonwerte, Kurven, Belichtung, Dynamik, Farbton/Sättigung, Farbbalance, Schwarzweiß, Fotofilter, Kanalmixer, Farbtabelle (`.cube`), Umkehren, Tontrennung, Schwellenwert, Verlaufsumsetzung, Selektive Farbe |
 | Weitere Korrekturen | Tiefen/Lichter, Tonwertangleichung, Auto-Farbton, -Kontrast und -Farbe |
 | Ebenenstile | Schlagschatten, Schatten nach innen, Schein nach außen und innen, Kante, Glanz, Farb-, Verlaufs- und Musterüberlagerung, Kontur |
-| Filter | 121 in 13 Gruppen, mit Vorschau im Bild |
+| Filter | 123 in 13 Gruppen, mit Vorschau im Bild |
 | Auswahl | Farbbereich, Kante verfeinern, Maskierungsmodus, Erweitern, Verkleinern, Rahmen, Abrunden, weiche Kante, als Kanal speichern |
 | Transformieren | Skalieren, Drehen, Verzerren, Perspektive, genaue Werte |
 | Vektoren und Text | Formebenen mit Verlauf und gestrichelter Kontur, Arbeitspfad, Punkt- und Absatztext, Text in Form umwandeln |
 | Farbe | RGB und CMYK mit 8 oder 16 Bit je Kanal, ICC-Profile lesen, zuweisen, umwandeln und einbetten, Farbproof mit Farbumfang-Warnung, Druckauszüge |
 | Aktionen | Befehle, Filter, Korrekturen, Auswahlen, Ebenen- und Größenänderungen aufzeichnen und abspielen, als Datei sichern, Stapelverarbeitung für Ordner |
 | Protokoll | Alle Schritte anwählbar, Zahl einstellbar |
-| Öffnen | `.pixelflop`, PSD/PSB (RGB, CMYK, 8 und 16 Bit), PNG, JPEG, WebP, TIFF, BMP, GIF, ICO, TGA, QOI, PNM, HDR, EXR, DDS, Farbfeld, SVG |
+| Öffnen | `.pixelflop`, PSD/PSB (RGB, CMYK, 8 und 16 Bit), PNG, JPEG, WebP, TIFF, BMP, GIF, ICO, TGA, QOI, PNM, HDR, EXR, DDS, Farbfeld, SVG, Rohdaten von Kameras (DNG, CR2, CR3, NEF, ARW, RAF und weitere) |
 | Speichern | `.pixelflop` verlustfrei, PSD-Kopie mit Ebenen |
 | Exportieren | PNG, JPEG, WebP, TIFF, BMP, GIF, TGA, QOI, ICO; 16 Bit in PNG und TIFF, CMYK in JPEG und TIFF |
 | Oberfläche | Fünf Themes, Deutsch, Englisch, Französisch und Spanisch, Befehlssuche, Hilfslinien, Raster, Lineale, Einrasten |
@@ -52,6 +52,25 @@ Diese Seite sagt offen, was PixelFlop kann und was noch fehlt.
 | Ansicht und Protokoll | Hilfslinienlayout, Druckgröße, Ebene einpassen, Schnappschüsse |
 | Design | Eigene Farben, Schrift, Größen, Ecken und Abstände, speicherbare Designs, Hell und Dunkel wie im System |
 
+### Seit 0.2.3
+
+| Bereich | Umfang |
+|---|---|
+| Fotos | RAW-Entwicklung, Panorama, HDR aus einer Belichtungsreihe, Ebenen automatisch ausrichten und überblenden (auch Schärfe stapeln) |
+| Korrigieren | Korrekturpinsel, Objektivkorrektur mit Farbsäumen und Perspektive, Weitwinkelkorrektur |
+| Auswahl | Himmel, Fokusbereich, Haare und Fransen verfeinern |
+| Verformen | Inhaltsbasiert skalieren, Formgitter, perspektivisch verkrümmen, Fluchtpunkt mit Stempel in Perspektive |
+| Rechnen | Filtergalerie, Bildberechnungen, Kanalberechnungen |
+| Scans | Mehrere Fotos auf einmal freistellen und gerade ausrichten |
+| Anzeige | „Einfach“ für das Nötigste, „Experte“ für alles |
+| Automatisierung | Skripte, Befehlszeile und Assistent im Programm, MCP-Server für das offene Fenster |
+| Modelle | Lokal über Ollama oder LM Studio, online über OpenRouter, ChatGPT, Gemini und Claude, eigene Server; Bilder erzeugen, sofern der Dienst das kann |
+
+Der Assistent braucht einen eigenen Zugang zum gewählten Dienst, je nach Tarif kostet er Geld. PixelFlop schickt nur dann etwas an einen
+Dienst, wenn du eine Nachricht oder eine Bildbeschreibung absendest. Schlüssel liegen in einer Datei, die nur das eigene Benutzerkonto lesen darf.
+
+RAW-Dateien rechnet PixelFlop aus den Rohdaten, solange das Bild geöffnet ist. Danach bleibt das entwickelte Bild mit 16 Bit.
+
 „Motiv auswählen“ rechnet auf dem eigenen Rechner nach Farben und Kanten. Es findet abgesetzte Motive gut, unruhige Hintergründe weniger.
 Schnappschüsse gelten, solange das Bild geöffnet ist.
 
@@ -62,6 +81,8 @@ Unter Windows heißt das Programm für die Kommandozeile `pixelflop-cli.exe`.
 - PDN lässt sich nur lesen, nicht schreiben.
 - Einstellungsebenen stehen in PSD-Dateien nur im zusammengerechneten Bild.
 - OpenRaster, XCF, Krita und PDN sind nicht mit den Ursprungsprogrammen gegengeprüft.
+- Die RAW-Entwicklung ist mit einer selbst erzeugten DNG-Datei geprüft, noch nicht mit Dateien verschiedener Kameras.
+- Die Anbindung der Modelle ist mit einem nachgebauten Dienst geprüft, noch nicht mit echten Zugängen aller Anbieter.
 - Drucken ist noch nicht mit einem echten Drucker geprüft.
 - PSD und TIFF sind in RGB, CMYK, Lab und Graustufen mit der Bildanzeige von macOS gegengeprüft, bei RGB und Graustufen auch mit 32 Bit.
 

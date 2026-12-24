@@ -43,13 +43,23 @@ pub enum Op {
     Adjust(Adjustment),
     /// Tiefen, Lichter, Radius.
     ShadowsHighlights([f32; 3]),
+    /// Foto entwickeln, bei Kameradateien aus den Rohdaten.
+    Develop { v: Vec<f32>, #[serde(skip)] raw: Shared },
+    Gallery(Vec<crate::photo::Stage>),
+    Carve(crate::photo::Carve),
+    Calc(crate::photo::CalcSet),
 }
+use crate::photo::Shared;
 impl Op {
     pub fn name(&self) -> String {
         match self {
             Op::Filter { id, .. } => filters::find(id).map_or(id.as_str(), |f| t(f.de, f.en)).into(),
             Op::Adjust(a) => loc(a.name(de())).into(),
             Op::ShadowsHighlights(_) => t("Tiefen/Lichter", "Shadows/Highlights").into(),
+            Op::Develop { .. } => t("Foto entwickeln", "Develop Photo").into(),
+            Op::Gallery(_) => t("Filtergalerie", "Filter Gallery").into(),
+            Op::Carve(_) => t("Inhaltsbasiert skalieren", "Content-Aware Scale").into(),
+            Op::Calc(_) => t("Bildberechnungen", "Apply Image").into(),
         }
     }
     /// Rechnet auf der aktiven Ebene oder ihrer Maske.
@@ -62,6 +72,9 @@ impl Op {
                 Op::Filter { id, v } => filters::apply(id, &p, v, fg, bg),
                 Op::Adjust(a) => adjust::apply_to_pixels(&p, a),
                 Op::ShadowsHighlights([s, h, r]) => adjust::shadows_highlights(&p, *s, *h, *r),
+                Op::Develop { v, .. } => filters::apply("develop", &p, v, fg, bg),
+                Op::Gallery(s) => s.iter().filter(|s| s.on).fold(p, |p, s| filters::apply(&s.id, &p, &s.v, fg, bg)),
+                Op::Carve(_) | Op::Calc(_) => return None,
             };
             return g.set(&mut d, Mask::from_luma(&o)).then_some(d);
         }
@@ -69,6 +82,10 @@ impl Op {
             Op::Filter { id, v } => d.filter_active(id, v, fg, bg),
             Op::Adjust(a) => d.adjust_active(a),
             Op::ShadowsHighlights([s, h, r]) => d.map_active(|p| adjust::shadows_highlights(p, *s, *h, *r)),
+            Op::Develop { v, raw } => crate::photo::develop(&mut d, v, raw, fg, bg),
+            Op::Gallery(s) => s.iter().filter(|s| s.on).fold(false, |ok, s| d.filter_active(&s.id, &s.v, fg, bg) | ok),
+            Op::Carve(c) => c.run(&mut d),
+            Op::Calc(c) => c.run(&mut d),
         };
         ok.then_some(d)
     }
@@ -90,9 +107,17 @@ pub struct LiveOp {
     hist: Box<Hist>,
 }
 impl LiveOp {
+    /// Die Werte haben sich von außen geändert, die Vorschau rechnet neu.
+    pub fn touch(&mut self) {
+        self.job.stale = true;
+    }
+    pub fn busy(&self) -> bool {
+        self.job.running || self.job.stale
+    }
     pub fn new(op: Op, a: &App) -> Self {
         let d = a.d();
-        let target = d.and_then(|d| d.grey());
+        // Diese beiden brauchen die Ebene selbst, auch wenn gerade ihre Maske gewählt ist.
+        let target = d.and_then(|d| d.grey()).filter(|_| !matches!(&op, Op::Carve(_) | Op::Calc(_)) && !matches!(&op, Op::Develop { raw, .. } if raw.0.is_some()));
         let hist = d.and_then(|d| d.doc.active_layer().map(|l| adjust::histogram(&l.pixels, d.doc.selection.as_ref().map(|s| s.crop(l.rect(), 0)).as_ref())));
         Self { op, uid: d.map_or(0, |d| d.uid), step: d.map_or(0, |d| d.hist.current().id), show: true, job: Job { running: false, stale: true }, target, hist: Box::new(hist.unwrap_or([[0; 256]; 4])) }
     }
@@ -359,6 +384,7 @@ impl Dialog {
             Dialog::New { .. } | Dialog::Shortcuts => 560.0,
             Dialog::Print(_) => 590.0,
             Dialog::Style(_) => 500.0,
+            Dialog::Live(l) if matches!(l.op, Op::Develop { .. } | Op::Gallery(_)) => 520.0,
             Dialog::Palette { .. } | Dialog::Update => 480.0,
             Dialog::Prefs => 602.0,
             Dialog::Export(_) | Dialog::Profile { .. } | Dialog::Batch(_) | Dialog::BatchRun | Dialog::Unsaved { .. } | Dialog::Recovery { .. } | Dialog::About => 400.0,
@@ -450,7 +476,7 @@ impl App {
         if !popup && end == End::Open && self.dialog.is_none() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) && !matches!(dlg, Dialog::Recovery { .. }) {
                 end = End::Cancel;
-            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(dlg, Dialog::Shortcuts | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
+            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(dlg, Dialog::Ask(Ask::Make(_)) | Dialog::Shortcuts | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
                 end = End::Ok;
             }
         }
@@ -608,6 +634,8 @@ impl App {
             Dialog::Spot { index: None, name, color, solidity } => Step::Spot { name: name.clone(), color: *color, solidity: *solidity },
             Dialog::Style(s) => Step::Style(s.style.any().then(|| s.style.clone())),
             Dialog::Modify { kind, px } => Step::Modify { kind: *kind, px: *px },
+            // Die Pixel eines anderen Bilds lassen sich nicht mit aufzeichnen.
+            Dialog::Live(l) if matches!(&l.op, Op::Calc(c) if c.doc.is_some()) => return,
             Dialog::Live(l) => {
                 self.note_colors();
                 Step::Op(l.op.clone())
@@ -826,6 +854,14 @@ impl App {
                 let name = l.op.name();
                 if let Op::Filter { id, v } = &l.op {
                     self.last_filter = Some((id.clone(), v.clone()));
+                }
+                if let Op::Develop { v, raw } = &l.op {
+                    let v = v.clone();
+                    if raw.0.is_some() {
+                        if let Some(r) = self.by_uid(l.uid).and_then(|d| d.raw.as_mut()) {
+                            r.values = v;
+                        }
+                    }
                 }
                 let ready = l.show && !l.job.stale && !l.job.running;
                 if let Some(p) = self.by_uid(l.uid).filter(|_| ready).and_then(|d| d.preview.take()) {
@@ -1329,6 +1365,10 @@ impl App {
                             | slider(ui, t("Lichter abdunkeln", "Recover Highlights"), h, 0.0..=100.0, "%").changed()
                             | slider(ui, t("Radius", "Radius"), r, 1.0..=200.0, "px").changed()
                     }
+                    Op::Develop { v, raw } => self.develop_ui(ui, v, raw),
+                    Op::Gallery(s) => self.gallery_ui(ui, s),
+                    Op::Carve(c) => c.ui(ui),
+                    Op::Calc(c) => self.calc_ui(ui, c),
                 };
                 ui.horizontal(|ui| {
                     if ui.checkbox(&mut l.show, t("Vorschau", "Preview")).changed() {
@@ -1434,7 +1474,7 @@ impl App {
         let tab_id = Id::unique("prefs-tab");
         let mut tab: usize = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
         ui.horizontal(|ui| {
-            for (i, n) in [t("Allgemein", "General"), t("Design", "Design")].into_iter().enumerate() {
+            for (i, n) in [t("Allgemein", "General"), t("Design", "Design"), t("KI", "AI")].into_iter().enumerate() {
                 if ui.selectable_label(tab == i, n).clicked() {
                     tab = i;
                 }
@@ -1442,7 +1482,11 @@ impl App {
         });
         ui.data_mut(|d| d.insert_temp(tab_id, tab));
         ui.add_space(2.0);
-        if tab == 0 { self.prefs_general(ui) } else { self.prefs_design(ui) }
+        match tab {
+            0 => self.prefs_general(ui),
+            1 => self.prefs_design(ui),
+            _ => self.prefs_ai(ui),
+        }
         let e = close_button(ui);
         if e != End::Open {
             self.set.save();
@@ -1494,6 +1538,7 @@ impl App {
     }
     fn prefs_general(&mut self, ui: &mut Ui) {
         section(ui, t("Oberfläche", "Interface"));
+        field(ui, t("Anzeige", "View Mode"), |ui| self.view_choice(ui));
         field(ui, t("Sprache", "Language"), |ui| {
             let mut l = lang();
             if choice(ui, "lang", &mut l, &Lang::ALL.map(|l| (l, l.name())), 120.0) {
@@ -1561,11 +1606,11 @@ impl App {
         };
         let first = words.first().cloned().unwrap_or_default();
         let mut list: Vec<(bool, String, String, Hit)> = vec![];
-        for x in Tool::ALL {
+        for x in Tool::ALL.iter().filter(|x| self.shows_tool(**x)) {
             list.push((false, x.name().into(), x.key().into(), Hit::T(*x)));
         }
         for c in Cmd::all() {
-            if has || !c.needs_doc() {
+            if self.shows(c) && (has || !c.needs_doc()) {
                 // Im Menü steht das Theme unter „Theme“, hier braucht der Name den Zusammenhang.
                 let n = if let Cmd::SetTheme(x) = c { format!("Theme {}", x.name()) } else { c.name() };
                 list.push((false, n, c.shortcut_text(), Hit::C(c)));

@@ -88,6 +88,29 @@ extras! {
     PrintSize, false, "Druckgröße", "Print Size";
     NextDoc, false, "Nächstes Bild", "Next Image";
     PrevDoc, false, "Voriges Bild", "Previous Image";
+    Simple, false, "Einfache Anzeige", "Simple View";
+    Expert, false, "Expertenanzeige", "Expert View";
+    Assistant, false, "Assistent und Befehlszeile", "Assistant and Command Line";
+    Scripts, false, "Skripte", "Scripts";
+    Develop, false, "Foto entwickeln …", "Develop Photo…";
+    Gallery, false, "Filtergalerie …", "Filter Gallery…";
+    Carve, false, "Inhaltsbasiert skalieren …", "Content-Aware Scale…";
+    Puppet, false, "Formgitter", "Puppet Warp";
+    PerspWarp, false, "Perspektivisch verkrümmen", "Perspective Warp";
+    Vanish, false, "Fluchtpunkt", "Vanishing Point";
+    AutoAlign, false, "Ebenen automatisch ausrichten …", "Auto-Align Layers…";
+    AutoBlend, false, "Ebenen automatisch überblenden …", "Auto-Blend Layers…";
+    Panorama, false, "Panorama aus Bildern …", "Panorama from Images…";
+    Hdr, false, "HDR aus Belichtungsreihe …", "HDR from Exposures…";
+    ApplyImage, false, "Bildberechnungen …", "Apply Image…";
+    Calculations, false, "Kanalberechnungen …", "Calculations…";
+    SplitScans, false, "Fotos aus Scan freistellen und gerade ausrichten", "Crop and Straighten Photos from Scan";
+    Sky, true, "Himmel auswählen", "Select Sky";
+    Focus, true, "Fokusbereich auswählen", "Select Focus Area";
+    Hair, true, "Haare und Fransen verfeinern", "Refine Hair and Fringes";
+    MakeImage, false, "Bild erzeugen …", "Generate Image…";
+    MakeFill, false, "Auswahl mit Beschreibung füllen …", "Fill Selection from Description…";
+    MakeChange, false, "Bild nach Beschreibung ändern …", "Change Image from Description…";
 }
 impl Extra {
     pub fn shortcut(self) -> Option<(Modifiers, Key)> {
@@ -103,12 +126,18 @@ impl Extra {
             Extra::Lock => (c, Key::Slash),
             Extra::LayerAbove => (Modifiers::ALT, Key::CloseBracket),
             Extra::LayerBelow => (Modifiers::ALT, Key::OpenBracket),
+            Extra::Assistant => (Modifiers::NONE, Key::F2),
+            Extra::Scripts => (Modifiers::NONE, Key::F3),
             _ => return None,
         })
     }
     /// Lässt laufende Modi in Ruhe.
     pub fn quiet(self) -> bool {
-        matches!(self, Extra::FitLayer | Extra::PrintSize)
+        matches!(self, Extra::FitLayer | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts)
+    }
+    /// Geht auch ohne offenes Bild.
+    pub fn free(self) -> bool {
+        matches!(self, Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::MakeImage | Extra::Panorama | Extra::Hdr)
     }
 }
 
@@ -128,6 +157,8 @@ pub enum Ask {
     Defringe { px: f32 },
     Guides(GuideGrid),
     Comp { name: String },
+    Make(crate::generate::Make),
+    Photo(crate::photo::PhotoAsk),
 }
 impl Ask {
     pub fn title(&self) -> &'static str {
@@ -137,6 +168,8 @@ impl Ask {
             Ask::Defringe { .. } => t("Rand entfernen", "Defringe"),
             Ask::Guides(_) => t("Hilfslinienlayout", "Guide Layout"),
             Ask::Comp { .. } => t("Neue Ebenenkomposition", "New Layer Comp"),
+            Ask::Make(m) => m.title(),
+            Ask::Photo(p) => p.title(),
         }
     }
 }
@@ -420,6 +453,8 @@ impl App {
                 let (w, h) = (img.w, img.h);
                 let e = (w.min(h) as i32 / 50).max(1);
                 let m = segment::object(&img, &segment::frame(w, h, img.rect().expand(-e)));
+                // Haare und feine Kanten nachziehen.
+                let m = segment::matte(&m, &img, (w.min(h) as f32 / 90.0).clamp(2.0, 40.0));
                 if m.is_blank() {
                     self.toast(t("Hier war kein Motiv zu erkennen.", "No subject was found."));
                     return;
@@ -510,6 +545,15 @@ impl App {
                     self.zoom_to(per_inch / dpi.max(1.0), None);
                 }
             }
+            Extra::Simple => self.set_simple(true),
+            Extra::Expert => self.set_simple(false),
+            Extra::Assistant => self.open_assist(0),
+            Extra::Scripts => self.open_assist(1),
+            Extra::Develop | Extra::Gallery | Extra::Carve | Extra::Puppet | Extra::PerspWarp | Extra::Vanish | Extra::AutoAlign | Extra::AutoBlend | Extra::Panorama | Extra::Hdr | Extra::ApplyImage | Extra::Calculations | Extra::SplitScans | Extra::Sky
+            | Extra::Focus | Extra::Hair => self.photo_cmd(x),
+            Extra::MakeImage => self.ask_make(crate::generate::Mode::New),
+            Extra::MakeFill => self.ask_make(crate::generate::Mode::Fill),
+            Extra::MakeChange => self.ask_make(crate::generate::Mode::Change),
             Extra::NextDoc | Extra::PrevDoc => {
                 let n = self.docs.len();
                 self.cur = if x == Extra::NextDoc { (self.cur + 1) % n } else { (self.cur + n - 1) % n };
@@ -535,6 +579,8 @@ impl App {
 
     pub fn ask_ui(&mut self, ui: &mut Ui, a: &mut Ask) -> End {
         match a {
+            Ask::Make(m) => return self.make_ui(ui, m),
+            Ask::Photo(p) => return self.photo_ask_ui(ui, p),
             Ask::Fade { opacity, blend } => {
                 slider(ui, t("Deckkraft", "Opacity"), opacity, 0.0..=100.0, "%");
                 field(ui, t("Modus", "Mode"), |ui| _ = blend_combo(ui, "fade-blend", blend, false, 160.0));
@@ -569,6 +615,8 @@ impl App {
     pub fn ask_done(&mut self, a: Ask) {
         let title = a.title();
         match a {
+            Ask::Make(m) => self.make_start(m),
+            Ask::Photo(p) => self.photo_ask_done(p),
             Ask::Fade { opacity, blend } => {
                 let Some(old) = self.d().and_then(|d| d.hist.pos.checked_sub(1).map(|p| d.hist.entries[p].doc.clone())) else { return };
                 self.edit_pixels(title, |d, _| d.fade(&old, opacity / 100.0, blend));

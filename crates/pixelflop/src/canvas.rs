@@ -542,6 +542,7 @@ impl App {
                 };
                 PaintKind::History(Arc::new(o.pixels.crop(l.rect().translate(-o.x, -o.y))))
             }
+            Tool::Stamp | Tool::Heal if self.opt.in_plane && self.d().is_some_and(|d| d.plane.is_some()) => self.clone_in_plane(l, p, tool == Tool::Heal)?,
             Tool::Stamp | Tool::Heal => {
                 let Some(from) = self.clone_from else {
                     self.toast(t("Zuerst mit gedrückter Alt-Taste eine Quelle anklicken.", "Alt-click a source first."));
@@ -563,8 +564,12 @@ impl App {
     pub fn start_paint(&mut self, p: P, pressure: f32, line: bool) {
         self.finish_modes();
         let tool = self.tool;
+        if tool == Tool::Correct && !self.aim_correction() {
+            return;
+        }
+        let erase = tool == Tool::Correct && self.ctx.input(|i| i.modifiers.alt);
         let brush = self.opt.brush(tool);
-        let mask = self.d().is_some_and(|d| d.grey().is_some());
+        let mask = tool != Tool::Correct && self.d().is_some_and(|d| d.grey().is_some());
         let mut track = Box::new(actions::Stroke { tool: format!("{tool:?}"), brush: brush.clone(), set: self.opt.paint_set(), mask, offset: None, points: vec![] });
         let (fg, bg) = (self.fg, self.bg);
         let name = tool.name().to_string();
@@ -580,6 +585,7 @@ impl App {
                 [v, v, v, 255]
             };
             let (kind, color) = match tool {
+                Tool::Correct => (PaintKind::Brush, if erase { [0, 0, 0, 255] } else { [255; 4] }),
                 Tool::Brush => (PaintKind::Brush, grey(fg)),
                 Tool::Pencil => (PaintKind::Pencil, grey(fg)),
                 Tool::Mixer => {
@@ -747,7 +753,10 @@ impl App {
         d.touch_all();
         self.last_paint = Some((d.uid, pt.last));
         self.note_colors();
-        actions::note(Step::Paint(pt.track));
+        // Striche in Perspektive hängen an der Fläche dieses Bilds und lassen sich nicht übertragen.
+        if !(self.opt.in_plane && self.plane_off.is_some() && matches!(self.tool, Tool::Stamp | Tool::Heal)) {
+            actions::note(Step::Paint(pt.track));
+        }
     }
 
     // ---- Transformieren ----
@@ -1579,7 +1588,7 @@ impl App {
             }
             Tool::Stamp | Tool::Heal if m.alt => {
                 self.clone_from = Some(p);
-                self.clone_off = None;
+                (self.clone_off, self.plane_off) = (None, None);
                 self.toast(t("Quelle gesetzt.", "Source set."));
             }
             x if x.paints() => self.start_paint(p, force, m.shift),

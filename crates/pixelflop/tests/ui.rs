@@ -17,6 +17,9 @@ use pixelflop_core::shape::{ShapeKind, ShapeSpec};
 use pixelflop_core::text::TextSpec;
 use std::sync::Once;
 
+#[path = "../../pixelflop-core/tests/common/dng.rs"]
+mod dng;
+
 type H = Harness<'static, App>;
 
 fn home() {
@@ -1395,4 +1398,352 @@ fn own_designs_change_colors_font_and_shape() {
     h.state_mut().run(Cmd::SetTheme(Theme::Modern));
     h.run_steps(2);
     assert_eq!((h.state().set.theme, h.state().set.follow_system), (Theme::Modern, false));
+}
+
+#[test]
+fn simple_view_shows_only_the_essentials() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Blaue Stunde.pixelflop".into(), None, "Öffnen");
+    settle(&mut h);
+    h.state_mut().set_tool(Tool::Pen);
+    h.run_steps(2);
+    assert!(h.query_by_label("Kanäle").is_some());
+    h.state_mut().run(Cmd::X(Extra::Simple));
+    h.run_steps(3);
+    assert_eq!(h.state().tool, Tool::Brush);
+    assert!(h.query_by_label("Kanäle").is_none() && h.query_by_label("Korrekturen").is_none() && h.query_by_label("Ebenen").is_some());
+    shot(&mut h, "einfach");
+    // Kürzel verborgener Befehle und Werkzeuge ruhen, die übrigen gehen weiter.
+    let key = |h: &mut H, key: Key, modifiers: Modifiers| {
+        h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        h.run_steps(2);
+    };
+    key(&mut h, Key::L, Modifiers::COMMAND);
+    assert!(h.state().dialog.is_none());
+    key(&mut h, Key::P, Modifiers::NONE);
+    assert_eq!(h.state().tool, Tool::Brush);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    assert!(h.state().d().unwrap().doc.selection.is_some());
+    h.get_by_label("Filter").click();
+    h.run_steps(3);
+    shot(&mut h, "einfach-menu");
+    assert!(h.query_by_label_contains("Mosaikeffekt").is_some() && h.query_by_label_contains("Kunstfilter").is_none());
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.state_mut().run(Cmd::X(Extra::Expert));
+    h.run_steps(3);
+    assert!(h.query_by_label("Kanäle").is_some());
+}
+
+#[test]
+fn assistant_window_and_its_settings() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Blaue Stunde.pixelflop".into(), None, "Öffnen");
+    settle(&mut h);
+    h.state_mut().run(Cmd::X(Extra::Assistant));
+    h.run_steps(3);
+    let waited = |h: &mut H| {
+        let start = std::time::Instant::now();
+        while h.state().help.busy() && start.elapsed().as_secs() < 60 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!h.state().help.busy());
+    };
+    for c in ["/add_shape shape=star rect=[1100,120,260,260] fill=#ffd23f", "/gaussian Radius=2", "/view_image max_size=300", "Mach das Foto wärmer"] {
+        h.state_mut().assist_send(c);
+        waited(&mut h);
+    }
+    let n = h.state().d().unwrap().doc.layers.len();
+    let bad: Vec<&str> = h.state().help.lines.iter().filter_map(|l| if let pixelflop::assist::Line::Error(e) = l { Some(e.as_str()) } else { None }).collect();
+    // Der Filter passt nicht auf eine Form, und für die Frage fehlt hier ein Modell.
+    assert_eq!((n, bad.len()), (3, 2), "{bad:?}");
+    let n = steps(&h);
+    // Das Eingabefeld nimmt Text und die Eingabetaste an.
+    h.get_by_label("Nachricht").focus();
+    h.run_steps(2);
+    h.get_by_label("Nachricht").type_text("/NewLayer");
+    h.run_steps(2);
+    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    waited(&mut h);
+    assert_eq!(steps(&h), n + 1);
+    shot(&mut h, "assistent");
+    h.state_mut().run(Cmd::X(Extra::Scripts));
+    h.run_steps(3);
+    h.get_by_label("Ausführen").click();
+    h.run_steps(2);
+    waited(&mut h);
+    shot(&mut h, "skripte");
+    h.state_mut().set.ai.provider = pixelflop::ai::Provider::Claude;
+    h.state_mut().set.ai.painter = pixelflop::ai::Provider::OpenRouter;
+    h.state_mut().open_prefs(2);
+    h.run_steps(3);
+    shot(&mut h, "einstellungen-ki");
+    h.state_mut().dialog = None;
+    h.state_mut().run(Cmd::SelAll);
+    h.state_mut().run(Cmd::X(Extra::MakeFill));
+    h.run_steps(3);
+    shot(&mut h, "erzeugen");
+}
+
+// ---- Fotos und Auswahl aus 0.2.3 ----
+
+fn live(h: &mut H) {
+    settle(h);
+    for _ in 0..400 {
+        h.step();
+        let busy = matches!(&h.state().dialog, Some(pixelflop::dialogs::Dialog::Live(l)) if l.busy());
+        if !busy {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(3);
+}
+fn ok(h: &mut H, name: &str) {
+    h.get_by_label(name).click();
+    h.run_steps(3);
+    settle(h);
+}
+fn flat(h: &H) -> PixelBuf {
+    let d = h.state().d().unwrap();
+    d.comp.flatten(&d.doc)
+}
+fn diff(a: &PixelBuf, b: &PixelBuf) -> f64 {
+    assert_eq!((a.w, a.h), (b.w, b.h));
+    a.data.iter().zip(&b.data).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.data.len() as f64
+}
+
+#[test]
+fn raw_file_opens_in_the_develop_dialog() {
+    use pixelflop::dialogs::{Dialog, Op};
+    let mut h = app(Theme::Dark);
+    let dir = std::env::temp_dir().join(format!("pixelflop-raw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("IMG_1.dng");
+    let pic = scene();
+    let pic = pixelflop_core::compose::Compositor::default().flatten(&pic);
+    let lin = |v: u8| (v as f32 / 255.0).powf(2.2) * 0.6;
+    std::fs::write(&f, dng::dng(800, 500, 1, |x, y| { let c = pic.get(x as i32 * 2, y as i32 * 2); [lin(c[0]), lin(c[1]), lin(c[2])] })).unwrap();
+    h.state_mut().open_path(f);
+    settle(&mut h);
+    live(&mut h);
+    assert!(matches!(&h.state().dialog, Some(Dialog::Live(l)) if matches!(&l.op, Op::Develop { raw, .. } if raw.0.is_some())));
+    shot(&mut h, "foto-entwickeln");
+    let before = flat(&h);
+    if let Some(Dialog::Live(l)) = &mut h.state_mut().dialog {
+        if let Op::Develop { v, .. } = &mut l.op {
+            v[2] += 1.0;
+        }
+        l.touch();
+    }
+    live(&mut h);
+    ok(&mut h, "Anwenden");
+    let d = h.state().d().unwrap();
+    assert_eq!((d.doc.depth, steps(&h)), (16, 2));
+    let after = flat(&h);
+    let mean = |p: &PixelBuf| p.data.iter().map(|v| *v as f64).sum::<f64>() / p.data.len() as f64;
+    assert!(mean(&after) > mean(&before) + 10.0, "{} {}", mean(&before), mean(&after));
+    // Beim nächsten Mal stehen dieselben Werte wieder da.
+    let was = h.state().d().unwrap().raw.as_ref().unwrap().values.clone();
+    x(&mut h, pixelflop::more::Extra::Develop);
+    assert!(matches!(&h.state().dialog, Some(Dialog::Live(l)) if matches!(&l.op, Op::Develop { v, .. } if *v == was)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn gallery_carve_and_calculations() {
+    use pixelflop::dialogs::{Dialog, Op};
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    on_background(&mut h);
+    let before = flat(&h);
+    x(&mut h, Extra::Gallery);
+    if let Some(Dialog::Live(l)) = &mut h.state_mut().dialog {
+        if let Op::Gallery(s) = &mut l.op {
+            s.push(pixelflop::photo::Stage { id: "gaussian".into(), v: vec![3.0], on: true });
+        }
+        l.touch();
+    }
+    live(&mut h);
+    shot(&mut h, "foto-galerie");
+    ok(&mut h, "Anwenden");
+    assert!(steps(&h) == 2 && diff(&flat(&h), &before) > 0.05, "{} {}", steps(&h), diff(&flat(&h), &before));
+    x(&mut h, Extra::Develop);
+    live(&mut h);
+    shot(&mut h, "foto-entwickeln-ebene");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    x(&mut h, Extra::ApplyImage);
+    live(&mut h);
+    shot(&mut h, "foto-bildberechnungen");
+    ok(&mut h, "Anwenden");
+    assert_eq!(steps(&h), 3);
+    x(&mut h, Extra::Calculations);
+    shot(&mut h, "foto-kanalberechnungen");
+    ok(&mut h, "OK");
+    assert_eq!(h.state().d().unwrap().doc.channels.len(), 1);
+    x(&mut h, Extra::Carve);
+    if let Some(Dialog::Live(l)) = &mut h.state_mut().dialog {
+        if let Op::Carve(c) = &mut l.op {
+            c.w = 80.0;
+        }
+        l.touch();
+    }
+    live(&mut h);
+    shot(&mut h, "foto-skalieren");
+    ok(&mut h, "Anwenden");
+    let d = &h.state().d().unwrap().doc;
+    assert_eq!((d.width, d.height), (1280, 1000));
+}
+
+#[test]
+fn puppet_perspective_warp_and_vanishing_point() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    on_background(&mut h);
+    let start = flat(&h);
+    x(&mut h, Extra::Puppet);
+    click(&mut h, [200.0, 800.0]);
+    click(&mut h, [1400.0, 800.0]);
+    drag(&mut h, &[[800.0, 500.0], [820.0, 420.0], [840.0, 340.0]], Modifiers::NONE);
+    shot(&mut h, "foto-formgitter");
+    assert!(h.state_mut().canvas_key(Key::Enter, Modifiers::NONE));
+    h.run_steps(2);
+    assert!(steps(&h) == 2 && diff(&flat(&h), &start) > 1.0);
+    h.state_mut().run(Cmd::Undo);
+    h.run_steps(2);
+    on_background(&mut h);
+    x(&mut h, Extra::PerspWarp);
+    h.get_by_label("Fläche anbauen").click();
+    h.run_steps(2);
+    shot(&mut h, "foto-flaechen");
+    h.state_mut().cancel_warp();
+    h.run_steps(2);
+    assert!(diff(&flat(&h), &start) == 0.0);
+    // Neue Ebene mit Muster in Perspektive legen
+    h.state_mut().run(Cmd::NewLayer);
+    let mut p = PixelBuf::filled(400, 200, [250, 210, 60, 255]);
+    (0..200).for_each(|y| (0..400).for_each(|x| if (x / 40 + y / 40) % 2 == 0 { p.set(x, y, [30, 60, 120, 255]) }));
+    h.state_mut().edit("Muster", |d, _| {
+        d.active_mut().unwrap().pixels = std::sync::Arc::new(p);
+        true
+    });
+    x(&mut h, Extra::Vanish);
+    drag(&mut h, &[[1280.0, 250.0], [1280.0, 330.0], [1280.0, 400.0]], Modifiers::NONE);
+    drag(&mut h, &[[800.0, 500.0], [700.0, 520.0]], Modifiers::NONE);
+    shot(&mut h, "foto-fluchtpunkt");
+    h.get_by_label("Übernehmen").click();
+    h.run_steps(3);
+    assert!(h.state().warp.is_none() && h.state().d().unwrap().plane.is_some());
+    // Der Stempel folgt danach der Fläche.
+    h.state_mut().opt.in_plane = true;
+    tool(&mut h, Tool::Stamp);
+    h.state_mut().clone_from = Some([600.0, 520.0]);
+    let n = steps(&h);
+    let was = flat(&h);
+    drag(&mut h, &[[1150.0, 520.0], [1200.0, 530.0]], Modifiers::NONE);
+    shot(&mut h, "foto-stempel");
+    assert!(steps(&h) == n + 1 && diff(&flat(&h), &was) > 0.0);
+}
+
+#[test]
+fn layers_are_aligned_and_blended() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    let all = pixelflop_core::compose::Compositor::default().flatten(&scene());
+    let cut = |x: i32, y: i32| all.crop(pixelflop_core::buffer::IRect::from_size(x, y, 900, 800));
+    let d = Document::from_layers(900, 800, 72.0, vec![Layer::raster("Links", cut(100, 100), 0, 0), Layer::raster("Rechts", cut(500, 140), 0, 0)]);
+    h.state_mut().add_doc(d, "Reihe".into(), None, "Neu");
+    h.run_steps(3);
+    x(&mut h, Extra::AutoAlign);
+    assert!(h.state().dialog.is_none());
+    let ids: Vec<_> = h.state().d().unwrap().doc.layers.iter().map(|l| l.id).collect();
+    h.state_mut().dm().unwrap().doc.selected = ids;
+    x(&mut h, Extra::AutoAlign);
+    shot(&mut h, "foto-ausrichten");
+    ok(&mut h, "OK");
+    let l = &h.state().d().unwrap().doc.layers[1];
+    assert!((l.x - 400).abs() <= 2 && (l.y - 40).abs() <= 2, "{} {}", l.x, l.y);
+    let ids: Vec<_> = h.state().d().unwrap().doc.layers.iter().map(|l| l.id).collect();
+    h.state_mut().dm().unwrap().doc.selected = ids;
+    x(&mut h, Extra::AutoBlend);
+    ok(&mut h, "OK");
+    let d = &h.state().d().unwrap().doc;
+    assert!(d.layers.len() == 3 && !d.layers[0].visible && d.layers[2].visible && d.layers[2].pixels.w > 1250);
+    // Dasselbe aus Dateien
+    let dir = std::env::temp_dir().join(format!("pixelflop-pano-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = vec![];
+    for (i, x) in [100, 500].iter().enumerate() {
+        let f = dir.join(format!("p{i}.pixelflop"));
+        let d = Document::from_layers(900, 800, 72.0, vec![Layer::raster("B", cut(*x, 100), 0, 0)]);
+        std::fs::write(&f, pixelflop_core::io::project::encode(&d).unwrap()).unwrap();
+        files.push(f);
+    }
+    h.state_mut().combine_files(files.clone(), pixelflop::photo::PhotoAsk::Panorama { crop: true });
+    settle(&mut h);
+    assert!(h.state().docs.len() == 2 && h.state().d().unwrap().doc.width > 1250);
+    shot(&mut h, "foto-panorama");
+    h.state_mut().combine_files(vec![files[0].clone(), files[0].clone()], pixelflop::photo::PhotoAsk::Hdr { align: false, ghosts: true });
+    settle(&mut h);
+    assert_eq!((h.state().docs.len(), h.state().d().unwrap().doc.depth), (3, 32));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn adjustment_brush_paints_its_mask() {
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    on_background(&mut h);
+    let was = px(&h, 600, 900);
+    tool(&mut h, Tool::Correct);
+    drag(&mut h, &[[500.0, 900.0], [600.0, 900.0], [900.0, 900.0]], Modifiers::NONE);
+    shot(&mut h, "foto-korrekturpinsel");
+    let d = &h.state().d().unwrap().doc;
+    assert!(d.layers.len() == 4 && matches!(d.active_layer().unwrap().kind, LayerKind::Adjustment(_)));
+    let light = px(&h, 600, 900);
+    assert!(light[2] > was[2] + 8, "{was:?} {light:?}");
+    // Ein zweiter Strich bleibt auf derselben Ebene, Alt nimmt weg.
+    drag(&mut h, &[[500.0, 900.0], [600.0, 900.0], [900.0, 900.0]], Modifiers::ALT);
+    assert_eq!(h.state().d().unwrap().doc.layers.len(), 4);
+    assert!(px(&h, 600, 900)[2] < light[2]);
+    h.state_mut().opt.correct = 6;
+    drag(&mut h, &[[500.0, 200.0], [600.0, 200.0]], Modifiers::NONE);
+    assert_eq!(h.state().d().unwrap().doc.layers.len(), 5);
+}
+
+#[test]
+fn sky_focus_hair_and_scans() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    for e in [Extra::Sky, Extra::Hair] {
+        x(&mut h, e);
+        settle(&mut h);
+        assert!(h.state().d().unwrap().doc.selection.is_some(), "{e:?}");
+        shot(&mut h, &format!("foto-{e:?}"));
+    }
+    let mut p = PixelBuf::filled(900, 600, [250, 250, 248, 255]);
+    let mut put = |x0: i32, y0: i32, w: i32, he: i32| {
+        for y in 0..he {
+            for x in 0..w {
+                let v = pixelflop_core::filters::rnd(x / 9, y / 9, 5);
+                p.set(x0 + x, y0 + y, [(40.0 + v * 150.0) as u8, 90, (150.0 - v * 90.0) as u8, 255]);
+            }
+        }
+    };
+    put(60, 70, 330, 240);
+    put(500, 260, 300, 260);
+    h.state_mut().add_doc(Document::from_layers(900, 600, 72.0, vec![Layer::raster("Scan", p, 0, 0)]), "Scan".into(), None, "Neu");
+    h.run_steps(3);
+    x(&mut h, Extra::SplitScans);
+    settle(&mut h);
+    assert_eq!(h.state().docs.len(), 4);
+    let w = h.state().docs[2].doc.width;
+    assert!((w as i32 - 330).abs() < 12, "{w}");
 }

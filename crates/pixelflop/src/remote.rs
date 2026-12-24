@@ -18,8 +18,8 @@ use std::time::Duration;
 
 pub type Res<T> = Result<T, String>;
 
-pub struct Remote {
-    pub app: App,
+pub struct Remote<'a> {
+    pub app: &'a mut App,
 }
 
 #[derive(Clone)]
@@ -28,17 +28,14 @@ pub struct SaveOpts {
     pub overwrite: bool,
 }
 
-impl Default for Remote {
-    fn default() -> Self {
-        Self::new()
-    }
+/// Das Programm ohne Fenster. Liest die Einstellungen, schreibt sie aber nie.
+pub fn headless() -> App {
+    App::new(&Context::default(), Settings { check_updates: false, ..Settings::load() })
 }
 
-impl Remote {
-    pub fn new() -> Self {
-        // Liest die Einstellungen des Programms, schreibt sie aber nie.
-        let set = Settings { check_updates: false, ..Settings::load() };
-        Self { app: App::new(&Context::default(), set) }
+impl<'a> Remote<'a> {
+    pub fn on(app: &'a mut App) -> Self {
+        Self { app }
     }
     /// Wartet auf Hintergrundarbeit und laufende Schritte.
     fn wait(&mut self) {

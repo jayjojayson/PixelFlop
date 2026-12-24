@@ -78,6 +78,10 @@ pub struct App {
     /// Quelle für Kopierstempel und Reparaturpinsel, dazu der Versatz des ersten Strichs.
     pub clone_from: Option<[f32; 2]>,
     pub clone_off: Option<[f32; 2]>,
+    /// Versatz des Stempels in den Koordinaten der Fluchtpunktfläche.
+    pub plane_off: Option<[f32; 2]>,
+    /// Ebene, die der Korrekturpinsel gerade bemalt: Dokument, Ebene, Korrektur.
+    pub corr: Option<(u64, u64, usize)>,
     pub last_paint: Option<(u64, [f32; 2])>,
     pub ruler: Option<([f32; 2], [f32; 2])>,
     pub dialog: Option<Dialog>,
@@ -108,7 +112,17 @@ pub struct App {
     /// Schwebt der offene Dialog über dem Bild?
     pub floating: bool,
     pub next: Option<crate::dialogs::After>,
-    tx: Sender<(String, Done)>,
+    /// Aufrufe von Assistent, Skripten und MCP-Clients.
+    pub calls: std::collections::VecDeque<crate::bridge::Call>,
+    /// Aufruf, der auf eine Erlaubnis wartet.
+    pub asked: Option<crate::bridge::Call>,
+    calling: bool,
+    pub live: Option<crate::bridge::Live>,
+    pub keys: crate::ai::Keys,
+    pub help: crate::assist::Assist,
+    /// Bild, das gerade erzeugt wird.
+    pub making: Option<crate::bridge::Stop>,
+    pub tx: Sender<(String, Done)>,
     rx: Receiver<(String, Done)>,
 }
 
@@ -141,6 +155,8 @@ impl App {
             text_sel: None,
             clone_from: None,
             clone_off: None,
+            plane_off: None,
+            corr: None,
             last_paint: None,
             ruler: None,
             dialog: None,
@@ -164,6 +180,13 @@ impl App {
             old_backups: vec![],
             floating: false,
             next: None,
+            calls: Default::default(),
+            asked: None,
+            calling: false,
+            live: None,
+            keys: crate::ai::Keys::load(),
+            help: Default::default(),
+            making: None,
             tx,
             rx,
         }
@@ -185,6 +208,7 @@ impl App {
             self.open_path(f);
         }
         self.update_startup();
+        self.sync_live();
     }
 
     pub fn d(&self) -> Option<&Doc> {
@@ -331,6 +355,13 @@ impl App {
     pub fn pump(&mut self) {
         self.drain();
         self.actions_tick();
+        // `Remote::wait` ruft diese Stelle auch mitten in einem Aufruf auf.
+        if !self.calling {
+            self.calling = true;
+            self.asked_tick();
+            self.calls_tick();
+            self.calling = false;
+        }
     }
 
     fn window_title(&self) -> String {
@@ -396,6 +427,7 @@ impl eframe::App for App {
         crate::panels::color::begin(self.d().map(|d| &d.doc.color));
         self.shortcuts(&ctx);
         self.layout(ui);
+        self.assist_ui(&ctx);
         self.dialogs(&ctx);
         if let (Some(inks), Some(d)) = (crate::panels::color::changed(), self.dm()) {
             d.doc.color.inks = inks;
@@ -413,6 +445,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         (self.set.fg, self.set.bg) = (self.fg, self.bg);
         self.set.save();
+        self.live = None;
         self.leave();
     }
     fn clear_color(&self, _v: &Visuals) -> [f32; 4] {

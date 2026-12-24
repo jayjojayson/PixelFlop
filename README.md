@@ -8,10 +8,12 @@ Menüs, Werkzeuge und Tastenkürzel liegen dort, wo man sie aus der Bildbearbeit
 ![PixelFlop im Theme Dark](docs/bilder/dark.jpg)
 
 - Ebenen, Masken, 16 Einstellungsebenen, Ebenenstile, Smartobjekte, Formen und Text
-- 58 Werkzeuge und 121 Filter mit Vorschau im Bild
+- 59 Werkzeuge und 123 Filter mit Vorschau im Bild, Anzeige „Einfach“ oder „Experte“
+- RAW-Entwicklung, Panorama, HDR, Korrekturpinsel und Auswahl von Motiv, Himmel und Schärfe
 - Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
 - RGB, CMYK, Lab und Graustufen, bis 32 Bit je Kanal, Farbprofile und Farbproof
-- Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden, Kommandozeile und MCP-Server
+- Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden, Skripte, Kommandozeile und MCP-Server
+- Assistent mit lokalem oder Online-Modell nach Wahl (Ollama, LM Studio, OpenRouter, ChatGPT, Gemini, Claude)
 - Fünf Themes: Dark, Light, Lite, Lite Dark und Modern
 - Eigene Farben, Schrift und Maße für die Oberfläche
 - Deutsch, Englisch, Französisch und Spanisch

@@ -23,6 +23,8 @@ rfd = "0.18"
 rayon = "1"
 directories = "6"
 sys-locale = "0.3"
+ureq = "3.6"
+rhai = { version = "1.27", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30", default-features = false }

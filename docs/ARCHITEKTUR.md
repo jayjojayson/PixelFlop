@@ -32,6 +32,10 @@ Der Kern kennt weder Fenster noch Oberfläche. Deshalb ist er ohne Bildschirm te
 | `selection` | Rechteck, Ellipse, Lasso, Zauberstab, weiche Kante, Erweitern, Farbbereich |
 | `paint` | Pinsel, Radierer, Stempel, Reparatur, Abwedeln, Wischen, Verlauf, Füllen |
 | `text` / `shape` | Bearbeitbare Text- und Formebenen, die bei Bedarf gerastert werden |
+| `photo` / `io::raw` | RAW-Dateien lesen und entwickeln, Objektiv- und Weitwinkelkorrektur |
+| `stitch` | Aufnahmen ausrichten und überblenden, Panorama, HDR |
+| `segment` / `scans` | Motiv, Himmel, Schärfe und Haare finden, Fotos auf einem Scan erkennen |
+| `mesh` / `carve` / `calc` | Formgitter und Flächen, inhaltsbasiertes Skalieren, Bild- und Kanalberechnungen |
 | `transform` | Skalieren, Drehen, Spiegeln, freies Transformieren, Bild- und Arbeitsflächengröße |
 | `history` | Protokoll mit Rückgängig und Wiederholen |
 | `io` | `.pixelflop`, PSD (lesen und schreiben) sowie PNG, JPEG, WebP, TIFF, BMP, GIF und weitere |
@@ -50,6 +54,29 @@ Pixeldaten liegen hinter `Arc`. Ein Protokollschritt kopiert deshalb nur die Ebe
 
 Eine Aktion ist eine Liste von Schritten (`actions` in der Oberfläche). Beim Abspielen läuft je Bild der Oberfläche höchstens ein
 Schritt, der nächste wartet auf dessen Hintergrundarbeit. Aktionen nutzen dieselben Befehle wie Menü und Dialoge.
+
+### Befehle von außen und Assistent
+
+Kommandozeile, MCP-Server, Skripte und Assistent benutzen dieselbe Werkzeugliste (`mcp`, `remote`). Damit kann keiner etwas, das
+die anderen nicht können.
+
+| Modul | Aufgabe |
+|---|---|
+| `cli` / `mcp` | Kommandozeile und MCP-Server, auf Wunsch unsichtbar mit eigenen Bildern |
+| `bridge` | Verbindung eines MCP-Servers zum offenen Fenster, nur auf diesem Rechner und mit zufälligem Schlüssel |
+| `script` | Skripte (Rhai), ohne eigenen Zugriff auf Netz oder Programme |
+| `ai` / `assist` / `generate` | Anbieter, Gespräch mit Werkzeugen, Bilder erzeugen |
+
+Dateizugriffe des Modells bestätigt der Benutzer. Schlüssel stehen in `keys.json` neben den Einstellungen, lesbar nur für das eigene Konto.
+
+### Anzeige „Einfach“
+
+`simple` enthält die Listen der sichtbaren Werkzeuge, Menüs und Paneele. Ausgeblendete Befehle und Kürzel ruhen, gelöscht wird nichts.
+
+### Fremde Lizenz
+
+RAW-Dateien liest die Bibliothek `rawler` (LGPL-2.1), unverändert von crates.io. PixelFlop selbst steht unter MIT mit offenem Quelltext, jeder
+kann das Programm also mit einer geänderten Fassung der Bibliothek neu bauen. Die Lizenztexte liegen den Paketen bei.
 
 ## 2. Oberfläche und Darstellung (`pixelflop`)
 

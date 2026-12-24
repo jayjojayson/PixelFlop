@@ -54,6 +54,7 @@ tools! {
     Pencil, Pencil, "B", "Buntstift", "Pencil", "Malt harte Pixelkanten", "Paints with hard pixel edges";
     ColorReplace, ColorReplace, "B", "Farbe ersetzen", "Color Replacement", "Ersetzt Farbton und Sättigung, die Helligkeit bleibt", "Replaces hue and saturation, keeps brightness";
     Mixer, Mixer, "B", "Mischpinsel", "Mixer Brush", "Vermischt die Farbe des Pinsels mit der im Bild", "Mixes the brush color with the colors in the image";
+    Correct, Correct, "B", "Korrekturpinsel", "Adjustment Brush", "Malt eine Korrektur ins Bild, Alt nimmt sie wieder weg; die Werte ändert das Paneel Eigenschaften", "Paints an adjustment into the image, Alt removes it; change its values in the Properties panel";
     Stamp, Stamp, "S", "Kopierstempel", "Clone Stamp", "Alt-Klick setzt die Quelle, dann malen", "Alt-click sets the source, then paint";
     PatternStamp, PatternStamp, "S", "Musterstempel", "Pattern Stamp", "Malt mit dem Muster aus der Optionsleiste", "Paints with the pattern from the options bar";
     HistoryBrush, HistoryBrush, "Y", "Protokollpinsel", "History Brush", "Malt den im Protokoll markierten Stand zurück", "Paints back the state marked in the history";
@@ -96,7 +97,7 @@ pub const GROUPS: &[&[Tool]] = {
         &[Crop, PerspCrop, Slice],
         &[Eyedropper, Ruler, Note, Count],
         &[SpotHeal, Heal, Patch, ContentMove, RedEye],
-        &[Brush, Pencil, ColorReplace, Mixer],
+        &[Brush, Pencil, ColorReplace, Mixer, Correct],
         &[Stamp, PatternStamp],
         &[HistoryBrush],
         &[Eraser, EraserBg, EraserMagic],
@@ -117,12 +118,12 @@ pub const BREAKS: &[usize] = &[0, 3, 5, 13, 17];
 impl Tool {
     pub fn paints(self) -> bool {
         use Tool::*;
-        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Stamp | PatternStamp | HistoryBrush | Eraser | EraserBg | Blur | Sharpen | Smudge | Liquify | Dodge | Burn | Sponge)
+        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Correct | Stamp | PatternStamp | HistoryBrush | Eraser | EraserBg | Blur | Sharpen | Smudge | Liquify | Dodge | Burn | Sponge)
     }
     /// Werkzeuge, die Deckung sammeln, können symmetrisch malen.
     pub fn mirrors(self) -> bool {
         use Tool::*;
-        matches!(self, Brush | Pencil | ColorReplace | PatternStamp | HistoryBrush | Eraser | Dodge | Burn | Sponge)
+        matches!(self, Brush | Pencil | ColorReplace | Correct | PatternStamp | HistoryBrush | Eraser | Dodge | Burn | Sponge)
     }
     pub fn has_brush(self) -> bool {
         self.paints() || self == Tool::QuickSelect
@@ -209,6 +210,10 @@ pub struct ToolOpts {
     pub area_format: Format,
     /// Verrechnung neuer Formen und Pfade mit dem Bestehenden.
     pub path_op: Option<BoolOp>,
+    /// Welche Korrektur der Korrekturpinsel aufträgt.
+    pub correct: usize,
+    /// Stempel und Reparaturpinsel folgen der Fläche aus „Fluchtpunkt“.
+    pub in_plane: bool,
 }
 
 impl Default for ToolOpts {
@@ -218,6 +223,7 @@ impl Default for ToolOpts {
         brushes.insert(Tool::Brush, b(24.0, 0.8, 1.0, 1.0));
         brushes.insert(Tool::Pencil, b(4.0, 1.0, 1.0, 1.0));
         brushes.insert(Tool::ColorReplace, b(40.0, 0.6, 1.0, 1.0));
+        brushes.insert(Tool::Correct, b(150.0, 0.2, 1.0, 1.0));
         brushes.insert(Tool::Eraser, b(40.0, 0.8, 1.0, 1.0));
         brushes.insert(Tool::Stamp, b(50.0, 0.4, 1.0, 1.0));
         brushes.insert(Tool::Heal, b(40.0, 0.6, 1.0, 1.0));
@@ -283,6 +289,8 @@ impl Default for ToolOpts {
             board_color: Some([255; 4]),
             area_format: Format::Png,
             path_op: None,
+            correct: 0,
+            in_plane: false,
         }
     }
 }
@@ -302,6 +310,7 @@ pub struct PaintSet {
     pub bg_protect: bool,
     pub liquify: Liquify,
     pub symmetry: Symmetry,
+    pub correct: usize,
 }
 impl Default for PaintSet {
     fn default() -> Self {
@@ -323,12 +332,13 @@ impl ToolOpts {
             bg_protect: self.bg_protect,
             liquify: self.liquify,
             symmetry: self.symmetry,
+            correct: self.correct,
         }
     }
     pub fn use_paint_set(&mut self, s: &PaintSet) {
         (self.tone, self.saturate, self.aligned, self.all_layers, self.pattern) = (s.tone, s.saturate, s.aligned, s.all_layers, s.pattern);
         (self.mixer, self.bg_tolerance, self.bg_sample, self.bg_contiguous, self.bg_protect) = (s.mixer, s.bg_tolerance, s.bg_sample, s.bg_contiguous, s.bg_protect);
-        (self.liquify, self.symmetry) = (s.liquify, s.symmetry);
+        (self.liquify, self.symmetry, self.correct) = (s.liquify, s.symmetry, s.correct);
     }
     pub fn brush(&self, t: Tool) -> Brush {
         self.brushes.get(&t).cloned().unwrap_or_default()

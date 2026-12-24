@@ -3,6 +3,25 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.3] – 2026-12-24
+
+### Neu
+- **Assistent:** Ein Sprachmodell bearbeitet das offene Bild mit denselben Werkzeugen wie du, jeder Schritt lässt sich rückgängig machen. Zur Wahl stehen Claude, Gemini, ChatGPT, OpenRouter, lokale Modelle über Ollama oder LM Studio und eigene Server. Vor dem Öffnen, Speichern und Schließen von Dateien fragt das Programm nach.
+- **Kommandozeile im Programm:** Im Assistenten laufen Befehle mit vorangestelltem `/` sofort und ohne Modell. Der Befehl `pixelflop` lässt sich aus den Einstellungen für das Terminal einrichten.
+- **MCP im offenen Fenster:** Andere Programme können über den MCP-Server auf Wunsch im geöffneten Bild mitarbeiten.
+- **Skripte:** eigene Abläufe schreiben, sichern und ausführen, im Programm und mit `pixelflop run`.
+- **Bild erzeugen:** Bilder aus einer Beschreibung, Auswahl füllen und Bild ändern über den verbundenen Dienst.
+- **Anzeige „Einfach“ und „Experte“:** „Einfach“ zeigt nur die wichtigsten Werkzeuge, Menüs und Paneele. Umschalten in den Einstellungen oder unter Ansicht.
+- **RAW-Entwicklung:** Kameradateien und DNG öffnen und mit Weißabgleich, Licht, Klarheit, Schärfe, Rauschen und Objektivwerten entwickeln. Der Dialog geht auch bei normalen Ebenen.
+- **Auswahl:** Himmel, Fokusbereich, Haare und Fransen verfeinern. „Motiv auswählen“ trifft feine Kanten besser.
+- **Verformen:** inhaltsbasiert skalieren, Formgitter, perspektivisch verkrümmen und Fluchtpunkt. Stempel und Reparaturpinsel können der Fläche aus „Fluchtpunkt“ folgen.
+- **Mehrere Aufnahmen:** Ebenen automatisch ausrichten und überblenden, Panorama aus Bildern, HDR aus einer Belichtungsreihe.
+- **Korrekturpinsel:** malt eine Korrektur als Einstellungsebene ins Bild, die Werte bleiben änderbar.
+- **Filtergalerie:** mehrere Filter stapeln, umsortieren und gemeinsam in der Vorschau sehen.
+- **Bild- und Kanalberechnungen:** Ebenen, Kanäle und andere geöffnete Bilder miteinander verrechnen.
+- **Weitwinkelkorrektur**, dazu bei der Objektivkorrektur Farbsäume, Mittelpunkt der Vignette, Perspektive und Drehung.
+- **Scans:** mehrere Fotos auf einem Scan einzeln freistellen und gerade ausrichten.
+
 ## [0.2.2] – 2026-12-24
 
 ### Neu

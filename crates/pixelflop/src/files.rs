@@ -194,6 +194,7 @@ impl App {
             .add_filter(t("Alle Bildformate", "All image formats"), io::OPEN_EXT)
             .add_filter("PixelFlop", &["pixelflop"])
             .add_filter("PSD, PSB", &["psd", "psb"])
+            .add_filter(t("Rohdaten von Kameras", "Camera raw files"), io::raw::EXT)
             .add_filter("OpenRaster, Krita, XCF, PDN", &["ora", "kra", "xcf", "pdn"])
             .add_filter(t("Alle Dateien", "All files"), &["*"])
             .pick_files();
@@ -212,6 +213,9 @@ impl App {
         }
         let label = format!("{} {}", t("Öffne", "Opening"), file_name(&p));
         self.spawn(&label, move || {
+            if let Some(done) = crate::photo::open_raw(&p) {
+                return done;
+            }
             let r = io::open(&p);
             Box::new(move |a: &mut App| match r {
                 Ok(o) => {

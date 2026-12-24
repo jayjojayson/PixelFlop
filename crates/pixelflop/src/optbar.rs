@@ -73,6 +73,9 @@ impl App {
         icons::paint(ui.painter(), r, tool.icon(), k.accent2);
         ui.label(RichText::new(tool.name()).font(semibold(12.5)));
         vline(ui);
+        if self.set.simple && self.simple_options(ui) {
+            return;
+        }
         match tool {
             Tool::Move => {
                 ui.checkbox(&mut self.opt.auto_select, t("Automatisch auswählen", "Auto-Select"));
@@ -372,6 +375,7 @@ impl App {
                     self.pattern_picker(ui);
                 });
             }
+            Tool::Correct => self.correct_options(ui),
             Tool::Mixer => {
                 let [wet, load, mix] = &mut self.opt.mixer;
                 pct(ui, t("Nässe", "Wet"), wet);
@@ -426,8 +430,11 @@ impl App {
         if matches!(x, Tool::Stamp | Tool::Heal) {
             ui.checkbox(&mut self.opt.aligned, t("Ausgerichtet", "Aligned"));
             ui.checkbox(&mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
+            if self.d().is_some_and(|d| d.plane.is_some()) {
+                ui.checkbox(&mut self.opt.in_plane, t("In Perspektive", "In Perspective")).on_hover_text(t("Folgt der Fläche aus „Fluchtpunkt“", "Follows the plane from Vanishing Point"));
+            }
         }
-        if self.masking() {
+        if self.masking() && x != Tool::Correct {
             vline(ui);
             let channel = matches!(self.d().and_then(|d| d.grey()), Some(crate::doc::Grey::Channel(_)));
             ui.label(RichText::new(if channel { t("Ziel: Kanal", "Target: channel") } else { t("Ziel: Maske", "Target: mask") }).color(k.accent2).font(semibold(12.0)));

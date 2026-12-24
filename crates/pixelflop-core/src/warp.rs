@@ -1,9 +1,7 @@
 //! Verkrümmen: ein Netz aus 4×4 Punkten biegt ein Bild, dazwischen verläuft es als glatte Fläche.
 
-use crate::buffer::{IRect, PixelBuf};
-use crate::document::size_ok;
+use crate::buffer::PixelBuf;
 use crate::transform::{Homography, map};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Punkte zeilenweise, in Anteilen der Bildbreite und -höhe.
@@ -122,12 +120,6 @@ impl Warp {
     pub fn render(&self, src: &PixelBuf, place: &Homography) -> (PixelBuf, i32, i32) {
         const N: usize = 40;
         let (w, h) = (src.w as f32, src.h as f32);
-        let empty = (PixelBuf::default(), 0, 0);
-        if src.w == 0 || src.h == 0 {
-            return empty;
-        }
-        // Doppelt so fein rechnen und danach halbieren, das glättet die Ränder.
-        const F: f32 = 2.0;
         let grid: Vec<[f32; 2]> = (0..=N)
             .flat_map(|j| (0..=N).map(move |i| (i, j)))
             .map(|(i, j)| {
@@ -135,80 +127,6 @@ impl Warp {
                 map(place, [q[0] * w, q[1] * h])
             })
             .collect();
-        if grid.iter().flatten().any(|v| !v.is_finite()) {
-            return empty;
-        }
-        let lo = grid.iter().fold([f32::MAX; 2], |a, p| [a[0].min(p[0]), a[1].min(p[1])]);
-        let hi = grid.iter().fold([f32::MIN; 2], |a, p| [a[0].max(p[0]), a[1].max(p[1])]);
-        let r = IRect::new(lo[0].floor() as i32 - 1, lo[1].floor() as i32 - 1, hi[0].ceil() as i32 + 1, hi[1].ceil() as i32 + 1);
-        let (bw, bh) = (r.w() as usize * F as usize, r.h() as usize * F as usize);
-        if r.is_empty() || !size_ok(r.w() as u32, r.h() as u32) || !size_ok(bw as u32, bh as u32) {
-            return empty;
-        }
-        // Zu jedem feinen Punkt die Stelle im Ausgangsbild.
-        let local: Vec<[f32; 2]> = grid.iter().map(|p| [(p[0] - r.x0 as f32) * F, (p[1] - r.y0 as f32) * F]).collect();
-        let none = [f32::NAN; 2];
-        let mut at = vec![none; bw * bh];
-        const BAND: usize = 64;
-        at.par_chunks_mut(bw * BAND).enumerate().for_each(|(b, rows)| {
-            let (y0, y1) = (b * BAND, b * BAND + rows.len() / bw);
-            for j in 0..N {
-                for i in 0..N {
-                    let ids = [j * (N + 1) + i, j * (N + 1) + i + 1, (j + 1) * (N + 1) + i + 1, (j + 1) * (N + 1) + i];
-                    let uv = |k: usize| [(k % (N + 1)) as f32 / N as f32 * w, (k / (N + 1)) as f32 / N as f32 * h];
-                    for t in [[0, 1, 2], [0, 2, 3]] {
-                        let q = t.map(|k| local[ids[k]]);
-                        let c = t.map(|k| uv(ids[k]));
-                        let area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
-                        if area.abs() < 1e-9 {
-                            continue;
-                        }
-                        let min = |i: usize| q.iter().fold(f32::MAX, |a, p| a.min(p[i]));
-                        let max = |i: usize| q.iter().fold(f32::MIN, |a, p| a.max(p[i]));
-                        let ys = (min(1) - 0.5).floor().max(y0 as f32) as usize..=((max(1) + 0.5) as usize).min(y1 - 1);
-                        let xs = (min(0) - 0.5).floor().max(0.0) as usize..=((max(0) + 0.5) as usize).min(bw - 1);
-                        for y in ys {
-                            for x in xs.clone() {
-                                let p = [x as f32 + 0.5, y as f32 + 0.5];
-                                let e = |a: [f32; 2], b: [f32; 2]| ((b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1])) / area;
-                                let k = [e(q[1], q[2]), e(q[2], q[0]), e(q[0], q[1])];
-                                if k.iter().all(|v| *v >= -1e-4) {
-                                    rows[(y - y0) * bw + x] = [0, 1].map(|i| k[0] * c[0][i] + k[1] * c[1][i] + k[2] * c[2][i]);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
-        // Beim starken Verkleinern vorher herunterrechnen, sonst flimmert es.
-        let scale = ((r.w() as f32 / w).max(r.h() as f32 / h)).max(0.01);
-        let small = (scale < 0.6).then(|| crate::transform::resample(src, ((w * scale).ceil() as u32).max(1), ((h * scale).ceil() as u32).max(1), crate::transform::Resample::Bicubic));
-        let src = small.as_ref().unwrap_or(src);
-        let (kx, ky) = (src.w as f32 / w, src.h as f32 / h);
-        let f = F as usize;
-        let out = src.each(&|s| {
-            let mut o = s.plane_like(r.w() as u32, r.h() as u32);
-            o.rows(|y, row| {
-                for x in 0..row.len() {
-                    let mut c = [0f32; 4];
-                    for (a, b) in (0..f).flat_map(|b| (0..f).map(move |a| (a, b))) {
-                        let q = at[(y * f + b) * bw + x * f + a];
-                        if !q[0].is_nan() {
-                            let p = s.sample(q[0] * kx, q[1] * ky, true);
-                            for i in 0..3 {
-                                c[i] += p[i] * p[3];
-                            }
-                            c[3] += p[3];
-                        }
-                    }
-                    if c[3] > 0.0 {
-                        row.put(x, [c[0] / c[3], c[1] / c[3], c[2] / c[3], c[3] / (f * f) as f32]);
-                    }
-                }
-            });
-            o
-        });
-        (out, r.x0, r.y0)
+        crate::mesh::render_grid(src, N, N, &grid)
     }
 }

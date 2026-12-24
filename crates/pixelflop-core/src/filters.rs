@@ -123,7 +123,10 @@ filters! {
     "ripple", "Kräuseln", "Ripple", Distort, [p("Stärke", "Amount", -100.0, 100.0, 30.0, ""), p("Größe", "Size", 2.0, 60.0, 12.0, "px")];
     "zigzag", "Wellen", "ZigZag", Distort, [p("Stärke", "Amount", -100.0, 100.0, 20.0, "%"), p("Wellenkämme", "Ridges", 1.0, 20.0, 5.0, "")];
     "polar", "Polarkoordinaten", "Polar Coordinates", Distort, [p("Polar zu rechteckig", "Polar to Rectangular", 0.0, 1.0, 0.0, "bool")];
-    "lenscorrect", "Objektivkorrektur", "Lens Correction", Distort, [p("Verzerrung", "Distortion", -100.0, 100.0, 0.0, "%"), p("Farbrand", "Fringe", -20.0, 20.0, 0.0, "px"), p("Vignette", "Vignette", -100.0, 100.0, 0.0, "%")];
+    "lenscorrect", "Objektivkorrektur", "Lens Correction", Distort, [p("Verzerrung", "Distortion", -100.0, 100.0, 0.0, "%"), p("Farbrand", "Fringe", -20.0, 20.0, 0.0, "px"), p("Vignette", "Vignette", -100.0, 100.0, 0.0, "%"),
+        p("Mittelpunkt der Vignette", "Vignette Midpoint", -100.0, 100.0, 0.0, ""), p("Farbsaum Rot/Cyan", "Red/Cyan Fringe", -20.0, 20.0, 0.0, "px"), p("Farbsaum Blau/Gelb", "Blue/Yellow Fringe", -20.0, 20.0, 0.0, "px"),
+        p("Senkrechte Perspektive", "Vertical Perspective", -100.0, 100.0, 0.0, ""), p("Waagerechte Perspektive", "Horizontal Perspective", -100.0, 100.0, 0.0, ""), p("Drehung", "Rotation", -45.0, 45.0, 0.0, "°"), p("Größe", "Scale", -50.0, 100.0, 0.0, "%")];
+    "wideangle", "Weitwinkelkorrektur", "Wide Angle Correction", Distort, [p("Art (0 Fischauge entzerren, 1 Ränder stauchen, 2 Zylinder)", "Type (0 Straighten Fisheye, 1 Compress Edges, 2 Cylinder)", 0.0, 2.0, 0.0, ""), p("Bildwinkel", "Angle of View", 20.0, 175.0, 110.0, "°"), p("Stärke", "Amount", 0.0, 100.0, 100.0, "%"), p("Größe", "Scale", 25.0, 300.0, 100.0, "%")];
     "shear", "Verbiegen", "Shear", Distort, [p("Stärke", "Amount", -100.0, 100.0, 30.0, "%"), p("Senkrecht", "Vertical", 0.0, 1.0, 0.0, "bool"), p("Umlaufend", "Wrap Around", 0.0, 1.0, 0.0, "bool")];
     "displace", "Versetzen", "Displace", Distort, [p("Horizontal", "Horizontal", -200.0, 200.0, 20.0, "px"), p("Vertikal", "Vertical", -200.0, 200.0, 20.0, "px"), p("Größe", "Scale", 4.0, 500.0, 60.0, "px")];
     "glass", "Glas", "Glass", Distort, [p("Verzerrung", "Distortion", 0.0, 40.0, 10.0, ""), p("Größe", "Size", 1.0, 60.0, 6.0, "px")];
@@ -213,6 +216,11 @@ filters! {
     "maximum", "Helle Bereiche vergrößern", "Maximum", Other, [p("Radius", "Radius", 1.0, 100.0, 2.0, "px")];
     "minimum", "Dunkle Bereiche vergrößern", "Minimum", Other, [p("Radius", "Radius", 1.0, 100.0, 2.0, "px")];
     "offset", "Verschiebungseffekt", "Offset", Other, [p("Horizontal", "Horizontal", -4000.0, 4000.0, 100.0, "px"), p("Vertikal", "Vertical", -4000.0, 4000.0, 100.0, "px")];
+    "develop", "Foto entwickeln", "Develop Photo", Other, [p("Temperatur", "Temperature", -100.0, 100.0, 0.0, ""), p("Tönung", "Tint", -100.0, 100.0, 0.0, ""),
+        p("Belichtung", "Exposure", -5.0, 5.0, 0.0, "EV"), p("Kontrast", "Contrast", -100.0, 100.0, 0.0, ""), p("Lichter", "Highlights", -100.0, 100.0, 0.0, ""), p("Tiefen", "Shadows", -100.0, 100.0, 0.0, ""), p("Weiß", "Whites", -100.0, 100.0, 0.0, ""), p("Schwarz", "Blacks", -100.0, 100.0, 0.0, ""),
+        p("Klarheit", "Clarity", -100.0, 100.0, 0.0, ""), p("Dynamik", "Vibrance", -100.0, 100.0, 0.0, ""), p("Sättigung", "Saturation", -100.0, 100.0, 0.0, ""),
+        p("Schärfe", "Sharpness", 0.0, 100.0, 0.0, ""), p("Rauschen glätten", "Reduce Noise", 0.0, 100.0, 0.0, ""), p("Farbrauschen glätten", "Reduce Color Noise", 0.0, 100.0, 0.0, ""),
+        p("Verzerrung", "Distortion", -100.0, 100.0, 0.0, "%"), p("Vignette", "Vignette", -100.0, 100.0, 0.0, "%"), p("Farbrand", "Fringe", -20.0, 20.0, 0.0, "px")];
     "custom", "Eigener Filter", "Custom", Other, [p("Feld 1", "Cell 1", -20.0, 20.0, 0.0, ""), p("Feld 2", "Cell 2", -20.0, 20.0, -1.0, ""), p("Feld 3", "Cell 3", -20.0, 20.0, 0.0, ""), p("Feld 4", "Cell 4", -20.0, 20.0, -1.0, ""), p("Feld 5", "Cell 5", -20.0, 20.0, 5.0, ""), p("Feld 6", "Cell 6", -20.0, 20.0, -1.0, ""), p("Feld 7", "Cell 7", -20.0, 20.0, 0.0, ""), p("Feld 8", "Cell 8", -20.0, 20.0, -1.0, ""), p("Feld 9", "Cell 9", -20.0, 20.0, 0.0, ""), p("Teiler", "Divisor", -50.0, 50.0, 1.0, ""), p("Versatz", "Offset", -255.0, 255.0, 0.0, "")];
     "hsb", "HSB/HSL", "HSB/HSL", Other, [p("HSL statt HSB", "HSL Instead of HSB", 0.0, 1.0, 0.0, "bool"), p("Zurück nach RGB", "Back to RGB", 0.0, 1.0, 0.0, "bool")];
     "coloralpha", "Vordergrundfarbe zu Transparenz", "Foreground Color to Alpha", Other, [p("Toleranz", "Tolerance", 0.0, 95.0, 0.0, "%")];
@@ -854,20 +862,9 @@ fn apply_plane(id: &str, b: &PixelBuf, v: &[f32], fg: Px, bg: Px) -> PixelBuf {
                 })
             }
         }
-        "lenscorrect" => {
-            let (k, fringe, vig) = (g(0) / 100.0 * 0.4, g(1), g(2) / 100.0);
-            let hyp = cx.hypot(cy).max(1.0);
-            per_px(b, |x, y| {
-                let (u, v) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                let r2 = (u * u + v * v) / (hyp * hyp);
-                let s = 1.0 + k * r2;
-                let at = |d: f32| b.sample(cx + u * (s + d), cy + v * (s + d), false);
-                let m = at(0.0);
-                let (r, bl) = if fringe == 0.0 { (m, m) } else { (at(fringe / hyp), at(-fringe / hyp)) };
-                let l = 1.0 + vig * r2;
-                [q(r[0] * l), q(m[1] * l), q(bl[2] * l), q(m[3])]
-            })
-        }
+        "lenscorrect" => crate::photo::lens_fix(b, v),
+        "wideangle" => crate::photo::wide_angle(b, g(0), g(1), g(2), g(3)),
+        "develop" => crate::photo::develop(b, v),
         "mosaic" => {
             let s = g(0).max(2.0) as i32;
             let (gw, gh) = ((b.w as i32 + s - 1) / s, (b.h as i32 + s - 1) / s);

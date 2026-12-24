@@ -368,7 +368,7 @@ impl Cmd {
     }
     pub fn needs_doc(self) -> bool {
         use Cmd::*;
-        !matches!(self, New | Open | Batch | Record | Quit | Recent(_) | Prefs | Paste | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | FollowSystem | Language(_) | Palette | Shortcuts | CheckUpdate | Website | About)
+        !matches!(self, X(x) if x.free()) && !matches!(self, New | Open | Batch | Record | Quit | Recent(_) | Prefs | Paste | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | FollowSystem | Language(_) | Palette | Shortcuts | CheckUpdate | Website | About)
     }
 }
 
@@ -455,7 +455,7 @@ impl App {
             return;
         }
         let key = if key == Key::Equals { Key::Plus } else { key };
-        let hit = Cmd::all().into_iter().find(|c| c.shortcut().is_some_and(|(cm, k)| k == key && cm.command == m.command && cm.alt == m.alt && (cm.shift == m.shift || k == Key::Plus)));
+        let hit = Cmd::all().into_iter().filter(|c| self.shows(*c)).find(|c| c.shortcut().is_some_and(|(cm, k)| k == key && cm.command == m.command && cm.alt == m.alt && (cm.shift == m.shift || k == Key::Plus)));
         if let Some(c) = hit {
             let again = matches!(c, Cmd::Undo | Cmd::Redo | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::LayerUp | Cmd::LayerDown);
             if !repeat || again {
@@ -504,7 +504,10 @@ impl App {
 
     fn tool_key(&mut self, key: &str, cycle: bool) {
         let Some(gi) = GROUPS.iter().position(|g| g.iter().any(|x| x.key() == key)) else { return };
-        let g: Vec<Tool> = GROUPS[gi].iter().copied().filter(|x| x.key() == key).collect();
+        let g: Vec<Tool> = GROUPS[gi].iter().copied().filter(|x| x.key() == key && self.shows_tool(*x)).collect();
+        if g.is_empty() {
+            return;
+        }
         let last = self.group.get(&gi).copied().filter(|x| g.contains(x)).unwrap_or(g[0]);
         let next = if cycle && g.contains(&self.tool) { g[(g.iter().position(|x| *x == self.tool).unwrap_or(0) + 1) % g.len()] } else { last };
         self.set_tool(next);
@@ -1043,6 +1046,7 @@ impl App {
                 }
                 None => self.toast(t("Es wurde noch kein Filter benutzt.", "No filter has been used yet.")),
             },
+            Filter("develop") => self.extra(Extra::Develop),
             Filter(id) => {
                 let Some(f) = filters::find(id) else { return };
                 let op = Op::Filter { id: id.into(), v: filters::defaults(f) };
@@ -1123,7 +1127,7 @@ impl App {
     }
 
     pub fn open_live(&mut self, op: Op) {
-        let ok = self.masking() || self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| !l.lock_pixels && (l.is_raster() && l.pixels.w > 0 || matches!((&op, &l.kind), (Op::Filter { .. }, LayerKind::Smart(_)))));
+        let ok = self.masking() || self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| !l.lock_pixels && (l.is_raster() && l.pixels.w > 0 || matches!((&op, &l.kind), (Op::Filter { .. } | Op::Gallery(_) | Op::Develop { .. }, LayerKind::Smart(_)))));
         // Renderfilter wie Wolken funktionieren auch auf leeren Ebenen.
         let render = matches!(&op, Op::Filter { id, .. } if filters::find(id).is_some_and(|f| f.group == filters::Group::Render)) && self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| l.is_raster());
         if !ok && !render {
@@ -1277,11 +1281,17 @@ impl App {
             SetTheme(x) => Some(s.set.theme == x),
             FollowSystem => Some(s.set.follow_system),
             Language(l) => Some(lang() == l),
+            X(Extra::Simple) => Some(s.set.simple),
+            X(Extra::Expert) => Some(!s.set.simple),
             _ => None,
         };
         let wide = |ui: &mut Ui| ui.set_min_width(220.0);
         let cat = Adjustment::catalog().len();
         MenuBar::new().ui(ui, |ui| {
+            if self.set.simple {
+                self.simple_menus(ui, &toggled, &mut go);
+                return;
+            }
             ui.menu_button(t("Datei", "File"), |ui| {
                 wide(ui);
                 menu_item(ui, New, New.name(), has, None, &mut go);
@@ -1314,7 +1324,7 @@ impl App {
                 ui.separator();
                 item(ui, Print);
                 ui.separator();
-                for c in [Batch, Record, PlayAction] {
+                for c in [Batch, Record, PlayAction, X(Extra::Scripts), X(Extra::Assistant), X(Extra::Panorama), X(Extra::Hdr)] {
                     item(ui, c);
                 }
                 ui.separator();
@@ -1337,10 +1347,13 @@ impl App {
                 ui.menu_button(t("Einfügen spezial", "Paste Special"), |ui| items!(ui, X(Extra::PasteInPlace), X(Extra::PasteInto), X(Extra::PasteOutside)));
                 items!(ui, Clear);
                 ui.separator();
-                items!(ui, Fill, FillFg, FillBg, ContentFill, StrokeSel);
+                items!(ui, Fill, FillFg, FillBg, ContentFill, X(Extra::Carve), StrokeSel);
+                ui.menu_button(t("Mit KI erzeugen", "Generate with AI"), |ui| items!(ui, X(Extra::MakeImage), X(Extra::MakeFill), X(Extra::MakeChange)));
                 ui.separator();
-                items!(ui, Transform, Warp);
+                items!(ui, Transform, Warp, X(Extra::Puppet), X(Extra::PerspWarp));
                 ui.menu_button(t("Transformieren", "Transform"), |ui| items!(ui, X(Extra::Again), LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180));
+                ui.separator();
+                items!(ui, X(Extra::AutoAlign), X(Extra::AutoBlend));
                 ui.separator();
                 items!(ui, DefineTip, DefinePattern);
                 ui.separator();
@@ -1372,7 +1385,7 @@ impl App {
                 ui.menu_button(t("Bilddrehung", "Image Rotation"), |ui| items!(ui, RotCw, RotCcw, Rot180, RotAny, FlipH, FlipV));
                 items!(ui, CropSel, Trim, X(Extra::RevealAll));
                 ui.separator();
-                items!(ui, DuplicateDoc, X(Extra::SplitChannels));
+                items!(ui, DuplicateDoc, X(Extra::ApplyImage), X(Extra::Calculations), X(Extra::SplitChannels), X(Extra::SplitScans));
             });
             ui.menu_button(t("Ebene", "Layer"), |ui| {
                 wide(ui);
@@ -1427,9 +1440,9 @@ impl App {
                 wide(ui);
                 items!(ui, SelAll, Deselect, Reselect, Inverse);
                 ui.separator();
-                items!(ui, X(Extra::Subject), ColorRange, SelFromLayer, SelFromMask, X(Extra::Luminosity));
+                items!(ui, X(Extra::Subject), X(Extra::Sky), X(Extra::Focus), ColorRange, SelFromLayer, SelFromMask, X(Extra::Luminosity));
                 ui.separator();
-                items!(ui, Refine);
+                items!(ui, Refine, X(Extra::Hair));
                 ui.menu_button(t("Auswahl verändern", "Modify"), |ui| items!(ui, SelMod(Modify::Feather), SelMod(Modify::Grow), SelMod(Modify::Shrink), SelMod(Modify::Smooth), SelMod(Modify::Border)));
                 items!(ui, X(Extra::Grow), X(Extra::Similar), X(Extra::TransformSel));
                 ui.separator();
@@ -1441,9 +1454,11 @@ impl App {
                 wide(ui);
                 items!(ui, LastFilter);
                 ui.separator();
+                items!(ui, X(Extra::Develop), X(Extra::Gallery), Filter("lenscorrect"), Filter("wideangle"), X(Extra::Vanish));
+                ui.separator();
                 for g in filters::Group::ALL {
                     ui.menu_button(loc(g.name(de())), |ui| {
-                        for f in filters::FILTERS.iter().filter(|f| f.group == g) {
+                        for f in filters::FILTERS.iter().filter(|f| f.group == g && f.id != "develop") {
                             item(ui, Filter(f.id));
                         }
                     });
@@ -1458,6 +1473,8 @@ impl App {
                 items!(ui, Rulers, Grid, PixelGrid, Guides, Snap, NewGuide, X(Extra::GuideLayout), X(Extra::GuidesLayer), ClearGuides);
                 ui.separator();
                 items!(ui, X(Extra::NextDoc), X(Extra::PrevDoc), HidePanels, Fullscreen);
+                ui.separator();
+                items!(ui, X(Extra::Simple), X(Extra::Expert));
                 ui.separator();
                 ui.menu_button(t("Theme", "Theme"), |ui| {
                     for th in Theme::ALL {
@@ -1496,7 +1513,7 @@ impl App {
     }
 }
 
-fn menu_item(ui: &mut Ui, c: Cmd, name: String, has: bool, mark: Option<bool>, go: &mut Option<Cmd>) {
+pub fn menu_item(ui: &mut Ui, c: Cmd, name: String, has: bool, mark: Option<bool>, go: &mut Option<Cmd>) {
     let mut b = Button::new(name).wrap_mode(TextWrapMode::Extend);
     let k = c.shortcut_text();
     if mark == Some(true) {

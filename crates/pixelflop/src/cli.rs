@@ -4,13 +4,13 @@ use crate::actions::Step;
 use crate::commands::Cmd;
 use crate::files::{encodes, file_name};
 use crate::lang::{self, t};
-use crate::remote::{Remote, Res, SaveOpts};
+use crate::remote::{Remote, Res, SaveOpts, headless};
 use pixelflop_core::io::{self, flat};
 use pixelflop_core::transform::Resample;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-const WORDS: [&str; 5] = ["convert", "info", "actions", "mcp", "help"];
+const WORDS: [&str; 6] = ["convert", "info", "actions", "run", "mcp", "help"];
 
 /// Führt einen Befehl aus. `None` heißt: keine Kommandozeile gemeint, das Fenster soll aufgehen.
 pub fn run(args: &[OsString]) -> Option<i32> {
@@ -34,11 +34,15 @@ pub fn run(args: &[OsString]) -> Option<i32> {
             Ok(0)
         }
         "mcp" => {
-            crate::mcp::serve();
+            // Ist das Fenster offen und der Zugang erlaubt, arbeitet der Client dort mit.
+            if rest.iter().any(|a| a == "--headless") || !crate::bridge::pipe() {
+                crate::mcp::serve();
+            }
             Ok(0)
         }
+        "run" => script(rest),
         "actions" => {
-            for a in &Remote::new().app.actions.list {
+            for a in &headless().actions.list {
                 println!("{}", a.name);
             }
             Ok(0)
@@ -60,7 +64,8 @@ PixelFlop auf der Kommandozeile
   pixelflop info <Datei …> [--json]         Größe, Farben und Ebenen anzeigen
   pixelflop convert <Datei …> --to <Ziel>   Umwandeln und Aktionen anwenden
   pixelflop actions                         Namen der gespeicherten Aktionen
-  pixelflop mcp                             MCP-Server über Standardein- und -ausgabe
+  pixelflop run <Skript> [Angaben …]        Skript ausführen (Datei oder gespeicherter Name)
+  pixelflop mcp [--headless]                MCP-Server über Standardein- und -ausgabe
   pixelflop --version
 
 Angaben für convert
@@ -81,7 +86,8 @@ PixelFlop on the command line
   pixelflop info <file …> [--json]          Show size, colors and layers
   pixelflop convert <file …> --to <target>  Convert and apply actions
   pixelflop actions                         Names of the saved actions
-  pixelflop mcp                             MCP server on standard input and output
+  pixelflop run <script> [values …]         Run a script (file or saved name)
+  pixelflop mcp [--headless]                MCP server on standard input and output
   pixelflop --version
 
 Options for convert
@@ -98,13 +104,24 @@ Formats for writing: ";
     format!("{}{}", t(de, en), encodes().join(", "))
 }
 
+fn script(args: &[OsString]) -> Res<i32> {
+    let Some((file, rest)) = args.split_first() else { return Err(help()) };
+    let p = PathBuf::from(file);
+    // Ohne Pfad reicht der Name eines gespeicherten Skripts.
+    let p = if p.is_file() { p } else { crate::script::list().into_iter().find(|s| *s.0 == *file.to_string_lossy()).map_or(p, |s| s.1) };
+    let code = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let args = rest.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    crate::script::run_headless(&mut headless(), code, args).map(|()| 0)
+}
+
 fn info(args: &[OsString]) -> Res<i32> {
     let json = args.iter().any(|a| a == "--json");
     let files: Vec<PathBuf> = args.iter().filter(|a| *a != "--json").map(PathBuf::from).collect();
     if files.is_empty() {
         return Err(help());
     }
-    let mut r = Remote::new();
+    let mut app = headless();
+    let mut r = Remote::on(&mut app);
     let (mut code, mut all) = (0, vec![]);
     for f in &files {
         let v = r.open(f).and_then(|(uid, notes)| {
@@ -186,7 +203,8 @@ fn convert(args: &[OsString]) -> Res<i32> {
     if !single {
         std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
-    let mut r = Remote::new();
+    let mut app = headless();
+    let mut r = Remote::on(&mut app);
     let mut steps: Vec<Step> = vec![];
     for a in &actions {
         steps.extend(r.action(a)?.steps());

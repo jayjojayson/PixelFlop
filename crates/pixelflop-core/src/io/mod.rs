@@ -8,6 +8,7 @@ pub mod pdn;
 mod plain;
 pub mod project;
 pub mod psd;
+pub mod raw;
 pub mod tiff;
 pub mod xcf;
 pub mod zip;
@@ -73,7 +74,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub const OPEN_EXT: &[&str] = &[
     "pixelflop", "psd", "psb", "ora", "kra", "xcf", "pdn", "png", "jpg", "jpeg", "jfif", "webp", "tif", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "pbm", "pgm",
-    "ppm", "hdr", "exr", "dds", "ff", "svg",
+    "ppm", "hdr", "exr", "dds", "ff", "svg", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef", "srw", "raw", "rwl", "3fr", "fff", "iiq", "erf",
+    "mef", "mos", "mrw", "dcr", "dcs", "kdc", "x3f", "ari", "crm",
 ];
 
 pub struct Opened {
@@ -163,6 +165,10 @@ pub fn open_bytes(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
     }
     if ext == "svg" || data.starts_with(b"<svg") || data.starts_with(b"<?xml") {
         return Ok(Opened { doc: flat::open_svg(data, name)?, notes: vec![] });
+    }
+    if raw::is_raw(data, ext) {
+        let p = raw::decode(data)?;
+        return Ok(Opened { doc: raw::document(&p, &raw::start_values(&p), name)?, notes: vec![] });
     }
     flat::open(data, ext, name)
 }

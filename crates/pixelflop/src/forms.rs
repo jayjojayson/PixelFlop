@@ -26,8 +26,8 @@ pub enum PathHome {
 
 /// Laufendes Verkrümmen einer Ebene.
 pub struct WarpMode {
-    orig: Document,
-    id: LayerId,
+    pub orig: Document,
+    pub id: LayerId,
     quad: [P; 4],
     pub warp: Warp,
     bend: Option<Bend>,
@@ -35,6 +35,8 @@ pub struct WarpMode {
     /// Pixelebenen werden am Ende wieder zu Pixeln.
     bake: bool,
     grab: Option<(usize, P, Warp)>,
+    /// Formgitter, Flächen oder Fluchtpunkt statt des einfachen Netzes.
+    pub mesh: Option<Box<crate::mesh::Mesh>>,
 }
 impl WarpMode {
     fn place(&self, q: P) -> P {
@@ -119,13 +121,42 @@ impl App {
             return;
         }
         let (quad, warp) = (s.quad, s.warp.as_deref().copied().unwrap_or_default());
-        self.warp = Some(WarpMode { orig, id, quad, warp, bend: None, amount: 0.5, bake, grab: None });
+        self.warp = Some(WarpMode { orig, id, quad, warp, bend: None, amount: 0.5, bake, grab: None, mesh: None });
         self.show_warp();
     }
-    fn show_warp(&mut self) {
+    /// Beginnt eine der freien Verformungen. Die Ebene wird dabei zu Pixeln.
+    pub fn start_mesh(&mut self, how: crate::mesh::How) {
+        self.finish_modes();
+        let Some(d) = self.dm() else { return };
+        let ok = d.doc.active_layer().is_some_and(|l| l.has_pixels() && l.pixels.w > 0 && !l.lock_pixels && !l.lock_position);
+        if !ok {
+            self.toast(t("Verkrümmen lassen sich einzelne Ebenen mit Inhalt, die nicht gesperrt sind.", "Only single, unlocked layers with content can be warped."));
+            return;
+        }
+        let mut orig = d.doc.clone();
+        let (id, plane) = (orig.active, d.plane);
+        let Some(l) = orig.layer_mut(id) else { return };
+        l.rasterize();
+        l.trim();
+        if l.pixels.w == 0 {
+            return;
+        }
+        let quad = transform::rect_quad(l.rect());
+        let mesh = crate::mesh::Mesh::new(how, l.pixels.clone(), l.rect(), [d.doc.width as f32, d.doc.height as f32], plane);
+        self.warp = Some(WarpMode { orig, id, quad, warp: Warp::default(), bend: None, amount: 0.5, bake: true, grab: None, mesh: Some(Box::new(mesh)) });
+        self.show_warp();
+    }
+    pub fn show_warp(&mut self) {
         let App { warp: Some(w), docs, cur, .. } = self else { return };
         let Some(d) = docs.get_mut(*cur) else { return };
         d.doc = w.orig.clone();
+        if let (Some(m), Some(l)) = (&w.mesh, d.doc.layer_mut(w.id)) {
+            if let Some((p, x, y)) = m.render() {
+                (l.pixels, l.x, l.y) = (std::sync::Arc::new(p), x, y);
+            }
+            d.touch_all();
+            return;
+        }
         if let Some(l) = d.doc.layer_mut(w.id) {
             if let LayerKind::Smart(s) = &mut l.kind {
                 s.warp = (!w.warp.is_flat()).then(|| Box::new(w.warp));
@@ -137,6 +168,18 @@ impl App {
     pub fn commit_warp(&mut self) {
         let Some(w) = self.warp.take() else { return };
         let Some(d) = self.dm() else { return };
+        if let Some(m) = &w.mesh {
+            if let Some(q) = m.plane() {
+                d.plane = Some(q);
+            }
+            if m.changed() {
+                d.commit(m.name());
+                d.touch_all();
+            } else {
+                d.goto(d.hist.pos);
+            }
+            return;
+        }
         if w.warp.is_flat() && w.bake {
             d.goto(d.hist.pos);
             return;
@@ -156,6 +199,15 @@ impl App {
         }
     }
     pub fn warp_press(&mut self, p: P, map: Map, dbl: bool) {
+        if self.warp.as_ref().is_some_and(|w| w.mesh.is_some()) {
+            let alt = self.ctx.input(|i| i.modifiers.alt);
+            if let Some(m) = self.warp.as_mut().and_then(|w| w.mesh.as_mut()) {
+                if m.press(p, map, alt) {
+                    self.show_warp();
+                }
+            }
+            return;
+        }
         if dbl {
             self.commit_warp();
             return;
@@ -167,6 +219,12 @@ impl App {
     }
     pub fn warp_drag(&mut self, p: P) {
         let Some(w) = &mut self.warp else { return };
+        if let Some(m) = &mut w.mesh {
+            if m.drag(p) {
+                self.show_warp();
+            }
+            return;
+        }
         let Some((i, from, base)) = w.grab else { return };
         // Mausweg in das Netz zurückrechnen, damit gedrehte Objekte richtig folgen.
         let Some(inv) = transform::invert(&transform::rect_to_quad(1.0, 1.0, &w.quad)) else { return };
@@ -179,10 +237,17 @@ impl App {
     pub fn warp_release(&mut self) {
         if let Some(w) = &mut self.warp {
             w.grab = None;
+            if let Some(m) = &mut w.mesh {
+                m.release();
+            }
         }
     }
     pub fn warp_overlay(&self, p: &Painter, map: Map) {
         let Some(w) = &self.warp else { return };
+        if let Some(m) = &w.mesh {
+            m.overlay(p, map);
+            return;
+        }
         let k = tk();
         let at = |u: f32, v: f32| map.scr(w.place(w.warp.at(u, v)));
         for i in 0..4 {
@@ -205,6 +270,10 @@ impl App {
         }
     }
     pub fn warp_options(&mut self, ui: &mut Ui) {
+        if self.warp.as_ref().is_some_and(|w| w.mesh.is_some()) {
+            self.mesh_options(ui);
+            return;
+        }
         ui.label(RichText::new(t("Verkrümmen", "Warp")).font(semibold(12.5)));
         vline(ui);
         let mut done = 0;

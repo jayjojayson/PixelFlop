@@ -1,7 +1,10 @@
 //! Oberfläche von PixelFlop. Als Bibliothek, damit Tests das ganze Programm ohne Fenster bedienen können.
 
 pub mod actions;
+pub mod ai;
 pub mod app;
+pub mod assist;
+pub mod bridge;
 pub mod canvas;
 pub mod cli;
 pub mod commands;
@@ -11,19 +14,24 @@ pub mod doc;
 pub mod extras;
 pub mod files;
 pub mod forms;
+pub mod generate;
 pub mod gpu;
 pub mod icons;
 pub mod lang;
 pub mod layout;
 pub mod mcp;
+pub mod mesh;
 pub mod modes;
 pub mod more;
 pub mod optbar;
 pub mod panels;
+pub mod photo;
 pub mod print;
 pub mod profiles;
 pub mod remote;
+pub mod script;
 pub mod settings;
+pub mod simple;
 pub mod theme;
 pub mod tools;
 pub mod update;

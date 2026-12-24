@@ -120,6 +120,9 @@ impl App {
             if icon_button(ui, Icon::Search, 28.0, false, &format!("{} ({})", t("Befehl suchen", "Find command"), Cmd::Palette.shortcut_text())).clicked() {
                 go = Some(Cmd::Palette);
             }
+            if icon_button(ui, Icon::Magic, 28.0, self.help.open, &format!("{} ({})", Cmd::X(crate::more::Extra::Assistant).name(), Cmd::X(crate::more::Extra::Assistant).shortcut_text())).clicked() {
+                go = Some(Cmd::X(crate::more::Extra::Assistant));
+            }
             self.update_badge(ui);
             if let Some(d) = self.d() {
                 let (u, r) = (d.hist.can_undo(), d.hist.can_redo());
@@ -192,7 +195,8 @@ impl App {
 
     fn toolbox(&mut self, ui: &mut Ui) {
         let k = tk();
-        let n = GROUPS.len() as f32;
+        let groups: Vec<(usize, Vec<Tool>)> = (0..GROUPS.len()).map(|i| (i, self.group_tools(i))).filter(|g| !g.1.is_empty()).collect();
+        let n = groups.len() as f32;
         // Bei niedrigen Fenstern rücken die Werkzeuge zusammen, bevor gescrollt wird.
         let free = ui.available_height() - 92.0 - BREAKS.len() as f32 * 7.0;
         let size = (free / n - 2.0).clamp(24.0, 34.0 * k.density);
@@ -200,7 +204,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.vertical_centered(|ui| {
                 ui.add_space(6.0);
-                for (gi, g) in GROUPS.iter().enumerate() {
+                for (gi, g) in groups {
                     let shown = self.group.get(&gi).copied().unwrap_or(g[0]);
                     let on = g.contains(&self.tool);
                     let key = if shown.key().is_empty() { String::new() } else { format!(" ({})", shown.key()) };
@@ -235,7 +239,7 @@ impl App {
                     });
                     Popup::from_response(&resp).id(id).open_memory(None).align(RectAlign::RIGHT_START).gap(6.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         ui.set_min_width(190.0);
-                        for x in *g {
+                        for x in &g {
                             let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
                             let on = *x == self.tool;
                             s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, x.name()));
@@ -258,6 +262,9 @@ impl App {
                 }
                 ui.add_space(6.0);
                 self.color_wells(ui);
+                if self.set.simple {
+                    return;
+                }
                 let quick = self.d().is_some_and(|d| d.quick);
                 if icon_button(ui, Icon::QuickMask, 28.0, quick, &format!("{} (Q)", Cmd::QuickMask.name())).clicked() {
                     self.run(Cmd::QuickMask);
@@ -322,8 +329,10 @@ impl App {
             }
             crate::widgets::vline(ui);
             ui.label(small(format!("{w} × {h} px · {dpi:.0} ppi")));
-            crate::widgets::vline(ui);
-            ui.label(small(color));
+            if !self.set.simple {
+                crate::widgets::vline(ui);
+                ui.label(small(color));
+            }
             crate::widgets::vline(ui);
             if let Some(mut e) = float {
                 let r = ui
@@ -344,7 +353,13 @@ impl App {
                 }
                 crate::widgets::vline(ui);
             }
-            if let Some(b) = self.busy.first() {
+            if self.making.is_some() {
+                ui.add(Spinner::new().size(13.0).color(k.accent2));
+                ui.label(small(format!("{} …", t("Bild wird erzeugt", "Generating image"))));
+                if ui.add(Button::new(RichText::new(t("Abbrechen", "Cancel")).size(11.5).color(k.accent2)).frame(false)).clicked() {
+                    self.making.take().iter().for_each(crate::bridge::Stop::set);
+                }
+            } else if let Some(b) = self.busy.first() {
                 ui.add(Spinner::new().size(13.0).color(k.accent2));
                 ui.label(small(format!("{b} …")));
             } else {
@@ -365,7 +380,7 @@ impl App {
         let r = ui.available_rect_before_wrap();
         backdrop(ui.painter(), r);
         let mut go = None;
-        let h = 330.0 + 26.0 * self.set.recent.len().min(6) as f32;
+        let h = 372.0 + 26.0 * self.set.recent.len().min(6) as f32;
         let area = Rect::from_center_size(r.center(), vec2(480.0f32.min(r.width() - 40.0), h.min(r.height())));
         let mut ui = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)));
         let (lr, _) = ui.allocate_exact_size(Vec2::splat(84.0), Sense::hover());
@@ -392,6 +407,16 @@ impl App {
         });
         ui.add_space(14.0);
         ui.label(RichText::new(t("oder Bilder hierher ziehen", "or drop images here")).size(12.0).color(k.muted));
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            let id = Id::unique("welcome-view");
+            let w = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(130.0);
+            ui.add_space((ui.available_width() - w) / 2.0 - ui.spacing().item_spacing.x);
+            let x0 = ui.cursor().min.x;
+            self.view_choice(ui);
+            let used = ui.min_rect().max.x - x0;
+            ui.data_mut(|d| d.insert_temp(id, used));
+        });
         if !self.set.recent.is_empty() {
             ui.add_space(24.0);
             ui.label(RichText::new(t("Zuletzt verwendet", "Recent")).font(semibold(12.5)).color(k.text));

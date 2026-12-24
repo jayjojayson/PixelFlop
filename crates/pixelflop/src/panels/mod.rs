@@ -69,8 +69,13 @@ impl App {
             &[t("Eigenschaften", "Properties"), t("Korrekturen", "Adjustments"), t("Pinsel", "Brushes")],
             &[t("Ebenen", "Layers"), t("Kanäle", "Channels"), t("Pfade", "Paths"), t("Protokoll", "History"), t("Aktionen", "Actions")],
         ];
+        // Einfach heißt: Farbe wählen und Ebenen, sonst nichts.
+        let simple = self.set.simple;
         for (gi, names) in groups.iter().enumerate() {
+            let names = if simple { &names[..if gi == 0 { 2 } else { 1 }] } else { names };
             let gh = match gi {
+                1 if simple => continue,
+                0 if simple => ha.max(230.0),
                 0 => ha,
                 1 => hb,
                 _ => full.max.y - y,

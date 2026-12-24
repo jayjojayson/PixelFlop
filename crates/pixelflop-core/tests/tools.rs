@@ -515,3 +515,35 @@ fn paint_net_files_are_read() {
     assert!((l.opacity - 128.0 / 255.0).abs() < 1e-6);
     assert!((0..f.len()).all(|n| io::open_bytes(&f[..n], "pdn", "x").is_err()));
 }
+
+/// Nur zum Messen: `cargo test --release -p pixelflop-core --test tools photo_timing -- --ignored --nocapture`
+#[test]
+#[ignore = "misst nur"]
+fn photo_timing() {
+    use pixelflop_core::{carve, filters, photo, segment, stitch};
+    let mut p = PixelBuf::new(6000, 4000);
+    for y in 0..4000 {
+        for x in 0..6000 {
+            let v = (filters::rnd(x / 40, y / 40, 3) * 200.0) as u8;
+            p.set(x, y, [v, v / 2, 255 - v, 255]);
+        }
+    }
+    let time = |n: &str, f: &dyn Fn()| {
+        let t = std::time::Instant::now();
+        f();
+        println!("{n}: {:?}", t.elapsed());
+    };
+    let mut deep = p.clone();
+    deep.set_depth(32);
+    let mut v = vec![0.0; photo::COUNT];
+    (v[2], v[3]) = (0.5, 20.0);
+    time("develop, nur Licht", &|| _ = photo::develop(&deep, &v));
+    (v[8], v[11], v[12], v[13], v[14]) = (30.0, 30.0, 20.0, 25.0, 5.0);
+    time("develop, alles", &|| _ = photo::develop(&deep, &v));
+    time("carve 90 %", &|| _ = carve::carve(&p, 5400, 4000, None));
+    time("Himmel", &|| _ = segment::sky(&p));
+    time("Fokus", &|| _ = segment::focus(&p));
+    let half = |x| p.crop(pixelflop_core::buffer::IRect::from_size(x, 0, 3600, 4000));
+    let two = [half(0), half(2400)];
+    time("Panorama", &|| _ = stitch::panorama(&two));
+}

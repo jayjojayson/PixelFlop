@@ -103,11 +103,14 @@ impl App {
         };
         let (mut blend, mut op, mut fill, group) = (l.blend, l.opacity * 100.0, l.fill * 100.0, l.is_group());
         let (la, lp, lm) = (l.lock_alpha, l.lock_pixels, l.lock_position);
+        let simple = self.set.simple;
         let mut go: Option<Cmd> = None;
         ui.spacing_mut().interact_size.y = 21.0;
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 130.0).max(80.0);
-            if blend_combo(ui, "layer-blend", &mut blend, group, w) {
+            if simple {
+                ui.set_min_width(0.0);
+            } else if blend_combo(ui, "layer-blend", &mut blend, group, w) {
                 self.tweak(t("Mischmodus", "Blend Mode"), |d| {
                     for i in d.selected.clone() {
                         if let Some(l) = d.layer_mut(i).filter(|l| blend != BlendMode::PassThrough || l.is_group()) {
@@ -127,6 +130,7 @@ impl App {
                 });
             }
         });
+        if !simple {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.label(RichText::new(t("Sperren", "Lock")).size(11.0).color(k.muted));
@@ -164,6 +168,7 @@ impl App {
                 ui.label(RichText::new(t("Fläche", "Fill")).size(11.0).color(k.muted));
             });
         });
+        }
         ui.add_space(3.0);
 
         let foot = 32.0;
@@ -180,9 +185,15 @@ impl App {
         let ui = &mut ui;
         ui.spacing_mut().item_spacing.x = 3.0;
         for (i, c) in [(Icon::Trash, Cmd::DelLayer), (Icon::New, Cmd::NewLayer), (Icon::Folder, Cmd::GroupSel)] {
-            if icon_button(ui, i, 27.0, false, &c.name()).clicked() {
+            if (!simple || c != Cmd::GroupSel) && icon_button(ui, i, 27.0, false, &c.name()).clicked() {
                 go = Some(c);
             }
+        }
+        if simple {
+            if let Some(c) = go {
+                self.run(c);
+            }
+            return;
         }
         let add = icon_button(ui, Icon::Adjust, 27.0, false, t("Neue Füll- oder Einstellungsebene", "New fill or adjustment layer"));
         Popup::menu(&add).show(|ui| {
@@ -488,6 +499,7 @@ impl App {
             }
             let merge = self.label(Cmd::Merge);
             let merge_many = self.d().is_some_and(|d| d.doc.selected.len() > 1);
+            let simple = self.set.simple;
             resp.context_menu(|ui| {
                 let mut item = |ui: &mut Ui, c: Cmd| {
                     let k = c.shortcut_text();
@@ -496,6 +508,12 @@ impl App {
                         *go = Some(c);
                     }
                 };
+                if simple {
+                    for c in [Cmd::DupLayer, Cmd::DelLayer, Cmd::RenameLayer, Cmd::Merge] {
+                        item(ui, c);
+                    }
+                    return;
+                }
                 for c in [Cmd::Styles, Cmd::DupLayer, Cmd::DelLayer, Cmd::RenameLayer] {
                     item(ui, c);
                 }

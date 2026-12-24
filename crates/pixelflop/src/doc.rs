@@ -298,6 +298,10 @@ pub struct Doc {
     pub gamut: bool,
     /// Helligkeit der Anzeige bei 32 Bit, in Blendenstufen.
     pub exposure: f32,
+    /// Rohdaten der geöffneten Kameradatei, solange das Bild offen ist.
+    pub raw: Option<crate::photo::Raw>,
+    /// Fläche aus „Fluchtpunkt“, auf der auch Stempel und Reparaturpinsel arbeiten können.
+    pub plane: Option<[[f32; 2]; 4]>,
 }
 
 impl Doc {
@@ -337,6 +341,8 @@ impl Doc {
             proofing: false,
             gamut: false,
             exposure: 0.0,
+            raw: None,
+            plane: None,
         }
     }
     pub fn proof(&self) -> Proof {

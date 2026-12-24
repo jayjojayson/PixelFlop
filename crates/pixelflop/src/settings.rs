@@ -48,6 +48,9 @@ pub struct Settings {
     pub split: [f32; 2],
     pub fg: [u8; 4],
     pub bg: [u8; 4],
+    /// Nur das Nötigste zeigen statt aller Werkzeuge und Befehle.
+    pub simple: bool,
+    pub ai: crate::ai::AiSettings,
 }
 
 impl Default for Settings {
@@ -82,6 +85,8 @@ impl Default for Settings {
             split: [0.27, 0.27],
             fg: [0, 0, 0, 255],
             bg: [255, 255, 255, 255],
+            simple: false,
+            ai: Default::default(),
         }
     }
 }

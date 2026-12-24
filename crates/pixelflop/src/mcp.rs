@@ -4,10 +4,12 @@
 //! Offene Bilder stehen für ihre Nummer, die jedes Werkzeug als Angabe bekommt.
 
 use crate::actions::{Step, Stroke};
+use crate::app::App;
+use crate::bridge::Poster;
 use crate::cli::commands;
 use crate::commands::Cmd;
 use crate::dialogs::Op;
-use crate::remote::{Remote, Res, SaveOpts, adjustment_id};
+use crate::remote::{Remote, Res, SaveOpts, adjustment_id, headless};
 use crate::tools::Tool;
 use pixelflop_core::adjust::Adjustment;
 use pixelflop_core::blend::BlendMode;
@@ -29,7 +31,7 @@ use std::path::PathBuf;
 const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
-const INTRO: &str = "PixelFlop is a layered image editor. Open or create an image first; every other tool takes its `document` number. \
+pub const INTRO: &str = "PixelFlop is a layered image editor. Open or create an image first; every other tool takes its `document` number. \
 Coordinates are pixels from the top left corner. Colors are \"#rrggbb\" or \"#rrggbbaa\". Look at the result with view_image after changes. \
 Files are only written by save_image. Use list_options to see available commands, filters, adjustments, blend modes and fonts.";
 
@@ -51,9 +53,11 @@ pub fn serve() {
     }
 }
 
+/// Bedient ein eigenes Programm ohne Fenster oder, mit `live`, das offene Fenster.
 #[derive(Default)]
 pub struct Server {
-    remote: Option<Remote>,
+    own: Option<Box<App>>,
+    live: Option<Poster>,
 }
 
 struct Fault(i64, String, Option<Value>);
@@ -62,6 +66,15 @@ fn fault(code: i64, m: impl Into<String>) -> Fault {
 }
 
 impl Server {
+    pub fn live(p: Poster) -> Self {
+        Self { own: None, live: Some(p) }
+    }
+    fn exec(&mut self, name: &str, args: Value) -> Res<Out> {
+        match &self.live {
+            Some(p) => p.call(name, args, false, &Default::default()),
+            None => exec(self.own.get_or_insert_with(|| Box::new(headless())), name, args),
+        }
+    }
     /// Antwort auf eine Zeile; Mitteilungen bleiben ohne Antwort.
     pub fn answer(&mut self, line: &str) -> Option<Value> {
         let Ok(q) = serde_json::from_str::<Value>(line) else {
@@ -105,12 +118,11 @@ impl Server {
             }
             "tools/call" => {
                 let name = p["name"].as_str().unwrap_or_default();
-                if !TOOLS.iter().any(|t| t.0 == name) {
+                if !is_tool(name) {
                     return Err(fault(-32602, format!("Unknown tool: {name}")));
                 }
                 let args = p.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let app = self.remote.get_or_insert_with(Remote::new);
-                match tool(app, name, args) {
+                match self.exec(name, args) {
                     Ok(Out::Json(v)) => json!({"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v, "isError": false}),
                     Ok(Out::Image(b)) => json!({"content": [{"type": "image", "data": base64(&b), "mimeType": "image/png"}], "isError": false}),
                     Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
@@ -126,7 +138,41 @@ impl Server {
     }
 }
 
-fn base64(d: &[u8]) -> String {
+/// Führt ein Werkzeug am Programm aus.
+pub fn exec(app: &mut App, name: &str, args: Value) -> Res<Out> {
+    tool(&mut Remote::on(app), name, args)
+}
+pub fn is_tool(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.0 == name)
+}
+/// Namen aller Werkzeuge und ob sie die Nummer eines Bildes erwarten.
+pub fn tool_names() -> impl Iterator<Item = (&'static str, bool)> {
+    TOOLS.iter().map(|t| (t.0, t.2.iter().any(|a| a.0 == DOC.0)))
+}
+
+pub fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let mut o = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut v, mut n) = (0u32, 0);
+    for c in s.bytes() {
+        let d = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return None,
+        };
+        v = v << 6 | d as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            o.push((v >> n) as u8);
+        }
+    }
+    Some(o)
+}
+pub fn base64(d: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(d.len().div_ceil(3) * 4);
     for c in d.chunks(3) {
@@ -138,7 +184,8 @@ fn base64(d: &[u8]) -> String {
     s
 }
 
-enum Out {
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
     Json(Value),
     Image(Vec<u8>),
 }
@@ -162,7 +209,7 @@ const TOOLS: &[Row] = &[
     ("run_command", "Run a menu command on the image, such as Flatten, Inverse, FlipH, Undo or NewLayer. See list_options.",
         &[DOC, ("command*", "string", "Command id"), LAYER], false),
     ("run_steps", "Run several steps in order, in the same form that recorded actions use. See list_options with kind steps for examples. Stops at the first step that fails; earlier steps stay applied.",
-        &[DOC, ("steps*", "array", "Steps")], false),
+        &[DOC, ("steps*", "steps", "Steps")], false),
     ("play_action", "Play a saved action.", &[DOC, ("action*", "string", "Name")], false),
     ("apply_filter", "Apply a filter to the layer, limited to the selection if there is one.",
         &[DOC, ("filter*", "string", "Filter id from list_options"), ("values", "object", "Parameter names and values; defaults for the rest"), LAYER], false),
@@ -180,7 +227,7 @@ const TOOLS: &[Row] = &[
         &[DOC, ("shape", "string:rectangle|ellipse", "Default rectangle"), ("rect*", "rect", "[x, y, width, height]"), ("mode", "string:Replace|Add|Subtract|Intersect", ""), ("feather", "number", "Soft edge in pixels")], false),
     ("fill", "Fill the selection, or the whole layer, with a color.", &[DOC, ("color*", "string", ""), ("opacity", "number", "0 to 1"), LAYER], false),
     ("paint", "Paint a stroke with a painting tool along points.",
-        &[DOC, ("points*", "array", "[[x, y], …] or [[x, y, pressure], …] with pressure 0 to 1"), ("tool", "string", "Default Brush; see list_options"), ("color", "string", "Default black"), ("size", "number", "Diameter, default 20"), ("hardness", "number", "0 to 1, default 0.8"), ("opacity", "number", "0 to 1"), ("on_mask", "boolean", "Paint on the layer mask"), ("source", "array", "[x, y] to copy from, for Stamp and Heal"), LAYER], false),
+        &[DOC, ("points*", "points", "[[x, y], …] or [[x, y, pressure], …] with pressure 0 to 1"), ("tool", "string", "Default Brush; see list_options"), ("color", "string", "Default black"), ("size", "number", "Diameter, default 20"), ("hardness", "number", "0 to 1, default 0.8"), ("opacity", "number", "0 to 1"), ("on_mask", "boolean", "Paint on the layer mask"), ("source", "point", "[x, y] to copy from, for Stamp and Heal"), LAYER], false),
     ("resize_image", "Scale the image. With only one side given, the proportions stay.", &[DOC, ("width", "integer", ""), ("height", "integer", "")], false),
     ("crop_image", "Crop or extend the canvas to a rectangle.", &[DOC, ("rect*", "rect", "[x, y, width, height]")], false),
     ("undo", "Undo steps.", &[DOC, ("steps", "integer", "Default 1")], false),
@@ -189,7 +236,7 @@ const TOOLS: &[Row] = &[
     ("close_image", "Close an image without saving.", &[DOC], false),
 ];
 
-fn tools() -> Vec<Value> {
+pub fn tools() -> Vec<Value> {
     TOOLS
         .iter()
         .map(|(name, text, args, reads)| {
@@ -203,13 +250,20 @@ fn tools() -> Vec<Value> {
                 let (base, values) = kind.split_once(':').map_or((*kind, None), |(a, b)| (a, Some(b)));
                 let mut s = match base {
                     "rect" => json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}),
+                    "point" => json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}),
+                    "points" => json!({"type": "array", "items": {"type": "array", "items": {"type": "number"}}}),
+                    "steps" => json!({"type": "array", "items": {"type": "object"}}),
                     b => json!({"type": b}),
                 };
-                if let Some(v) = values {
-                    s["enum"] = v.split('|').map(|v| if base == "integer" { json!(v.parse::<i64>().unwrap_or(0)) } else { json!(v) }).collect();
+                let mut about = (*about).to_string();
+                match values {
+                    // Manche Modelle verstehen feste Werte nur bei Texten.
+                    Some(v) if base == "integer" => about = format!("{} ({about})", v.replace('|', ", ")),
+                    Some(v) => s["enum"] = v.split('|').collect(),
+                    None => {}
                 }
                 if !about.is_empty() {
-                    s["description"] = (*about).into();
+                    s["description"] = about.into();
                 }
                 props.insert(key.into(), s);
             }
@@ -376,7 +430,8 @@ fn tool(r: &mut Remote, name: &str, v: Value) -> Res<Out> {
             return Ok(Out::Json(r.info(uid)?));
         }
         "list_images" => {
-            let v: Vec<Value> = r.app.docs.iter().map(|d| json!({"document": d.uid, "name": d.title, "width": d.doc.width, "height": d.doc.height, "unsaved_changes": d.dirty()})).collect();
+            let now = r.app.d().map(|d| d.uid);
+            let v: Vec<Value> = r.app.docs.iter().map(|d| json!({"document": d.uid, "name": d.title, "width": d.doc.width, "height": d.doc.height, "unsaved_changes": d.dirty(), "current": Some(d.uid) == now})).collect();
             return Ok(Out::Json(json!({"images": v})));
         }
         "list_options" => return options(r, &a.kind).map(Out::Json),
