@@ -4,7 +4,7 @@
 use crate::app::App;
 use crate::canvas::{Act, Map, P, dist, drag_rect};
 use crate::files::stem;
-use crate::lang::{de, t};
+use crate::lang::{de, msg, t};
 use crate::settings::dirs;
 use crate::theme::{semibold, tk};
 use crate::tools::Tool;
@@ -481,7 +481,7 @@ impl App {
             }
             Box::new(move |a: &mut App| match res {
                 Ok(n) => a.toast(format!("{n} {}", t("Dateien geschrieben.", "files written."))),
-                Err(e) => a.error(e.message(de())),
+                Err(e) => a.error(msg(e.message(de()))),
             })
         });
     }
@@ -674,7 +674,7 @@ impl App {
     }
     /// Alle Muster: erst die mitgelieferten, dann die eigenen.
     pub fn patterns(&mut self) -> Vec<(String, Arc<PixelBuf>)> {
-        let mut v: Vec<_> = tile::patterns().iter().map(|(d, e, p)| ((if de() { *d } else { *e }).to_string(), p.clone())).collect();
+        let mut v: Vec<_> = tile::patterns().iter().map(|(d, e, p)| ((t(d, e)).to_string(), p.clone())).collect();
         v.extend(self.own_patterns().iter().map(|(n, p, _)| (n.clone(), p.clone())));
         v
     }
@@ -703,7 +703,7 @@ impl App {
         let path = dir.join(format!("{name}.png"));
         let res = std::fs::create_dir_all(&dir).map_err(io::Error::from).and_then(|()| flat::encode(&p, &Default::default(), &flat::ExportOptions::default())).and_then(|b| io::write_atomic(&path, &b));
         if let Err(e) = res {
-            self.error(e.message(de()));
+            self.error(msg(e.message(de())));
             return;
         }
         self.own_patterns().push((name.clone(), Arc::new(p), path));

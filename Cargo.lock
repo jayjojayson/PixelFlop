@@ -3161,7 +3161,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "directories",
  "eframe",
@@ -3180,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "flate2",
  "fontdb",
@@ -3201,7 +3201,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-update"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "minisign-verify",
  "semver",

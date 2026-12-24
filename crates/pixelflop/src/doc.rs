@@ -205,7 +205,7 @@ pub fn plates(d: &Document) -> usize {
     }
 }
 /// Ein Kanal als Graubild. Bei Druckauszügen heißt Schwarz volle Farbe.
-fn plate(b: &PixelBuf, ch: usize) -> PixelBuf {
+pub fn plate(b: &PixelBuf, ch: usize) -> PixelBuf {
     let mut o = PixelBuf::new(b.w, b.h);
     o.rows(|y, r| {
         for x in 0..r.len() {
@@ -284,6 +284,9 @@ pub struct Doc {
     /// Der Arbeitspfad, solange ein anderer Pfad bearbeitet wird.
     pub path_spare: Vec<SubPath>,
     pub notes: Vec<Note>,
+    /// Benannte Zustände, die auch bleiben, wenn das Protokoll überläuft.
+    pub snaps: Vec<(String, Document)>,
+    pub snap_seq: usize,
     ants: Option<(Arc<Mask>, Vec<[[i32; 2]; 2]>)>,
     thumbs: HashMap<(LayerId, bool), Thumb>,
     over: Option<(u64, TextureHandle)>,
@@ -324,6 +327,8 @@ impl Doc {
             path_home: Default::default(),
             path_spare: vec![],
             notes: vec![],
+            snaps: vec![],
+            snap_seq: 0,
             ants: None,
             thumbs: HashMap::new(),
             over: None,

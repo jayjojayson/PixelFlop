@@ -3,7 +3,7 @@
 use crate::app::{App, Clip};
 use crate::dialogs::{After, Dialog};
 use crate::doc::Doc;
-use crate::lang::{de, t};
+use crate::lang::{de, loc, msg, t};
 use crate::settings::dirs;
 use eframe::egui::{ColorImage, ViewportCommand};
 use pixelflop_core::buffer::PixelBuf;
@@ -220,13 +220,13 @@ impl App {
                     a.set.add_recent(&p);
                     a.set.save();
                     if !o.notes.is_empty() {
-                        let s: Vec<_> = o.notes.iter().map(|n| n.text(de())).collect();
+                        let s: Vec<_> = o.notes.iter().map(|n| loc(n.text(de()))).collect();
                         a.toast(s.join("\n"));
                     }
                 }
                 Err(e) => {
                     a.set.recent.retain(|r| *r != p || p.exists());
-                    a.error(format!("{}: {}", file_name(&p), e.message(de())));
+                    a.error(format!("{}: {}", file_name(&p), msg(e.message(de()))));
                 }
             })
         });
@@ -259,7 +259,7 @@ impl App {
             Box::new(move |a: &mut App| {
                 let (buf, profile) = match r {
                     Ok(b) => b,
-                    Err(e) => return a.error(e.message(de())),
+                    Err(e) => return a.error(msg(e.message(de()))),
                 };
                 if a.d().map(|d| d.uid) != uid {
                     return;
@@ -321,7 +321,7 @@ impl App {
                 true
             }
             Err(e) => {
-                self.error(format!("{} {}", t("Speichern fehlgeschlagen.", "Saving failed."), e.message(de())));
+                self.error(format!("{} {}", t("Speichern fehlgeschlagen.", "Saving failed."), msg(e.message(de()))));
                 false
             }
         }
@@ -338,11 +338,11 @@ impl App {
                     let mut s = format!("{} {}", t("Gespeichert:", "Saved:"), file_name(&p));
                     for n in n {
                         s += "\n";
-                        s += n.text(de());
+                        s += loc(n.text(de()));
                     }
                     a.toast(s);
                 }
-                Err(e) => a.error(e.message(de())),
+                Err(e) => a.error(msg(e.message(de()))),
             })
         });
     }
@@ -462,7 +462,11 @@ impl App {
     }
     /// Fügt ein Bild ein. Stammt es von uns selbst, kommt es an seine alte Stelle.
     pub fn paste(&mut self, img: Option<Arc<ColorImage>>) {
-        crate::actions::note(crate::actions::Step::Paste);
+        use crate::more::PasteHow;
+        let how = std::mem::take(&mut self.paste_how);
+        if how == PasteHow::Plain {
+            crate::actions::note(crate::actions::Step::Paste);
+        }
         let own = self.clip.as_ref();
         let (buf, at, profile) = match (img, own) {
             (Some(i), own) => {
@@ -499,6 +503,9 @@ impl App {
         self.edit(t("Einfügen", "Paste"), |d, _| {
             let r = d.rect();
             let (w, h) = (buf.w as i32, buf.h as i32);
+            let target = d.selection.clone().filter(|_| matches!(how, PasteHow::Into | PasteHow::Outside));
+            let at = if target.is_some() { None } else { at };
+            let center = target.as_ref().map(|s| s.bounds()).map(|b| [(b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0]).or(center);
             let inside = at.filter(|(x, y)| !pixelflop_core::buffer::IRect::from_size(*x, *y, buf.w, buf.h).intersect(&r).is_empty());
             let (x, y) = inside.unwrap_or_else(|| {
                 let c = center.filter(|c| r.contains(c[0] as i32, c[1] as i32) && w < r.w() && h < r.h()).unwrap_or([r.w() as f32 / 2.0, r.h() as f32 / 2.0]);
@@ -507,6 +514,9 @@ impl App {
             let n = d.next_name(t("Ebene", "Layer"));
             let buf = d.take(&buf, &profile);
             d.insert_above_active(Layer::raster(n, buf, x, y));
+            if let Some(s) = &target {
+                crate::more::mask_pasted(d, s, how == PasteHow::Outside);
+            }
             d.selection = None;
             true
         });
@@ -574,7 +584,7 @@ impl App {
                         (Ok(()), Some(d)) => d.autosaved = id,
                         // Inzwischen geschlossen: Sicherung wieder entfernen.
                         (Ok(()), None) => a.session.forget(uid),
-                        (Err(e), _) => a.error(format!("{} {}", t("Die automatische Sicherung ist fehlgeschlagen.", "The automatic backup failed."), e.message(de()))),
+                        (Err(e), _) => a.error(format!("{} {}", t("Die automatische Sicherung ist fehlgeschlagen.", "The automatic backup failed."), msg(e.message(de())))),
                     }
                     if a.docs.iter().all(|d| d.autosaved != u64::MAX) {
                         for d in std::mem::take(&mut a.old_backups) {

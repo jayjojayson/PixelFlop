@@ -8,7 +8,7 @@ use crate::commands::{Cmd, Modify};
 use crate::dialogs::{Dialog, Op, ProfileUse, SizeEdit};
 use crate::files::with_ext;
 use crate::icons::{self, Icon};
-use crate::lang::{de, t};
+use crate::lang::{de, loc, msg, t};
 use crate::settings::dirs;
 use crate::theme::{semibold, tk};
 use crate::tools::PaintSet;
@@ -82,7 +82,7 @@ pub struct Stroke {
 
 fn kind_name(k: &LayerKind) -> String {
     match k {
-        LayerKind::Adjustment(a) => a.name(de()).into(),
+        LayerKind::Adjustment(a) => loc(a.name(de())).into(),
         LayerKind::Fill(_) => t("Füllebene", "Fill Layer").into(),
         LayerKind::Text(s) => format!("{} „{}“", t("Text", "Text"), s.text.lines().next().unwrap_or_default()),
         LayerKind::Shape(_) => t("Form", "Shape").into(),
@@ -149,7 +149,7 @@ fn presets() -> Vec<Action> {
     let sharpen = Op::Filter { id: "unsharp".into(), v: vec![60.0, 0.8, 2.0] };
     let bw = Adjustment::BlackWhite { weights: [55.0, 65.0, 35.0, 45.0, 10.0, 70.0], tint: None };
     let contrast = Adjustment::BrightnessContrast { brightness: 0.0, contrast: 25.0 };
-    let add = |a: &Adjustment| Step::Add { name: a.name(de()).into(), kind: LayerKind::Adjustment(a.clone()) };
+    let add = |a: &Adjustment| Step::Add { name: loc(a.name(de())).into(), kind: LayerKind::Adjustment(a.clone()) };
     let convert = |p: &pixelflop_core::color::Profile| Step::Profile { assign: false, name: p.name.clone(), intent: Intent::Perceptual };
     vec![
         Action::new(
@@ -615,7 +615,7 @@ impl App {
                         }
                         Err(e) => {
                             if let Some(b) = &mut a.actions.batch {
-                                b.fail(&e.message(de()));
+                                b.fail(&msg(e.message(de())));
                             }
                         }
                     })
@@ -650,7 +650,7 @@ impl App {
                                     b.good += 1;
                                     (b.i, b.stage) = (b.i + 1, Stage::Next);
                                 }
-                                Err(e) => b.fail(&e.message(de())),
+                                Err(e) => b.fail(&msg(e.message(de()))),
                             }
                         }
                     })

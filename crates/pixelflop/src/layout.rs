@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::commands::Cmd;
 use crate::icons::{self, Icon};
-use crate::lang::{de, t};
+use crate::lang::{de, loc, t};
 use crate::theme::{BRAND, semibold, tk};
 use crate::tools::{BREAKS, GROUPS, Tool};
 use crate::widgets::{c32, icon_button, paint_icon_button, primary, wordmark};
@@ -306,7 +306,7 @@ impl App {
             };
             let (w, h, dpi, z) = (d.doc.width, d.doc.height, d.doc.dpi, d.view.map_or(1.0, |v| v.zoom));
             let c = &d.doc.color;
-            let mut color = format!("{}/{} · {}", c.mode.title(crate::lang::de()), d.doc.depth, c.profile().name);
+            let mut color = format!("{}/{} · {}", loc(c.mode.title(crate::lang::de())), d.doc.depth, c.profile().name);
             if d.proofing {
                 color += &format!(" · Proof: {}", d.proof_for.0.name);
             }

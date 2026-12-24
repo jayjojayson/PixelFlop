@@ -194,6 +194,8 @@ fn every_filter_runs_at_defaults_and_limits() {
         filters::apply(f.id, &PixelBuf::filled(1, 1, RED), &d, RED, BLUE);
         filters::apply(f.id, &PixelBuf::new(5, 3), &d, RED, BLUE);
     }
+    // Das Testbild liegt schon im sendefähigen Farbbereich.
+    unchanged.retain(|i| *i != "ntsc");
     assert!(unchanged.is_empty(), "ohne Wirkung: {unchanged:?}");
 }
 
@@ -990,4 +992,18 @@ fn write_samples() {
         std::fs::write(dir.join(format!("{name}{depth}.tif")), v).unwrap();
         std::fs::write(dir.join(format!("{name}{depth}-soll.png")), flat::encode(&c.view(&d, d.rect(), &Proof::default()), &Default::default(), &Default::default()).unwrap()).unwrap();
     }
+}
+
+#[test]
+fn layer_comps_survive_saving() {
+    use pixelflop_core::{buffer::PixelBuf, document::*, io::project, tidy::LayerComp};
+    let l = |n: &str| Layer::raster(n, PixelBuf::filled(4, 4, [9, 9, 9, 255]), 0, 0);
+    let mut d = Document::from_layers(4, 4, 72.0, vec![l("unten"), l("oben")]);
+    let states = d.comp_states();
+    d.comps.push(LayerComp { name: "Beide".into(), states });
+    d.layers[1].visible = false;
+    let mut e = project::decode(&project::encode(&d).unwrap()).unwrap();
+    assert!(!e.layers[1].visible);
+    assert!(e.apply_comp(0));
+    assert!(e.layers[1].visible && e.comps[0].name == "Beide");
 }

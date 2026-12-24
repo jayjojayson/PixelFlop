@@ -13,7 +13,7 @@ use pixelflop_core::adjust::GradientStop;
 use pixelflop_core::buffer::{IRect, Mask, PixelBuf, luma};
 use pixelflop_core::color::{Proof, to_screen};
 use pixelflop_core::document::{Document, FillSpec, GradientSpec, Layer, LayerId, LayerKind, size_ok};
-use pixelflop_core::paint::{self, PaintKind, Stroke as Brushing};
+use pixelflop_core::paint::{self, Liquify, PaintKind, Stroke as Brushing, Symmetry};
 use pixelflop_core::selection::{self, Combine};
 use pixelflop_core::shape::{subpaths, Anchor, ShapeKind, ShapeSpec, SubPath};
 use pixelflop_core::text::TextSpec;
@@ -91,12 +91,17 @@ pub struct Transform {
     pub orig: Document,
     pub ids: Vec<LayerId>,
     float: Option<(LayerId, LayerId)>,
+    /// Statt Ebenen wird diese Auswahl verformt.
+    sel: Option<Arc<Mask>>,
     /// Ausgangsrechteck: Ecke und Größe.
     pub rect: [f32; 4],
     pub quad: [P; 4],
 }
 
 impl Transform {
+    pub fn of_selection(orig: Document, sel: Arc<Mask>, b: IRect) -> Self {
+        Self { orig, ids: vec![], float: None, sel: Some(sel), rect: [b.x0 as f32, b.y0 as f32, b.w() as f32, b.h() as f32], quad: transform::rect_quad(b) }
+    }
     fn matrix(&self) -> Homography {
         let [x, y, w, h] = self.rect;
         transform::mul(&transform::rect_to_quad(w, h, &self.quad), &transform::affine([1.0, 0.0, 0.0, 1.0, -x, -y]))
@@ -524,6 +529,7 @@ impl App {
             Tool::Blur => PaintKind::Blur,
             Tool::Sharpen => PaintKind::Sharpen,
             Tool::Smudge => PaintKind::Smudge,
+            Tool::Liquify => PaintKind::Liquify(self.opt.liquify),
             Tool::Dodge => PaintKind::Dodge(self.opt.tone),
             Tool::Burn => PaintKind::Burn(self.opt.tone),
             Tool::Sponge => PaintKind::Sponge { saturate: self.opt.saturate },
@@ -563,6 +569,10 @@ impl App {
         let (fg, bg) = (self.fg, self.bg);
         let name = tool.name().to_string();
         let uid = self.d().map(|d| d.uid);
+        let mirrors = |x: i32, y: i32, a: &App| match a.d() {
+            Some(d) if tool.mirrors() => a.opt.symmetry.mirrors([d.doc.width as f32 / 2.0 - x as f32, d.doc.height as f32 / 2.0 - y as f32]),
+            _ => vec![],
+        };
         let from = if line { self.last_paint.filter(|l| Some(l.0) == uid).map(|l| l.1) } else { None };
         if let Some(target) = self.d().and_then(|d| d.grey()) {
             let grey = |c: [u8; 4]| {
@@ -580,6 +590,7 @@ impl App {
                 Tool::Blur => (PaintKind::Blur, grey(fg)),
                 Tool::Sharpen => (PaintKind::Sharpen, grey(fg)),
                 Tool::Smudge => (PaintKind::Smudge, grey(fg)),
+                Tool::Liquify => (PaintKind::Liquify(self.opt.liquify), grey(fg)),
                 Tool::Dodge => (PaintKind::Dodge(self.opt.tone), grey(fg)),
                 Tool::Burn => (PaintKind::Burn(self.opt.tone), grey(fg)),
                 _ => {
@@ -605,6 +616,7 @@ impl App {
             if target != Grey::Quick {
                 s.selection = d.doc.selection.as_ref().map(|s| s.crop(buf.rect().translate(x, y), 0));
             }
+            s.mirrors = mirrors(x, y, self);
             self.act = Act::Paint(Painting { stroke: s, mask: Some((buf, x, y)), grey: Some(target), name, last: p, track });
         } else {
             let ok = self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| l.is_raster() && !l.lock_pixels && l.visible);
@@ -613,7 +625,7 @@ impl App {
                 return;
             }
             // Bis hier nur gelesen; jetzt Platz bis zum Bildrand schaffen.
-            let adds = matches!(tool, Tool::Brush | Tool::Pencil | Tool::Mixer | Tool::Stamp | Tool::PatternStamp | Tool::Smudge | Tool::Blur | Tool::HistoryBrush | Tool::Heal | Tool::SpotHeal);
+            let adds = matches!(tool, Tool::Brush | Tool::Pencil | Tool::Mixer | Tool::Stamp | Tool::PatternStamp | Tool::Smudge | Tool::Liquify | Tool::Blur | Tool::HistoryBrush | Tool::Heal | Tool::SpotHeal);
             let Some(d) = self.dm() else { return };
             let full = d.doc.rect();
             let Some(l) = d.doc.active_mut() else { return };
@@ -639,6 +651,7 @@ impl App {
             s.back = self.d().map_or(bg.into(), |d| d.doc.color.tint(bg));
             s.lock_alpha = l.lock_alpha;
             s.selection = self.d().and_then(|d| d.doc.selection.as_ref()).map(|s| s.crop(l.rect(), 0));
+            s.mirrors = mirrors(l.x, l.y, self);
             self.act = Act::Paint(Painting { stroke: s, mask: None, grey: None, name, last: p, track });
         }
         if let Some(d) = self.dm() {
@@ -659,7 +672,9 @@ impl App {
             if let Some(g) = pt.grey {
                 g.patch(&mut d.doc, buf, r);
             }
-            d.touch(r.translate(*x, *y));
+            for r in pt.stroke.parts.iter().filter(|r| !r.is_empty()) {
+                d.touch(r.translate(*x, *y));
+            }
             return;
         }
         let Some(l) = d.doc.active_mut() else { return };
@@ -667,7 +682,9 @@ impl App {
         let r = pt.stroke.to(Arc::make_mut(&mut l.pixels), [p[0] - x as f32, p[1] - y as f32], pressure);
         let m = l.style.as_ref().map_or(0, |s| s.margin());
         if !r.is_empty() {
-            d.touch(r.translate(x, y).expand(m));
+            for r in pt.stroke.parts.iter().filter(|r| !r.is_empty()) {
+                d.touch(r.translate(x, y).expand(m));
+            }
         }
     }
     /// Malt einen aufgezeichneten Strich noch einmal.
@@ -749,11 +766,16 @@ impl App {
         d.doc = orig.clone();
         d.touch_all();
         self.act = Act::None;
-        self.xf = Some(Transform { orig, ids, float, rect: [b.x0 as f32, b.y0 as f32, b.w() as f32, b.h() as f32], quad: transform::rect_quad(b) });
+        self.xf = Some(Transform { orig, ids, float, sel: None, rect: [b.x0 as f32, b.y0 as f32, b.w() as f32, b.h() as f32], quad: transform::rect_quad(b) });
     }
     pub fn render_transform(&mut self) {
         let App { xf: Some(x), docs, cur, .. } = self else { return };
         let Some(d) = docs.get_mut(*cur) else { return };
+        if let Some(s) = &x.sel {
+            let r = x.rect.map(|v| v as i32);
+            d.doc.selection = Some(Arc::new(crate::more::warp_mask(s, IRect::new(r[0], r[1], r[0] + r[2], r[1] + r[3]), &x.quad)));
+            return;
+        }
         let h = x.matrix();
         d.doc = x.orig.clone();
         for i in &x.ids {
@@ -772,6 +794,14 @@ impl App {
             d.goto(d.hist.pos);
             return;
         }
+        if x.sel.is_some() {
+            if d.doc.selection.as_ref().is_some_and(|s| s.is_blank()) {
+                d.doc.selection = None;
+            }
+            d.commit(crate::more::Extra::TransformSel.name());
+            return;
+        }
+        self.last_xf = Some(x.matrix());
         if let Some(f) = x.float {
             Self::drop_float(&mut d.doc, f);
             d.doc.selection = None;
@@ -1360,6 +1390,12 @@ impl App {
             self.release(p, pos, m, map);
         } else if ctx.input(|i| i.pointer.any_down() && i.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::ModifiersChanged(_)))) {
             self.drag(&ctx, p, pos, m, map);
+        } else if self.tool == Tool::Liquify && self.opt.liquify != Liquify::Push {
+            if let Act::Paint(pt) = &self.act {
+                let q = pt.last;
+                self.paint_to(q, pressure(&ctx));
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
         }
     }
 
@@ -2052,7 +2088,7 @@ impl App {
         }
 
         // Laufende Ameisen
-        let hide = matches!(self.act, Act::Paint(_)) || self.xf.is_some() || self.warp.is_some() || quick;
+        let hide = matches!(self.act, Act::Paint(_)) || self.xf.as_ref().is_some_and(|x| x.sel.is_none()) || self.warp.is_some() || quick;
         if d.shown().selection.is_some() && !hide {
             let phase = (ctx.time() * 12.0) as f32 % 8.0;
             let ants = d.ants();
@@ -2218,6 +2254,24 @@ impl App {
 
         self.extra_overlays(ui, p, rect, map);
         self.warp_overlay(p, map);
+
+        // Symmetrieachsen
+        if let (true, Some(d)) = (self.tool.mirrors() && self.opt.symmetry != Symmetry::Off, self.d()) {
+            let (w, h) = (d.doc.width as f32, d.doc.height as f32);
+            let (c, far) = ([w / 2.0, h / 2.0], w.hypot(h));
+            let axes: Vec<f32> = match self.opt.symmetry {
+                Symmetry::Off => vec![],
+                Symmetry::Vertical => vec![0.0, 0.5],
+                Symmetry::Horizontal => vec![0.25, 0.75],
+                Symmetry::Both => vec![0.0, 0.25, 0.5, 0.75],
+                Symmetry::Radial(n) | Symmetry::Mandala(n) => (0..n).map(|i| i as f32 / n as f32).collect(),
+            };
+            let clip = p.with_clip_rect(Rect::from_two_pos(map.scr([0.0, 0.0]), map.scr([w, h])).intersect(p.clip_rect()));
+            for a in axes {
+                let (s, q) = (a * std::f32::consts::TAU).sin_cos();
+                clip.line_segment([map.scr(c), map.scr([c[0] + s * far, c[1] - q * far])], Stroke::new(1.0, k.accent.gamma_multiply(0.6)));
+            }
+        }
 
         // Pinselumriss
         let over = self.ui.cursor.is_some() && self.xf.is_none() && self.warp.is_none();
@@ -2405,7 +2459,7 @@ mod tests {
 
     #[test]
     fn transform_values_round_trip() {
-        let mut x = Transform { orig: Document::new(10, 10, 72.0, None, ""), ids: vec![], float: None, rect: [10.0, 20.0, 100.0, 50.0], quad: [[10.0, 20.0], [110.0, 20.0], [110.0, 70.0], [10.0, 70.0]] };
+        let mut x = Transform { orig: Document::new(10, 10, 72.0, None, ""), ids: vec![], float: None, sel: None, rect: [10.0, 20.0, 100.0, 50.0], quad: [[10.0, 20.0], [110.0, 20.0], [110.0, 70.0], [10.0, 70.0]] };
         for (a, b) in x.values().iter().zip([60.0, 45.0, 100.0, 100.0, 0.0]) {
             assert!((a - b).abs() < 1e-3);
         }

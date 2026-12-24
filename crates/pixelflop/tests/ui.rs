@@ -31,7 +31,7 @@ fn home() {
 fn app(theme: Theme) -> H {
     home();
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_eframe(move |cc| {
-        let set = Settings { theme, german: Some(true), check_updates: false, ..Default::default() };
+        let set = Settings { theme, lang: Some(pixelflop::lang::Lang::De), check_updates: false, ..Default::default() };
         let mut a = App::new(&cc.egui_ctx, set);
         a.use_gpu(cc.wgpu_render_state.as_ref());
         a
@@ -171,7 +171,7 @@ fn dialogs_open_and_close() {
     blank(&mut h, 200, 150);
     h.state_mut().run(Cmd::SelAll);
     for c in Cmd::all() {
-        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::German | Cmd::English) {
+        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(pixelflop::more::Extra::SaveCopy | pixelflop::more::Extra::ExportLayer)) {
             continue;
         }
         h.state_mut().run(c);
@@ -459,6 +459,8 @@ fn copy_and_paste_keeps_position() {
 
 #[test]
 fn forced_quit_keeps_work_for_recovery() {
+    // Eigener Ordner: Im gemeinsamen liegen womöglich Sicherungen anderer Tests.
+    pixelflop::settings::use_home(std::env::temp_dir().join(format!("pixelflop-recovery-{}", std::process::id())));
     let mut h = app(Theme::Dark);
     blank(&mut h, 120, 80);
     h.state_mut().run(Cmd::NewLayer);
@@ -1172,4 +1174,225 @@ fn print_dialog_shows_the_sheet() {
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert!(h.state().dialog.is_none());
+}
+
+fn x(h: &mut H, e: pixelflop::more::Extra) {
+    h.state_mut().run(Cmd::X(e));
+    h.run_steps(2);
+}
+
+#[test]
+fn liquify_and_symmetry_follow_the_brush() {
+    use pixelflop_core::paint::{Liquify, Symmetry};
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    on_background(&mut h);
+    let before = h.state().d().unwrap().doc.active_layer().unwrap().pixels.clone();
+    tool(&mut h, Tool::Liquify);
+    for (i, k) in [Liquify::Push, Liquify::TwirlCw, Liquify::TwirlCcw, Liquify::Pucker, Liquify::Bloat].into_iter().enumerate() {
+        h.state_mut().opt.liquify = k;
+        h.state_mut().opt.brush_mut(Tool::Liquify).size = 260.0;
+        let x = 200.0 + i as f32 * 290.0;
+        let pts: Vec<[f32; 2]> = (0..25).map(|j| [x + if k == Liquify::Push { j as f32 * 5.0 } else { (j % 2) as f32 * 3.0 }, 640.0]).collect();
+        drag(&mut h, &pts, Modifiers::NONE);
+        let now = h.state().d().unwrap().doc.active_layer().unwrap().pixels.clone();
+        assert!(now.data != before.data, "{k:?}");
+        // Außerhalb des Pinsels bleibt alles, wie es war.
+        assert_eq!(now.get(5, 5), before.get(5, 5));
+    }
+    shot(&mut h, "verfluessigen");
+
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 400);
+    tool(&mut h, Tool::Brush);
+    for (s, list) in [
+        (Symmetry::Vertical, vec![[300, 100]]),
+        (Symmetry::Horizontal, vec![[100, 300]]),
+        (Symmetry::Both, vec![[300, 100], [100, 300], [300, 300]]),
+        (Symmetry::Radial(4), vec![[300, 100], [100, 300], [300, 300]]),
+        (Symmetry::Off, vec![]),
+    ] {
+        h.state_mut().opt.symmetry = s;
+        drag(&mut h, &[[95.0, 100.0], [105.0, 100.0]], Modifiers::NONE);
+        assert_eq!(px(&h, 100, 100), [0, 0, 0, 255]);
+        for q in [[300, 100], [100, 300], [300, 300]] {
+            let want = if list.contains(&q) { 0 } else { 255 };
+            assert_eq!(px(&h, q[0], q[1])[0], want, "{s:?} {q:?}");
+        }
+        h.state_mut().run(Cmd::Undo);
+        h.run_steps(2);
+    }
+    h.state_mut().opt.symmetry = Symmetry::Mandala(8);
+    h.state_mut().opt.brush_mut(Tool::Brush).color_jitter = 0.0;
+    let pts: Vec<[f32; 2]> = (0..40).map(|i| [210.0 + i as f32 * 3.0, 190.0 - (i as f32 * 0.35).sin() * 40.0 - i as f32 * 2.0]).collect();
+    drag(&mut h, &pts, Modifiers::NONE);
+    shot(&mut h, "mandala");
+}
+
+#[test]
+fn layer_and_selection_helpers_work() {
+    use pixelflop::more::Extra as E;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 200, 100);
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().edit("Füllen", |d, _| d.fill_mask(&pixelflop_core::selection::rect(200, 100, pixelflop_core::buffer::IRect::new(20, 20, 60, 60)), [255, 0, 0, 255], 1.0));
+    h.run_steps(2);
+    let count = |h: &H| h.state().d().unwrap().doc.layers.len();
+    let sel = |h: &H, x: i32, y: i32| h.state().d().unwrap().doc.selection.as_ref().map_or(0, |s| s.get(x, y));
+
+    // Komposition merkt sich die Sichtbarkeit.
+    x(&mut h, E::CompNew);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    x(&mut h, E::Hide);
+    assert_eq!(px(&h, 30, 30), [255; 4]);
+    x(&mut h, E::CompApply(0));
+    assert_eq!(px(&h, 30, 30), [255, 0, 0, 255]);
+
+    // Auswahl wächst über gleiche Farben und lässt sich ziehen.
+    h.state_mut().edit("Auswahl", |d, _| {
+        d.selection = Some(std::sync::Arc::new(pixelflop_core::selection::rect(200, 100, pixelflop_core::buffer::IRect::new(30, 30, 40, 40))));
+        true
+    });
+    x(&mut h, E::Grow);
+    assert_eq!((sel(&h, 58, 58), sel(&h, 70, 30)), (255, 0));
+    x(&mut h, E::TransformSel);
+    h.state_mut().nudge(100, 0);
+    h.state_mut().commit_transform();
+    h.run_steps(2);
+    assert_eq!((sel(&h, 130, 30), sel(&h, 30, 30)), (255, 0));
+    assert_eq!(px(&h, 30, 30), [255, 0, 0, 255], "Pixel bleiben liegen");
+
+    // In die Auswahl einfügen legt eine Maske an.
+    h.state_mut().run(Cmd::SelAll);
+    h.state_mut().run(Cmd::CopyMerged);
+    h.state_mut().edit("Auswahl", |d, _| {
+        d.selection = Some(std::sync::Arc::new(pixelflop_core::selection::rect(200, 100, pixelflop_core::buffer::IRect::new(150, 50, 190, 90))));
+        true
+    });
+    h.state_mut().paste_how = pixelflop::more::PasteHow::Into;
+    h.state_mut().paste(None);
+    h.run_steps(2);
+    assert!(h.state().d().unwrap().doc.active_layer().unwrap().mask.is_some());
+
+    // Verblassen mischt den Stand davor halb dazu.
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().fill_target("Füllen", [0, 0, 0, 255], 1.0);
+    h.state_mut().fill_target("Füllen", [255; 4], 1.0);
+    x(&mut h, E::Fade);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!((px(&h, 5, 5)[0] as i32 - 128).abs() < 3, "{:?}", px(&h, 5, 5));
+
+    // Leere Ebenen verschwinden, Schnappschüsse holen alles zurück.
+    let n = count(&h);
+    x(&mut h, E::Snapshot);
+    h.state_mut().run(Cmd::NewLayer);
+    x(&mut h, E::DeleteEmpty);
+    assert_eq!(count(&h), n);
+    h.state_mut().run(Cmd::Flatten);
+    assert_eq!(count(&h), 1);
+    h.state_mut().dm().unwrap().use_snapshot(0);
+    h.run_steps(2);
+    assert_eq!(count(&h), n);
+    x(&mut h, E::AllLayers);
+    assert_eq!(h.state().d().unwrap().doc.selected.len(), n);
+    let first = h.state().d().unwrap().doc.layers[0].id;
+    x(&mut h, E::Reverse);
+    assert_eq!(h.state().d().unwrap().doc.layers[n - 1].id, first);
+
+    // Hilfslinien: drei Spalten geben zwei Linien.
+    x(&mut h, E::GuideLayout);
+    shot(&mut h, "hilfslinienlayout");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().d().unwrap().doc.guides_v.len(), 2);
+    x(&mut h, E::SplitChannels);
+    assert_eq!(h.state().docs.len(), 4);
+    x(&mut h, E::NextDoc);
+    assert_eq!(h.state().cur, 0);
+    x(&mut h, E::MatchColor);
+    shot(&mut h, "gleiche-farbe");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+}
+
+#[test]
+fn text_becomes_shape_and_path() {
+    use pixelflop::more::Extra as E;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 600, 200);
+    let spec = TextSpec { text: "große Oboe & Bäder".into(), size: 60.0, matrix: [1.0, 0.0, 0.0, 1.0, 20.0, 110.0], ..Default::default() };
+    h.state_mut().edit("Text", |d, _| {
+        d.insert_above_active(Layer::text("Titel", spec));
+        true
+    });
+    x(&mut h, E::Upper);
+    let text = |h: &H| match &h.state().d().unwrap().doc.active_layer().unwrap().kind {
+        LayerKind::Text(s) => s.text.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(text(&h), "GROSSE OBOE & BÄDER");
+    x(&mut h, E::Title);
+    assert_eq!(text(&h), "Grosse Oboe & Bäder");
+    x(&mut h, E::TextPath);
+    assert!(h.state().d().unwrap().path_work.len() > 15);
+    let flat = |h: &H| {
+        let d = h.state().d().unwrap();
+        d.comp.flatten(&d.doc)
+    };
+    let a = flat(&h);
+    x(&mut h, E::TextShape);
+    assert!(matches!(h.state().d().unwrap().doc.active_layer().unwrap().kind, LayerKind::Shape(_)));
+    let b = flat(&h);
+    let off = a.data.iter().zip(&b.data).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+    assert!(off < 60, "{off} Pixel weichen ab");
+    shot(&mut h, "text-form");
+}
+
+#[test]
+fn subject_is_found() {
+    let mut h = app(Theme::Dark);
+    let mut p = PixelBuf::filled(300, 200, [90, 140, 200, 255]);
+    for y in 50..150 {
+        for x in 100..200 {
+            if (x - 150i32).pow(2) + (y - 100i32).pow(2) < 45 * 45 {
+                p.set(x, y, [200, 120, 40, 255]);
+            }
+        }
+    }
+    h.state_mut().add_doc(Document::from_layers(300, 200, 72.0, vec![Layer::raster("Foto", p, 0, 0)]), "Foto".into(), None, "Neu");
+    h.run_steps(3);
+    x(&mut h, pixelflop::more::Extra::Subject);
+    let s = h.state().d().unwrap().doc.selection.clone().unwrap();
+    assert_eq!((s.get(150, 100), s.get(20, 20)), (255, 0));
+}
+
+#[test]
+fn own_designs_change_colors_font_and_shape() {
+    use pixelflop::design::Look;
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Blaue Stunde".into(), None, "Öffnen");
+    settle(&mut h);
+    h.state_mut().run(Cmd::Prefs);
+    h.run_steps(3);
+    shot(&mut h, "einstellungen-allgemein");
+    h.get_by_label("Design").click();
+    h.run_steps(3);
+    shot(&mut h, "einstellungen-design");
+    let font = pixelflop_core::text::readable_families().iter().find(|f| *f == "Georgia" || *f == "DejaVu Serif").cloned().unwrap_or_default();
+    let look = Look { accent: Some([0xf0, 0x70, 0x3c]), base: Some([0xf6, 0xef, 0xe2]), canvas: Some([0xe4, 0xd9, 0xc4]), radius: Some(14), density: Some(1.18), font, font_size: 1.1, still: true, ..Default::default() };
+    h.state_mut().set.look = look.clone();
+    pixelflop::theme::fonts(&h.ctx, &look);
+    h.run_steps(4);
+    assert_eq!(pixelflop::theme::tk().accent, Color32::from_rgb(0xf0, 0x70, 0x3c));
+    shot(&mut h, "design-eigen");
+    // Hell und dunkel folgen dem System, die Wahl eines Themes beendet das.
+    h.state_mut().run(Cmd::FollowSystem);
+    h.input_mut().system_theme = Some(eframe::egui::Theme::Light);
+    h.run_steps(3);
+    assert_eq!(h.state().set.theme, Theme::Light);
+    h.state_mut().run(Cmd::SetTheme(Theme::Modern));
+    h.run_steps(2);
+    assert_eq!((h.state().set.theme, h.state().set.follow_system), (Theme::Modern, false));
 }

@@ -237,6 +237,20 @@ pub fn families() -> &'static [String] {
     })
 }
 
+/// Familien, in denen sich lateinische Schrift lesen lässt, also ohne Symbolschriften.
+pub fn readable_families() -> &'static [String] {
+    static F: OnceLock<Vec<String>> = OnceLock::new();
+    F.get_or_init(|| {
+        let known = |n: &String| db().query(&Query { families: &[Family::Name(n)], ..Default::default() });
+        families().iter().filter(|n| known(n).is_some_and(|id| "aZ4äßéñ".chars().all(|c| has_char(id, c)))).cloned().collect()
+    })
+}
+/// Daten und Nummer einer installierten Familie.
+pub fn font_data(name: &str, bold: bool) -> Option<(Vec<u8>, u32)> {
+    let id = db().query(&Query { families: &[Family::Name(name)], weight: if bold { Weight::SEMIBOLD } else { Weight::NORMAL }, ..Default::default() })?;
+    db().with_face_data(id, |d, i| (d.to_vec(), i))
+}
+
 pub fn default_family() -> String {
     let f = families();
     ["Helvetica Neue", "Arial", "Segoe UI", "Noto Sans", "DejaVu Sans", "Liberation Sans"]

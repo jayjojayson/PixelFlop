@@ -36,14 +36,22 @@ OutputBaseFilename=PixelFlop-{#Version}-windows-x64-setup
 [Languages]
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
 de.Associate=.pixelflop-Dateien mit PixelFlop öffnen
 en.Associate=Open .pixelflop files with PixelFlop
+fr.Associate=Ouvrir les fichiers .pixelflop avec PixelFlop
+es.Associate=Abrir los archivos .pixelflop con PixelFlop
 de.Project=PixelFlop-Projekt
 en.Project=PixelFlop Project
+fr.Project=Projet PixelFlop
+es.Project=Proyecto de PixelFlop
 de.RemoveData=Sollen auch die Einstellungen und automatischen Sicherungen von PixelFlop gelöscht werden?%n%nDeine gespeicherten Bilder bleiben in jedem Fall erhalten.
 en.RemoveData=Also delete PixelFlop's settings and automatic backups?%n%nYour saved images are kept either way.
+fr.RemoveData=Supprimer aussi les réglages et les sauvegardes automatiques de PixelFlop ?%n%nVos images enregistrées sont conservées dans tous les cas.
+es.RemoveData=¿Eliminar también los ajustes y las copias automáticas de PixelFlop?%n%nTus imágenes guardadas se conservan en cualquier caso.
 
 [Tasks]
 Name: "associate"; Description: "{cm:Associate}"

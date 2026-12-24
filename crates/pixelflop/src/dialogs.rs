@@ -6,8 +6,9 @@ use crate::commands::{Cmd, Modify};
 use crate::doc::Grey;
 use crate::files::Backup;
 use crate::icons::{self, Icon};
-use crate::lang::{de, t};
+use crate::lang::{Lang, de, lang, loc, msg, t};
 use crate::modes::{DuoEdit, ToneEdit};
+use crate::more::Ask;
 use crate::optbar::stroke_positions;
 use crate::panels::adjust::{Hist, adjust_ui};
 use crate::panels::props::{fill_ui, filter_params};
@@ -46,8 +47,8 @@ pub enum Op {
 impl Op {
     pub fn name(&self) -> String {
         match self {
-            Op::Filter { id, .. } => filters::find(id).map_or(id.as_str(), |f| if de() { f.de } else { f.en }).into(),
-            Op::Adjust(a) => a.name(de()).into(),
+            Op::Filter { id, .. } => filters::find(id).map_or(id.as_str(), |f| t(f.de, f.en)).into(),
+            Op::Adjust(a) => loc(a.name(de())).into(),
             Op::ShadowsHighlights(_) => t("Tiefen/Lichter", "Shadows/Highlights").into(),
         }
     }
@@ -260,6 +261,7 @@ pub enum Dialog {
     Tone(Box<ToneEdit>),
     Duotone(Box<DuoEdit>),
     Spot { index: Option<usize>, name: String, color: [u8; 3], solidity: f32 },
+    Ask(Ask),
 }
 
 /// Millimeter, Zentimeter und Zoll in Pixel.
@@ -344,6 +346,7 @@ impl Dialog {
             Dialog::Duotone(_) => t("Duplex", "Duotone").into(),
             Dialog::Spot { index: None, .. } => t("Neuer Volltonfarbkanal", "New Spot Channel").into(),
             Dialog::Spot { .. } => t("Volltonfarbkanal", "Spot Channel").into(),
+            Dialog::Ask(a) => a.title().into(),
             Dialog::Palette { .. } | Dialog::About | Dialog::Update => String::new(),
         }
     }
@@ -365,12 +368,12 @@ impl Dialog {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum End {
+pub enum End {
     Open,
     Ok,
     Cancel,
 }
-fn footer(ui: &mut Ui, ok: &str, enabled: bool) -> End {
+pub fn footer(ui: &mut Ui, ok: &str, enabled: bool) -> End {
     let mut e = End::Open;
     ui.add_space(12.0);
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -403,7 +406,7 @@ fn second(ui: &mut Ui, s: &str, danger: bool) -> Response {
     let w = ui.painter().layout_no_wrap(s.into(), FontId::proportional(12.5), k.text).size().x;
     ui.add_sized(vec2((w + 26.0).max(84.0), 29.0 * k.density.max(0.9)), Button::new(RichText::new(s).size(12.5).color(if danger { k.danger } else { k.text })))
 }
-fn field(ui: &mut Ui, name: &str, f: impl FnOnce(&mut Ui)) {
+pub fn field(ui: &mut Ui, name: &str, f: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         label(ui, name);
         f(ui);
@@ -689,7 +692,7 @@ impl App {
                     let r = f().and_then(|b| pixelflop_core::io::write_atomic(&p, &b));
                     Box::new(move |a: &mut App| match r {
                         Ok(()) => a.toast(format!("{} {}", t("Exportiert:", "Exported:"), p.file_name().unwrap_or_default().to_string_lossy())),
-                        Err(e) => a.error(e.message(de())),
+                        Err(e) => a.error(msg(e.message(de()))),
                     })
                 });
             }
@@ -811,6 +814,7 @@ impl App {
                     }
                 });
             }
+            Dialog::Ask(a) => self.ask_done(a),
             Dialog::Guide { horizontal, pos } => {
                 self.set.guides = true;
                 self.edit(t("Neue Hilfslinie", "New Guide"), |d, _| {
@@ -875,14 +879,14 @@ impl App {
                     ("4K UHD", 3840.0, 2160.0, 0, 72.0),
                     ("Web 1440", 1440.0, 900.0, 0, 72.0),
                     (t("Quadrat", "Square"), 1080.0, 1080.0, 0, 72.0),
-                    ("Story", 1080.0, 1920.0, 0, 72.0),
+                    (t("Story", "Story"), 1080.0, 1920.0, 0, 72.0),
                     ("Social 4:5", 1080.0, 1350.0, 0, 72.0),
                     ("A4", 210.0, 297.0, 1, 300.0),
                     ("A5", 148.0, 210.0, 1, 300.0),
                     ("A3", 297.0, 420.0, 1, 300.0),
                     (t("Foto 10×15", "Photo 4×6"), 152.4, 101.6, 1, 300.0),
                     (t("Visitenkarte", "Business Card"), 85.0, 55.0, 1, 300.0),
-                    ("Icon", 1024.0, 1024.0, 0, 72.0),
+                    (t("Symbol", "Icon"), 1024.0, 1024.0, 0, 72.0),
                 ];
                 let mut ch = End::Open;
                 ui.horizontal_top(|ui| {
@@ -912,7 +916,7 @@ impl App {
                     ui.vertical(|ui| {
                         let lab = |ui: &mut Ui, s: &str| label_w(ui, s, 84.0);
                         ui.horizontal(|ui| {
-                            lab(ui, "Name");
+                            lab(ui, t("Name", "Name"));
                             ui.add(TextEdit::singleline(name).desired_width(160.0));
                         });
                         let mut before = *unit;
@@ -970,7 +974,7 @@ impl App {
             Dialog::Export(e) => {
                 let mut ch = false;
                 let opts: Vec<(Format, &str)> = Format::ALL.iter().map(|f| (*f, f.name())).collect();
-                field(ui, "Format", |ui| ch |= choice(ui, "export-format", &mut e.format, &opts, 130.0));
+                field(ui, t("Format", "Format"), |ui| ch |= choice(ui, "export-format", &mut e.format, &opts, 130.0));
                 if e.format == Format::Jpeg {
                     ch |= slider(ui, t("Qualität", "Quality"), &mut e.quality, 1.0..=100.0, "").changed();
                 }
@@ -1041,7 +1045,7 @@ impl App {
                 let only = (*what == ProfileUse::Assign).then_some(own.mode);
                 field(ui, t("Profil", "Profile"), |ui| self.profile_choice(ui, sel, only, 230.0));
                 if *what != ProfileUse::Assign {
-                    let opts: Vec<(Intent, &str)> = Intent::ALL.iter().map(|i| (*i, i.name(de()))).collect();
+                    let opts: Vec<(Intent, &str)> = Intent::ALL.iter().map(|i| (*i, loc(i.name(de())))).collect();
                     field(ui, t("Umrechnung", "Intent"), |ui| _ = choice(ui, "intent", intent, &opts, 170.0));
                 }
                 if ui.button(t("Profil aus Datei laden …", "Load Profile from File…")).clicked() {
@@ -1069,7 +1073,7 @@ impl App {
                 slider_log(ui, t("Breite", "Width"), width, 1.0..=250.0, "px");
                 field(ui, t("Farbe", "Color"), |ui| _ = color_button(ui, color, false, t("Konturfarbe", "Stroke color")));
                 let names: Vec<(usize, &str)> = stroke_positions().iter().enumerate().map(|(i, p)| (i, p.1)).collect();
-                field(ui, "Position", |ui| _ = choice(ui, "stroke-dialog", pos, &names, 110.0));
+                field(ui, t("Position", "Position"), |ui| _ = choice(ui, "stroke-dialog", pos, &names, 110.0));
                 footer(ui, "OK", true)
             }
             Dialog::Prefs => self.prefs_ui(ui),
@@ -1082,7 +1086,7 @@ impl App {
                 footer(ui, "OK", true)
             }
             Dialog::Spot { name, color, solidity, .. } => {
-                field(ui, "Name", |ui| _ = ui.add_sized(vec2(180.0, 24.0), TextEdit::singleline(name)));
+                field(ui, t("Name", "Name"), |ui| _ = ui.add_sized(vec2(180.0, 24.0), TextEdit::singleline(name)));
                 field(ui, t("Farbe", "Color"), |ui| _ = color3_button(ui, color, t("Volltonfarbe", "Spot color")));
                 slider(ui, t("Solidität", "Solidity"), solidity, 0.0..=100.0, "%");
                 hint(ui, t("0 % ist lasierend wie eine normale Druckfarbe, 100 % deckt alles darunter ab.", "0% is translucent like a regular printing ink, 100% covers everything below."));
@@ -1238,12 +1242,13 @@ impl App {
                 self.after_view(v, dlg);
                 footer(ui, "OK", true)
             }
+            Dialog::Ask(a) => self.ask_ui(ui, a),
             Dialog::Guide { horizontal, pos } => {
                 ui.horizontal(|ui| {
                     ui.selectable_value(horizontal, false, t("Vertikal", "Vertical"));
                     ui.selectable_value(horizontal, true, "Horizontal");
                 });
-                field(ui, "Position", |ui| _ = num(ui, pos, 0.0..=30000.0, "px", 0));
+                field(ui, t("Position", "Position"), |ui| _ = num(ui, pos, 0.0..=30000.0, "px", 0));
                 footer(ui, "OK", true)
             }
             Dialog::Palette { q, sel } => self.palette_ui(ui, q, sel),
@@ -1322,7 +1327,7 @@ impl App {
                     Op::ShadowsHighlights([s, h, r]) => {
                         slider(ui, t("Tiefen aufhellen", "Lift Shadows"), s, 0.0..=100.0, "%").changed()
                             | slider(ui, t("Lichter abdunkeln", "Recover Highlights"), h, 0.0..=100.0, "%").changed()
-                            | slider(ui, "Radius", r, 1.0..=200.0, "px").changed()
+                            | slider(ui, t("Radius", "Radius"), r, 1.0..=200.0, "px").changed()
                     }
                 };
                 ui.horizontal(|ui| {
@@ -1360,7 +1365,7 @@ impl App {
             },
             Dialog::Unsaved { uid, after } => {
                 let n = self.docs.iter().find(|d| d.uid == *uid).map_or_else(String::new, |d| d.title.clone());
-                ui.label(if de() { format!("„{n}“ hat ungesicherte Änderungen. Ohne Speichern gehen sie verloren.") } else { format!("“{n}” has unsaved changes. They will be lost if you don't save.") });
+                ui.label(t("„{}“ hat ungesicherte Änderungen. Ohne Speichern gehen sie verloren.", "“{}” has unsaved changes. They will be lost if you don't save.").replace("{}", &n));
                 let mut e = End::Open;
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -1426,6 +1431,25 @@ impl App {
     }
 
     fn prefs_ui(&mut self, ui: &mut Ui) -> End {
+        let tab_id = Id::unique("prefs-tab");
+        let mut tab: usize = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            for (i, n) in [t("Allgemein", "General"), t("Design", "Design")].into_iter().enumerate() {
+                if ui.selectable_label(tab == i, n).clicked() {
+                    tab = i;
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(tab_id, tab));
+        ui.add_space(2.0);
+        if tab == 0 { self.prefs_general(ui) } else { self.prefs_design(ui) }
+        let e = close_button(ui);
+        if e != End::Open {
+            self.set.save();
+        }
+        e
+    }
+    fn prefs_design(&mut self, ui: &mut Ui) {
         let k = tk();
         section(ui, t("Theme", "Theme"));
         ui.horizontal(|ui| {
@@ -1455,12 +1479,25 @@ impl App {
                 }
             }
         });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.set.follow_system, t("Hell und dunkel wie im System", "Light and dark like the system"));
+            if self.set.follow_system {
+                let list = Theme::ALL.map(|t| (t, t.name()));
+                ui.label(t("Tag", "Day"));
+                choice(ui, "day", &mut self.set.day, &list, 100.0);
+                ui.label(t("Nacht", "Night"));
+                choice(ui, "night", &mut self.set.night, &list, 100.0);
+            }
+        });
         ui.add_space(4.0);
+        self.design_ui(ui);
+    }
+    fn prefs_general(&mut self, ui: &mut Ui) {
         section(ui, t("Oberfläche", "Interface"));
         field(ui, t("Sprache", "Language"), |ui| {
-            let mut g = de();
-            if choice(ui, "lang", &mut g, &[(true, "Deutsch"), (false, "English")], 120.0) {
-                self.run(if g { Cmd::German } else { Cmd::English });
+            let mut l = lang();
+            if choice(ui, "lang", &mut l, &Lang::ALL.map(|l| (l, l.name())), 120.0) {
+                self.run(Cmd::Language(l));
                 self.dialog = None;
             }
         });
@@ -1501,11 +1538,6 @@ impl App {
             }
         });
         ui.checkbox(&mut self.set.check_updates, t("Automatisch nach Updates suchen", "Check for updates automatically")).on_hover_text(t("Fragt bei GitHub nach der neuesten Version. Installiert wird nur nach deiner Bestätigung.", "Asks GitHub for the latest version. Nothing installs without your confirmation."));
-        let e = close_button(ui);
-        if e != End::Open {
-            self.set.save();
-        }
-        e
     }
 
     fn palette_ui(&mut self, ui: &mut Ui, q: &mut String, sel: &mut usize) -> End {

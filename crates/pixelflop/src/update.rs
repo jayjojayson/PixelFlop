@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::dialogs::{After, Dialog};
 use crate::icons::{self, Icon};
-use crate::lang::{de, t};
+use crate::lang::{de, msg, t};
 use crate::settings::dirs;
 use crate::theme::{semibold, tk};
 use crate::widgets::{hint, primary};
@@ -86,7 +86,7 @@ impl App {
                         }
                     }
                     Ok(None) if manual => a.toast(format!("PixelFlop {VERSION} {}", t("ist aktuell.", "is up to date."))),
-                    Err(e) if manual => a.error(e.message(de())),
+                    Err(e) if manual => a.error(msg(e.message(de()))),
                     // Ohne Netz soll die stille Prüfung niemanden stören.
                     _ => {}
                 }
@@ -217,7 +217,7 @@ impl App {
                 Err(e) => {
                     a.upd.state = State::Idle;
                     if !matches!(e, pixelflop_update::Error::Cancelled) {
-                        a.error(e.message(de()));
+                        a.error(msg(e.message(de())));
                     }
                 }
             })
@@ -236,7 +236,7 @@ impl App {
             }
             Err(e) => {
                 self.upd.state = State::Idle;
-                self.error(e.message(de()));
+                self.error(msg(e.message(de())));
             }
         }
     }

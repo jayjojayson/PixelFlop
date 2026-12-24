@@ -5,7 +5,7 @@ use crate::commands::{Cmd, FillKind};
 use crate::doc::{Show, Target};
 use crate::forms::PathHome;
 use crate::icons::{self, Icon};
-use crate::lang::{de, t};
+use crate::lang::{de, loc, t};
 use crate::theme::tk;
 use crate::widgets::*;
 use eframe::egui::{self, *};
@@ -69,7 +69,7 @@ fn rows(v: &[Layer], depth: usize, dim: bool, out: &mut Vec<Row>) {
 }
 
 pub fn blend_combo(ui: &mut Ui, id: &str, v: &mut BlendMode, group: bool, width: f32) -> bool {
-    let name = |m: BlendMode| if de() { m.name_de() } else { m.name_en() };
+    let name = |m: BlendMode| t(m.name_de(), m.name_en());
     let mut ch = false;
     ComboBox::from_id_salt(id).width(width).height(460.0).selected_text(name(*v)).show_ui(ui, |ui| {
         let mut last = 0;
@@ -193,7 +193,7 @@ impl App {
             }
             ui.separator();
             for (i, a) in Adjustment::catalog().iter().enumerate() {
-                if ui.add(Button::new(a.name(de())).wrap_mode(TextWrapMode::Extend)).clicked() {
+                if ui.add(Button::new(loc(a.name(de()))).wrap_mode(TextWrapMode::Extend)).clicked() {
                     go = Some(Cmd::AdjLayer(i));
                 }
             }

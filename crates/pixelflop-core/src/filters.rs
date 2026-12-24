@@ -4,7 +4,7 @@ use crate::blend::lum;
 use crate::buffer::{Mask, PixelBuf, Tint, lumaf};
 use rayon::prelude::*;
 
-type Px = [f32; 4];
+pub(crate) type Px = [f32; 4];
 
 pub struct Param {
     pub de: &'static str,
@@ -35,10 +35,15 @@ pub enum Group {
     Pixelate,
     Stylize,
     Render,
+    Artistic,
+    Strokes,
+    Sketch,
+    Texture,
+    Video,
     Other,
 }
 impl Group {
-    pub const ALL: [Group; 8] = [
+    pub const ALL: [Group; 13] = [
         Group::Blur,
         Group::Sharpen,
         Group::Noise,
@@ -46,6 +51,11 @@ impl Group {
         Group::Pixelate,
         Group::Stylize,
         Group::Render,
+        Group::Artistic,
+        Group::Strokes,
+        Group::Sketch,
+        Group::Texture,
+        Group::Video,
         Group::Other,
     ];
     pub fn name(self, de: bool) -> &'static str {
@@ -57,6 +67,11 @@ impl Group {
             Group::Pixelate => ("Vergröberungsfilter", "Pixelate"),
             Group::Stylize => ("Stilisierungsfilter", "Stylize"),
             Group::Render => ("Renderfilter", "Render"),
+            Group::Artistic => ("Kunstfilter", "Artistic"),
+            Group::Strokes => ("Malfilter", "Brush Strokes"),
+            Group::Sketch => ("Zeichenfilter", "Sketch"),
+            Group::Texture => ("Strukturierungsfilter", "Texture"),
+            Group::Video => ("Videofilter", "Video"),
             Group::Other => ("Sonstige Filter", "Other"),
         };
         if de { d } else { e }
@@ -80,17 +95,26 @@ filters! {
     "tiltshift", "Tilt-Shift", "Tilt-Shift", Blur, [p("Weichzeichnen", "Blur", 1.0, 100.0, 15.0, "px"), p("Position", "Position", 0.0, 100.0, 50.0, "%"), p("Schärfebereich", "Focus Area", 0.0, 100.0, 15.0, "%"), p("Übergang", "Transition", 1.0, 100.0, 25.0, "%"), p("Winkel", "Angle", -90.0, 90.0, 0.0, "°")];
     "iris", "Iris-Weichzeichnung", "Iris Blur", Blur, [p("Weichzeichnen", "Blur", 1.0, 100.0, 15.0, "px"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 50.0, "%"), p("Größe", "Size", 1.0, 100.0, 35.0, "%"), p("Übergang", "Transition", 1.0, 100.0, 40.0, "%")];
     "average", "Durchschnitt", "Average", Blur, [];
+    "blur", "Weichzeichnen", "Blur", Blur, [];
+    "blurmore", "Stark weichzeichnen", "Blur More", Blur, [];
+    "smartblur", "Selektiver Weichzeichner", "Smart Blur", Blur, [p("Radius", "Radius", 1.0, 40.0, 4.0, "px"), p("Schwellenwert", "Threshold", 2.0, 255.0, 30.0, "")];
+    "shapeblur", "Form weichzeichnen", "Shape Blur", Blur, [p("Radius", "Radius", 1.0, 60.0, 12.0, "px"), p("Ecken", "Sides", 3.0, 12.0, 6.0, "")];
+    "fieldblur", "Feld-Weichzeichnung", "Field Blur", Blur, [p("Am Anfang", "At the Start", 0.0, 100.0, 0.0, "px"), p("Am Ende", "At the End", 0.0, 100.0, 20.0, "px"), p("Winkel", "Angle", -180.0, 180.0, 90.0, "°")];
+    "pathblur", "Pfad-Weichzeichnung", "Path Blur", Blur, [p("Länge", "Length", 1.0, 300.0, 40.0, "px"), p("Biegung", "Bend", -100.0, 100.0, 40.0, "%"), p("Winkel", "Angle", -180.0, 180.0, 0.0, "°")];
 
     "sharpen", "Scharfzeichnen", "Sharpen", Sharpen, [p("Stärke", "Amount", 1.0, 300.0, 60.0, "%")];
     "unsharp", "Unscharf maskieren", "Unsharp Mask", Sharpen, [p("Stärke", "Amount", 1.0, 500.0, 100.0, "%"), p("Radius", "Radius", 0.1, 100.0, 1.5, "px"), p("Schwellenwert", "Threshold", 0.0, 255.0, 2.0, "")];
     "smartsharpen", "Selektiver Scharfzeichner", "Smart Sharpen", Sharpen, [p("Stärke", "Amount", 1.0, 500.0, 150.0, "%"), p("Radius", "Radius", 0.1, 20.0, 1.2, "px"), p("Rauschen reduzieren", "Reduce Noise", 0.0, 100.0, 20.0, "%")];
     "clarity", "Klarheit", "Clarity", Sharpen, [p("Stärke", "Amount", -100.0, 100.0, 35.0, "%")];
     "dehaze", "Dunst entfernen", "Dehaze", Sharpen, [p("Stärke", "Amount", -100.0, 100.0, 40.0, "%")];
+    "sharpenmore", "Stark scharfzeichnen", "Sharpen More", Sharpen, [];
+    "sharpenedges", "Konturen scharfzeichnen", "Sharpen Edges", Sharpen, [];
 
     "addnoise", "Rauschen hinzufügen", "Add Noise", Noise, [p("Stärke", "Amount", 0.0, 200.0, 12.0, "%"), p("Monochrom", "Monochromatic", 0.0, 1.0, 1.0, "bool"), p("Gaußsche Verteilung", "Gaussian", 0.0, 1.0, 1.0, "bool")];
     "median", "Helligkeit interpolieren", "Median", Noise, [p("Radius", "Radius", 1.0, 25.0, 2.0, "px")];
     "dust", "Staub und Kratzer", "Dust & Scratches", Noise, [p("Radius", "Radius", 1.0, 25.0, 2.0, "px"), p("Schwellenwert", "Threshold", 0.0, 255.0, 12.0, "")];
     "denoise", "Rauschen reduzieren", "Reduce Noise", Noise, [p("Stärke", "Strength", 1.0, 100.0, 40.0, "%"), p("Farbrauschen", "Color Noise", 0.0, 100.0, 50.0, "%")];
+    "despeckle", "Störungen entfernen", "Despeckle", Noise, [];
 
     "twirl", "Strudel", "Twirl", Distort, [p("Winkel", "Angle", -999.0, 999.0, 90.0, "°"), p("Radius", "Radius", 1.0, 100.0, 100.0, "%")];
     "pinch", "Distorsion", "Pinch", Distort, [p("Stärke", "Amount", -100.0, 100.0, 50.0, "%")];
@@ -100,11 +124,19 @@ filters! {
     "zigzag", "Wellen", "ZigZag", Distort, [p("Stärke", "Amount", -100.0, 100.0, 20.0, "%"), p("Wellenkämme", "Ridges", 1.0, 20.0, 5.0, "")];
     "polar", "Polarkoordinaten", "Polar Coordinates", Distort, [p("Polar zu rechteckig", "Polar to Rectangular", 0.0, 1.0, 0.0, "bool")];
     "lenscorrect", "Objektivkorrektur", "Lens Correction", Distort, [p("Verzerrung", "Distortion", -100.0, 100.0, 0.0, "%"), p("Farbrand", "Fringe", -20.0, 20.0, 0.0, "px"), p("Vignette", "Vignette", -100.0, 100.0, 0.0, "%")];
+    "shear", "Verbiegen", "Shear", Distort, [p("Stärke", "Amount", -100.0, 100.0, 30.0, "%"), p("Senkrecht", "Vertical", 0.0, 1.0, 0.0, "bool"), p("Umlaufend", "Wrap Around", 0.0, 1.0, 0.0, "bool")];
+    "displace", "Versetzen", "Displace", Distort, [p("Horizontal", "Horizontal", -200.0, 200.0, 20.0, "px"), p("Vertikal", "Vertical", -200.0, 200.0, 20.0, "px"), p("Größe", "Scale", 4.0, 500.0, 60.0, "px")];
+    "glass", "Glas", "Glass", Distort, [p("Verzerrung", "Distortion", 0.0, 40.0, 10.0, ""), p("Größe", "Size", 1.0, 60.0, 6.0, "px")];
+    "oceanripple", "Ozeanwellen", "Ocean Ripple", Distort, [p("Größe", "Size", 1.0, 60.0, 9.0, "px"), p("Stärke", "Amount", 0.0, 60.0, 9.0, "px")];
+    "diffuseglow", "Weiches Licht", "Diffuse Glow", Distort, [p("Körnung", "Grain", 0.0, 10.0, 3.0, ""), p("Lichtstärke", "Glow", 0.0, 20.0, 10.0, ""), p("Lichter", "Highlights", 0.0, 20.0, 12.0, "")];
 
     "mosaic", "Mosaikeffekt", "Mosaic", Pixelate, [p("Zellgröße", "Cell Size", 2.0, 200.0, 12.0, "px")];
     "crystallize", "Kristallisieren", "Crystallize", Pixelate, [p("Zellgröße", "Cell Size", 3.0, 200.0, 16.0, "px")];
     "pointillize", "Punktieren", "Pointillize", Pixelate, [p("Zellgröße", "Cell Size", 3.0, 100.0, 10.0, "px")];
     "halftone", "Farbraster", "Color Halftone", Pixelate, [p("Rasterweite", "Cell Size", 4.0, 60.0, 9.0, "px"), p("Schwarzweiß", "Black & White", 0.0, 1.0, 0.0, "bool")];
+    "facet", "Facetteneffekt", "Facet", Pixelate, [];
+    "fragment", "Verwackelungseffekt", "Fragment", Pixelate, [p("Abstand", "Distance", 1.0, 40.0, 4.0, "px")];
+    "mezzotint", "Mezzotint", "Mezzotint", Pixelate, [p("Strichlänge", "Stroke Length", 1.0, 60.0, 1.0, "px")];
 
     "emboss", "Relief", "Emboss", Stylize, [p("Winkel", "Angle", -180.0, 180.0, 135.0, "°"), p("Höhe", "Height", 1.0, 20.0, 2.0, "px"), p("Stärke", "Amount", 1.0, 500.0, 100.0, "%")];
     "findedges", "Konturen finden", "Find Edges", Stylize, [];
@@ -114,6 +146,9 @@ filters! {
     "wind", "Windeffekt", "Wind", Stylize, [p("Länge", "Length", 2.0, 200.0, 30.0, "px"), p("Von links", "From the Left", 0.0, 1.0, 0.0, "bool")];
     "solarize", "Solarisation", "Solarize", Stylize, [];
     "sepia", "Sepia", "Sepia", Stylize, [p("Stärke", "Amount", 0.0, 100.0, 100.0, "%")];
+    "extrude", "Extrudieren", "Extrude", Stylize, [p("Größe", "Size", 4.0, 200.0, 30.0, "px"), p("Tiefe", "Depth", 1.0, 100.0, 40.0, "%")];
+    "tiles", "Kacheleffekt", "Tiles", Stylize, [p("Anzahl", "Count", 2.0, 99.0, 10.0, ""), p("Versatz", "Offset", 0.0, 90.0, 10.0, "%")];
+    "contour", "Konturwerte finden", "Trace Contour", Stylize, [p("Tonwert", "Level", 1.0, 255.0, 128.0, "")];
 
     "clouds", "Wolken", "Clouds", Render, [p("Größe", "Scale", 8.0, 1000.0, 250.0, "px"), p("Zufall", "Seed", 0.0, 999.0, 1.0, "")];
     "diffclouds", "Differenz-Wolken", "Difference Clouds", Render, [p("Größe", "Scale", 8.0, 1000.0, 250.0, "px"), p("Zufall", "Seed", 0.0, 999.0, 1.0, "")];
@@ -121,11 +156,68 @@ filters! {
     "flare", "Blendenflecke", "Lens Flare", Render, [p("Helligkeit", "Brightness", 10.0, 300.0, 100.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 30.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 30.0, "%")];
     "vignette", "Vignette", "Vignette", Render, [p("Stärke", "Amount", -100.0, 100.0, -50.0, "%"), p("Mittelpunkt", "Midpoint", 0.0, 100.0, 50.0, "%")];
     "spotlight", "Beleuchtung", "Lighting", Render, [p("Intensität", "Intensity", 0.0, 200.0, 100.0, "%"), p("Umgebung", "Ambient", 0.0, 100.0, 25.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 40.0, "%"), p("Größe", "Size", 1.0, 150.0, 60.0, "%")];
+    "flame", "Flamme", "Flame", Render, [p("Höhe", "Height", 5.0, 100.0, 75.0, "%"), p("Breite", "Width", 5.0, 100.0, 40.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Zufall", "Seed", 0.0, 999.0, 1.0, "")];
+    "pictureframe", "Bilderrahmen", "Picture Frame", Render, [p("Breite", "Width", 1.0, 40.0, 8.0, "%"), p("Holzmaserung", "Wood Grain", 0.0, 1.0, 1.0, "bool")];
+
+    "coloredpencil", "Buntstiftschraffur", "Colored Pencil", Artistic, [p("Breite", "Width", 1.0, 24.0, 4.0, ""), p("Druck", "Pressure", 1.0, 15.0, 8.0, ""), p("Papierhelligkeit", "Paper Brightness", 0.0, 50.0, 45.0, "")];
+    "cutout", "Farbpapier-Collage", "Cutout", Artistic, [p("Stufen", "Levels", 2.0, 8.0, 5.0, ""), p("Vereinfachung", "Simplicity", 0.0, 10.0, 4.0, "")];
+    "drybrush", "Grobe Malerei", "Dry Brush", Artistic, [p("Pinselgröße", "Brush Size", 1.0, 14.0, 3.0, "px"), p("Detail", "Detail", 0.0, 20.0, 8.0, "")];
+    "filmgrain", "Körnung und Aufhellung", "Film Grain", Artistic, [p("Körnung", "Grain", 0.0, 20.0, 5.0, ""), p("Lichter", "Highlights", 0.0, 20.0, 6.0, ""), p("Stärke", "Amount", 0.0, 10.0, 4.0, "")];
+    "fresco", "Fresko", "Fresco", Artistic, [p("Pinselgröße", "Brush Size", 1.0, 14.0, 3.0, "px"), p("Detail", "Detail", 0.0, 10.0, 7.0, ""), p("Struktur", "Texture", 0.0, 3.0, 1.0, "")];
+    "neonglow", "Neonschein", "Neon Glow", Artistic, [p("Größe", "Size", 1.0, 24.0, 3.0, "px"), p("Lichtstärke", "Glow", 0.0, 50.0, 30.0, "")];
+    "paintdaubs", "Ölfarbe getupft", "Paint Daubs", Artistic, [p("Pinselgröße", "Brush Size", 1.0, 14.0, 6.0, "px"), p("Schärfe", "Sharpness", 0.0, 40.0, 12.0, "")];
+    "palette", "Malmesser", "Palette Knife", Artistic, [p("Größe", "Size", 1.0, 14.0, 8.0, "px")];
+    "plasticwrap", "Kunststofffolie", "Plastic Wrap", Artistic, [p("Glanz", "Shine", 0.0, 20.0, 12.0, ""), p("Glättung", "Smoothness", 1.0, 15.0, 5.0, "")];
+    "posteredges", "Tontrennung und Kantenbetonung", "Poster Edges", Artistic, [p("Kantenbreite", "Edge Width", 0.0, 10.0, 2.0, ""), p("Kantenstärke", "Edge Strength", 0.0, 10.0, 6.0, ""), p("Stufen", "Levels", 2.0, 12.0, 5.0, "")];
+    "roughpastels", "Grobes Pastell", "Rough Pastels", Artistic, [p("Strichlänge", "Stroke Length", 1.0, 40.0, 8.0, ""), p("Struktur", "Texture", 0.0, 20.0, 6.0, "")];
+    "smudgestick", "Diagonal verwischen", "Smudge Stick", Artistic, [p("Strichlänge", "Stroke Length", 1.0, 20.0, 6.0, ""), p("Lichter", "Highlights", 0.0, 20.0, 6.0, ""), p("Stärke", "Amount", 0.0, 10.0, 4.0, "")];
+    "sponge", "Schwamm", "Sponge", Artistic, [p("Größe", "Size", 0.0, 10.0, 2.0, ""), p("Schärfe", "Definition", 0.0, 25.0, 10.0, ""), p("Glättung", "Smoothness", 1.0, 15.0, 3.0, "")];
+    "underpainting", "Malgrund", "Underpainting", Artistic, [p("Pinselgröße", "Brush Size", 1.0, 14.0, 6.0, "px"), p("Struktur", "Texture", 0.0, 20.0, 6.0, "")];
+    "watercolor", "Aquarell", "Watercolor", Artistic, [p("Pinselgröße", "Brush Size", 1.0, 14.0, 5.0, "px"), p("Farbrand", "Color Edge", 0.0, 10.0, 4.0, ""), p("Struktur", "Texture", 0.0, 3.0, 1.0, "")];
+
+    "accented", "Kanten betonen", "Accented Edges", Strokes, [p("Kantenbreite", "Edge Width", 1.0, 14.0, 2.0, ""), p("Kantenhelligkeit", "Edge Brightness", 0.0, 50.0, 38.0, ""), p("Glättung", "Smoothness", 1.0, 14.0, 3.0, "")];
+    "angled", "Gekreuzte Malstriche", "Angled Strokes", Strokes, [p("Strichlänge", "Stroke Length", 3.0, 40.0, 14.0, ""), p("Balance", "Balance", 0.0, 100.0, 50.0, ""), p("Schärfe", "Sharpness", 0.0, 10.0, 3.0, "")];
+    "crosshatch", "Kreuzschraffur", "Crosshatch", Strokes, [p("Strichlänge", "Stroke Length", 3.0, 40.0, 9.0, ""), p("Schärfe", "Sharpness", 0.0, 20.0, 6.0, "")];
+    "darkstrokes", "Dunkle Malstriche", "Dark Strokes", Strokes, [p("Balance", "Balance", 0.0, 10.0, 5.0, ""), p("Schwarz", "Black", 0.0, 10.0, 5.0, ""), p("Weiß", "White", 0.0, 10.0, 2.0, "")];
+    "inkoutlines", "Konturen mit Tinte", "Ink Outlines", Strokes, [p("Strichlänge", "Stroke Length", 1.0, 40.0, 4.0, ""), p("Dunkelheit", "Darkness", 0.0, 50.0, 20.0, ""), p("Helligkeit", "Brightness", 0.0, 50.0, 10.0, "")];
+    "spatter", "Spritzer", "Spatter", Strokes, [p("Radius", "Radius", 0.0, 25.0, 10.0, "px"), p("Glättung", "Smoothness", 0.0, 15.0, 4.0, "")];
+    "sprayed", "Verwackelte Striche", "Sprayed Strokes", Strokes, [p("Strichlänge", "Stroke Length", 1.0, 30.0, 12.0, ""), p("Radius", "Radius", 0.0, 25.0, 7.0, "px"), p("Winkel", "Angle", -180.0, 180.0, 45.0, "°")];
+    "sumie", "Sumi-e", "Sumi-e", Strokes, [p("Breite", "Width", 3.0, 15.0, 8.0, ""), p("Druck", "Pressure", 0.0, 15.0, 3.0, ""), p("Kontrast", "Contrast", 0.0, 40.0, 14.0, "")];
+
+    "basrelief", "Basrelief", "Bas Relief", Sketch, [p("Detail", "Detail", 1.0, 15.0, 12.0, ""), p("Glättung", "Smoothness", 1.0, 15.0, 3.0, "")];
+    "chalk", "Kreide und Kohle", "Chalk & Charcoal", Sketch, [p("Kohle", "Charcoal", 0.0, 20.0, 8.0, ""), p("Kreide", "Chalk", 0.0, 20.0, 8.0, "")];
+    "charcoal", "Kohleumsetzung", "Charcoal", Sketch, [p("Breite", "Width", 1.0, 7.0, 2.0, ""), p("Dunkelheit", "Darkness", 0.0, 100.0, 55.0, "")];
+    "chrome", "Chrom", "Chrome", Sketch, [p("Detail", "Detail", 0.0, 10.0, 4.0, ""), p("Glättung", "Smoothness", 0.0, 10.0, 6.0, "")];
+    "conte", "Conté-Stifte", "Conté Crayon", Sketch, [p("Vordergrund", "Foreground", 1.0, 15.0, 10.0, ""), p("Hintergrund", "Background", 1.0, 15.0, 8.0, ""), p("Struktur", "Texture", 0.0, 20.0, 6.0, "")];
+    "graphicpen", "Strichumsetzung", "Graphic Pen", Sketch, [p("Strichlänge", "Stroke Length", 1.0, 30.0, 15.0, ""), p("Hell/Dunkel", "Light/Dark", 0.0, 100.0, 50.0, ""), p("Winkel", "Angle", -90.0, 90.0, 45.0, "°")];
+    "halftonepattern", "Rasterungseffekt", "Halftone Pattern", Sketch, [p("Größe", "Size", 1.0, 12.0, 3.0, "px"), p("Kontrast", "Contrast", 0.0, 50.0, 8.0, ""), p("Muster (0 Punkte, 1 Kreise, 2 Linien)", "Pattern (0 Dots, 1 Circles, 2 Lines)", 0.0, 2.0, 0.0, "")];
+    "notepaper", "Prägepapier", "Note Paper", Sketch, [p("Balance", "Balance", 0.0, 50.0, 25.0, ""), p("Körnung", "Grain", 0.0, 20.0, 8.0, ""), p("Reliefhöhe", "Relief", 0.0, 25.0, 11.0, "")];
+    "photocopy", "Fotokopie", "Photocopy", Sketch, [p("Detail", "Detail", 1.0, 24.0, 7.0, ""), p("Dunkelheit", "Darkness", 1.0, 50.0, 12.0, "")];
+    "plaster", "Gips", "Plaster", Sketch, [p("Balance", "Balance", 0.0, 50.0, 25.0, ""), p("Glättung", "Smoothness", 1.0, 15.0, 3.0, "")];
+    "reticulation", "Punktierstich", "Reticulation", Sketch, [p("Dichte", "Density", 0.0, 50.0, 32.0, ""), p("Vordergrund", "Foreground", 0.0, 50.0, 20.0, ""), p("Hintergrund", "Background", 0.0, 50.0, 5.0, "")];
+    "stamp", "Stempel", "Stamp", Sketch, [p("Balance", "Balance", 0.0, 50.0, 25.0, ""), p("Glättung", "Smoothness", 1.0, 50.0, 5.0, "")];
+    "tornedges", "Gerissene Kanten", "Torn Edges", Sketch, [p("Balance", "Balance", 0.0, 50.0, 25.0, ""), p("Glättung", "Smoothness", 1.0, 15.0, 11.0, ""), p("Kontrast", "Contrast", 1.0, 25.0, 17.0, "")];
+    "waterpaper", "Feuchtes Papier", "Water Paper", Sketch, [p("Faserlänge", "Fiber Length", 3.0, 50.0, 15.0, ""), p("Helligkeit", "Brightness", 0.0, 100.0, 60.0, ""), p("Kontrast", "Contrast", 0.0, 100.0, 80.0, "")];
+
+    "craquelure", "Risse", "Craquelure", Texture, [p("Abstand", "Spacing", 4.0, 100.0, 20.0, "px"), p("Tiefe", "Depth", 0.0, 10.0, 6.0, ""), p("Helligkeit", "Brightness", 0.0, 10.0, 5.0, "")];
+    "grain", "Korn", "Grain", Texture, [p("Stärke", "Amount", 0.0, 100.0, 40.0, ""), p("Kontrast", "Contrast", 0.0, 100.0, 50.0, ""), p("Art (0 fein, 1 klumpig, 2 waagerecht, 3 senkrecht)", "Type (0 Fine, 1 Clumped, 2 Horizontal, 3 Vertical)", 0.0, 3.0, 0.0, "")];
+    "mosaictiles", "Kachelmosaik", "Mosaic Tiles", Texture, [p("Größe", "Size", 4.0, 100.0, 18.0, "px"), p("Fugenbreite", "Grout Width", 1.0, 15.0, 3.0, ""), p("Fugen aufhellen", "Lighten Grout", 0.0, 10.0, 6.0, "")];
+    "patchwork", "Patchwork", "Patchwork", Texture, [p("Größe", "Size", 3.0, 60.0, 10.0, "px"), p("Reliefhöhe", "Relief", 0.0, 25.0, 8.0, "")];
+    "stainedglass", "Buntglas", "Stained Glass", Texture, [p("Zellgröße", "Cell Size", 4.0, 100.0, 24.0, "px"), p("Randbreite", "Border Width", 1.0, 20.0, 4.0, ""), p("Helligkeit", "Brightness", 0.0, 10.0, 3.0, "")];
+    "texturizer", "Mit Struktur versehen", "Texturizer", Texture, [p("Struktur (0 Papier, 1 Leinwand, 2 Ziegel, 3 Sandstein)", "Texture (0 Paper, 1 Canvas, 2 Brick, 3 Sandstone)", 0.0, 3.0, 1.0, ""), p("Skalierung", "Scaling", 50.0, 400.0, 100.0, "%"), p("Reliefhöhe", "Relief", 0.0, 50.0, 8.0, "")];
+
+    "deinterlace", "De-Interlace", "De-Interlace", Video, [p("Ungerade Zeilen ersetzen", "Replace Odd Lines", 0.0, 1.0, 1.0, "bool")];
+    "ntsc", "NTSC-Farben", "NTSC Colors", Video, [];
 
     "highpass", "Hochpass", "High Pass", Other, [p("Radius", "Radius", 0.1, 250.0, 10.0, "px")];
     "maximum", "Helle Bereiche vergrößern", "Maximum", Other, [p("Radius", "Radius", 1.0, 100.0, 2.0, "px")];
     "minimum", "Dunkle Bereiche vergrößern", "Minimum", Other, [p("Radius", "Radius", 1.0, 100.0, 2.0, "px")];
     "offset", "Verschiebungseffekt", "Offset", Other, [p("Horizontal", "Horizontal", -4000.0, 4000.0, 100.0, "px"), p("Vertikal", "Vertical", -4000.0, 4000.0, 100.0, "px")];
+    "custom", "Eigener Filter", "Custom", Other, [p("Feld 1", "Cell 1", -20.0, 20.0, 0.0, ""), p("Feld 2", "Cell 2", -20.0, 20.0, -1.0, ""), p("Feld 3", "Cell 3", -20.0, 20.0, 0.0, ""), p("Feld 4", "Cell 4", -20.0, 20.0, -1.0, ""), p("Feld 5", "Cell 5", -20.0, 20.0, 5.0, ""), p("Feld 6", "Cell 6", -20.0, 20.0, -1.0, ""), p("Feld 7", "Cell 7", -20.0, 20.0, 0.0, ""), p("Feld 8", "Cell 8", -20.0, 20.0, -1.0, ""), p("Feld 9", "Cell 9", -20.0, 20.0, 0.0, ""), p("Teiler", "Divisor", -50.0, 50.0, 1.0, ""), p("Versatz", "Offset", -255.0, 255.0, 0.0, "")];
+    "hsb", "HSB/HSL", "HSB/HSL", Other, [p("HSL statt HSB", "HSL Instead of HSB", 0.0, 1.0, 0.0, "bool"), p("Zurück nach RGB", "Back to RGB", 0.0, 1.0, 0.0, "bool")];
+    "coloralpha", "Vordergrundfarbe zu Transparenz", "Foreground Color to Alpha", Other, [p("Toleranz", "Tolerance", 0.0, 95.0, 0.0, "%")];
+    "replacecolor", "Vordergrundfarbe ersetzen", "Replace Foreground Color", Other, [p("Toleranz", "Tolerance", 1.0, 200.0, 40.0, ""), p("Farbton", "Hue", -180.0, 180.0, 120.0, "°"), p("Sättigung", "Saturation", -100.0, 100.0, 0.0, "%"), p("Helligkeit", "Lightness", -100.0, 100.0, 0.0, "%")];
+    "hdrtoning", "HDR-Tonung", "HDR Toning", Other, [p("Radius", "Radius", 2.0, 40.0, 16.0, "px"), p("Stärke", "Amount", 0.0, 100.0, 50.0, "%"), p("Detail", "Detail", 0.0, 200.0, 60.0, "%"), p("Gamma", "Gamma", 0.2, 3.0, 1.0, ""), p("Sättigung", "Saturation", -100.0, 100.0, 10.0, "%")];
 }
 
 pub fn find(id: &str) -> Option<&'static FilterDef> {
@@ -145,6 +237,10 @@ pub fn margin(id: &str, v: &[f32]) -> i32 {
         "tiltshift" | "iris" => g(0) * 2.0,
         "maximum" => g(0),
         "wave" => g(1).max(g(2)),
+        "blur" => 2.0,
+        "blurmore" => 6.0,
+        "shapeblur" | "fragment" => g(0) + 1.0,
+        "fieldblur" => g(0).max(g(1)) * 2.0,
         _ => 0.0,
     };
     m.ceil().min(800.0) as i32
@@ -276,23 +372,23 @@ pub fn gaussian(b: &PixelBuf, sigma: f32) -> PixelBuf {
 }
 
 /// Baut ein Bild in Größe und Farbtiefe von `b` aus einer Funktion je Pixel, parallel über die Zeilen.
-fn per_px(b: &PixelBuf, f: impl Fn(i32, i32) -> Px + Sync) -> PixelBuf {
+pub(crate) fn per_px(b: &PixelBuf, f: impl Fn(i32, i32) -> Px + Sync) -> PixelBuf {
     let mut o = b.plane_like(b.w, b.h);
     o.rows(|y, r| (0..r.len()).for_each(|x| r.put(x, f(x as i32, y as i32))));
     o
 }
-fn q(v: f32) -> f32 {
+pub(crate) fn q(v: f32) -> f32 {
     v.clamp(0.0, 255.0)
 }
 /// Verzerrung: `f` liefert zu jedem Zielpunkt die Quellposition.
-fn warp(b: &PixelBuf, clamp: bool, f: impl Fn(f32, f32) -> (f32, f32) + Sync) -> PixelBuf {
+pub(crate) fn warp(b: &PixelBuf, clamp: bool, f: impl Fn(f32, f32) -> (f32, f32) + Sync) -> PixelBuf {
     per_px(b, |x, y| {
         let (sx, sy) = f(x as f32 + 0.5, y as f32 + 0.5);
         b.sample(sx, sy, clamp)
     })
 }
 /// Mittelt mehrere Proben entlang eines Pfades.
-fn streak(b: &PixelBuf, n: usize, f: impl Fn(f32, f32, f32) -> (f32, f32) + Sync) -> PixelBuf {
+pub(crate) fn streak(b: &PixelBuf, n: usize, f: impl Fn(f32, f32, f32) -> (f32, f32) + Sync) -> PixelBuf {
     per_px(b, |x, y| {
         let mut s = [0f32; 4];
         for i in 0..n {
@@ -311,13 +407,13 @@ fn streak(b: &PixelBuf, n: usize, f: impl Fn(f32, f32, f32) -> (f32, f32) + Sync
     })
 }
 /// Kombiniert Original und bearbeitete Fassung je Farbkanal, die Deckkraft bleibt.
-fn zip(a: &PixelBuf, b: &PixelBuf, f: impl Fn(f32, f32) -> f32 + Sync) -> PixelBuf {
+pub(crate) fn zip(a: &PixelBuf, b: &PixelBuf, f: impl Fn(f32, f32) -> f32 + Sync) -> PixelBuf {
     per_px(a, |x, y| {
         let (p, s) = (a.px(x, y), b.px(x, y));
         [q(f(p[0], s[0])), q(f(p[1], s[1])), q(f(p[2], s[2])), p[3]]
     })
 }
-fn map_rgb(a: &PixelBuf, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> PixelBuf {
+pub(crate) fn map_rgb(a: &PixelBuf, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> PixelBuf {
     per_px(a, |x, y| {
         let p = a.px(x, y);
         let r = f([p[0], p[1], p[2]]);
@@ -325,7 +421,7 @@ fn map_rgb(a: &PixelBuf, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> PixelBuf {
     })
 }
 
-fn value_noise(x: f32, y: f32, s: u32) -> f32 {
+pub(crate) fn value_noise(x: f32, y: f32, s: u32) -> f32 {
     let (x0, y0) = (x.floor(), y.floor());
     let f = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
     let (tx, ty) = (f(x - x0), f(y - y0));
@@ -334,7 +430,7 @@ fn value_noise(x: f32, y: f32, s: u32) -> f32 {
     let b = rnd(i, j + 1, s) + (rnd(i + 1, j + 1, s) - rnd(i, j + 1, s)) * tx;
     a + (b - a) * ty
 }
-fn fbm(x: f32, y: f32, s: u32) -> f32 {
+pub(crate) fn fbm(x: f32, y: f32, s: u32) -> f32 {
     let (mut v, mut a, mut f, mut n) = (0.0, 0.5, 1.0, 0.0);
     for o in 0..7 {
         v += value_noise(x * f, y * f, s + o * 131) * a;
@@ -347,7 +443,7 @@ fn fbm(x: f32, y: f32, s: u32) -> f32 {
 
 /// Median über gleitende Histogramme. Je Stufe wird die Summe der genauen Werte mitgeführt,
 /// damit bei 16 Bit keine Abstufungen verloren gehen.
-fn median(b: &PixelBuf, r: i32) -> PixelBuf {
+pub(crate) fn median(b: &PixelBuf, r: i32) -> PixelBuf {
     let mut o = b.plane_like(b.w, b.h);
     let w = b.w as i32;
     o.rows(|y, row| {
@@ -394,7 +490,7 @@ fn median(b: &PixelBuf, r: i32) -> PixelBuf {
 }
 
 /// Bilateraler Filter: glättet Flächen und lässt Kanten stehen.
-fn bilateral(b: &PixelBuf, r: i32, th: f32) -> PixelBuf {
+pub(crate) fn bilateral(b: &PixelBuf, r: i32, th: f32) -> PixelBuf {
     let step = (r / 7).max(1);
     let s2 = 2.0 * (r as f32 / 2.0).powi(2).max(0.5);
     let t2 = 2.0 * (th / 2.0).powi(2).max(1.0);
@@ -424,7 +520,7 @@ fn bilateral(b: &PixelBuf, r: i32, th: f32) -> PixelBuf {
 }
 
 /// Gleitendes Maximum oder Minimum in einem Quadrat.
-fn extreme(b: &PixelBuf, r: usize, max: bool) -> PixelBuf {
+pub(crate) fn extreme(b: &PixelBuf, r: usize, max: bool) -> PixelBuf {
     let pass = |b: &PixelBuf| {
         let mut o = b.plane_like(b.w, b.h);
         let w = b.w as usize;
@@ -459,7 +555,7 @@ fn extreme(b: &PixelBuf, r: usize, max: bool) -> PixelBuf {
     pass(&pass(b).rot90()).rot90().rot90().rot90()
 }
 
-fn sobel(b: &PixelBuf, x: i32, y: i32) -> [f32; 3] {
+pub(crate) fn sobel(b: &PixelBuf, x: i32, y: i32) -> [f32; 3] {
     let g = |dx, dy| b.px_clamped(x + dx, y + dy);
     let (a, c, d, e, f, h, i, j) = (g(-1, -1), g(0, -1), g(1, -1), g(-1, 0), g(1, 0), g(-1, 1), g(0, 1), g(1, 1));
     [0, 1, 2].map(|k| {
@@ -488,7 +584,7 @@ fn cell(x: i32, y: i32, s: f32) -> ([f32; 2], f32, (i32, i32)) {
     best
 }
 
-fn blend_by(b: &PixelBuf, sigma: f32, f: impl Fn(f32, f32) -> f32 + Sync) -> PixelBuf {
+pub(crate) fn blend_by(b: &PixelBuf, sigma: f32, f: impl Fn(f32, f32) -> f32 + Sync) -> PixelBuf {
     let a = gaussian(b, sigma * 0.35);
     let c = gaussian(b, sigma);
     per_px(b, |x, y| {
@@ -516,7 +612,7 @@ pub fn apply(id: &str, b: &PixelBuf, v: &[f32], fg: impl Into<Tint>, bg: impl In
         return o;
     }
     let Some(k) = &b.k else { return apply_plane(id, b, v, fg.px, bg.px) };
-    let whole = matches!(id, "emboss" | "highpass" | "glowedges" | "sepia") || id == "halftone" && v.get(1).is_some_and(|m| *m >= 0.5);
+    let whole = matches!(id, "emboss" | "highpass" | "glowedges" | "sepia") || id == "halftone" && v.get(1).is_some_and(|m| *m >= 0.5) || crate::gallery::own(id) && !crate::gallery::keeps_inks(id);
     if whole {
         let folded = per_px(b, |x, y| {
             let (p, k) = (b.px(x, y), k.px(x, y)[0] / 255.0);
@@ -975,7 +1071,7 @@ fn apply_plane(id: &str, b: &PixelBuf, v: &[f32], fg: Px, bg: Px) -> PixelBuf {
             let (dx, dy) = (g(0) as i32, g(1) as i32);
             per_px(b, |x, y| b.px((x - dx).rem_euclid(b.w as i32), (y - dy).rem_euclid(b.h as i32)))
         }
-        _ => b.clone(),
+        _ => crate::gallery::apply(id, b, &g, fg, bg),
     }
 }
 
@@ -1002,7 +1098,7 @@ fn dehaze(b: &PixelBuf, k: f32) -> PixelBuf {
 }
 
 /// Kuwahara-Filter: vier Viertel um jeden Pixel, das ruhigste gewinnt.
-fn oil(b: &PixelBuf, r: i32, shine: f32) -> PixelBuf {
+pub(crate) fn oil(b: &PixelBuf, r: i32, shine: f32) -> PixelBuf {
     let r = r.max(1);
     let o = per_px(b, |x, y| {
         let mut best = (f32::MAX, [0f32; 3]);

@@ -340,6 +340,16 @@ impl App {
             Tool::Dodge | Tool::Burn => {
                 choice(ui, "tone", &mut self.opt.tone, &[(Tone::Shadows, t("Tiefen", "Shadows")), (Tone::Midtones, t("Mitteltöne", "Midtones")), (Tone::Highlights, t("Lichter", "Highlights"))], 100.0);
             }
+            Tool::Liquify => {
+                use pixelflop_core::paint::Liquify as L;
+                choice(
+                    ui,
+                    "liquify",
+                    &mut self.opt.liquify,
+                    &[(L::Push, t("Schieben", "Push")), (L::TwirlCw, t("Im Uhrzeigersinn drehen", "Twirl Clockwise")), (L::TwirlCcw, t("Gegen den Uhrzeigersinn drehen", "Twirl Counterclockwise")), (L::Pucker, t("Zusammenziehen", "Pucker")), (L::Bloat, t("Aufblasen", "Bloat"))],
+                    190.0,
+                );
+            }
             Tool::Sponge => {
                 choice(ui, "sponge", &mut self.opt.saturate, &[(true, t("Sättigung erhöhen", "Saturate")), (false, t("Sättigung verringern", "Desaturate"))], 140.0);
             }
@@ -377,12 +387,38 @@ impl App {
             _ => {}
         }
         let b = self.opt.brush_mut(x);
-        pct(ui, if matches!(x, Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Dodge | Tool::Burn | Tool::Sponge) { t("Stärke", "Strength") } else { t("Deckkraft", "Opacity") }, &mut b.opacity);
+        pct(ui, if matches!(x, Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Liquify | Tool::Dodge | Tool::Burn | Tool::Sponge) { t("Stärke", "Strength") } else { t("Deckkraft", "Opacity") }, &mut b.opacity);
         if matches!(x, Tool::Brush | Tool::Eraser | Tool::Stamp | Tool::PatternStamp | Tool::Mixer | Tool::HistoryBrush) {
             pct(ui, t("Fluss", "Flow"), &mut b.flow);
         }
         if matches!(x, Tool::Brush | Tool::Pencil | Tool::Mixer | Tool::Eraser) {
             pct(ui, t("Glättung", "Smoothing"), &mut b.smoothing);
+        }
+        if x.mirrors() {
+            use pixelflop_core::paint::Symmetry as Y;
+            let list = [
+                (Y::Off, t("Keine Symmetrie", "No Symmetry")),
+                (Y::Vertical, t("Senkrechte Achse", "Vertical Axis")),
+                (Y::Horizontal, t("Waagerechte Achse", "Horizontal Axis")),
+                (Y::Both, t("Beide Achsen", "Both Axes")),
+                (Y::Radial(6), t("Kreis", "Radial")),
+                (Y::Mandala(6), t("Mandala", "Mandala")),
+            ];
+            // Die Zahl der Teile gehört zur selben Einstellung.
+            let mut sel = match self.opt.symmetry {
+                Y::Radial(_) => Y::Radial(6),
+                Y::Mandala(_) => Y::Mandala(6),
+                s => s,
+            };
+            if choice(ui, "symmetry", &mut sel, &list, 130.0) {
+                self.opt.symmetry = sel;
+            }
+            if let Y::Radial(n) | Y::Mandala(n) = &mut self.opt.symmetry {
+                let mut v = *n as f32;
+                if num(ui, t("Teile", "Segments"), &mut v, 2.0..=32.0, "", 0) {
+                    *n = v as u8;
+                }
+            }
         }
         if x == Tool::PatternStamp {
             ui.checkbox(&mut self.opt.aligned, t("Ausgerichtet", "Aligned"));

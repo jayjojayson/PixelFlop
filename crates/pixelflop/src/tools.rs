@@ -5,7 +5,7 @@ use crate::lang::t;
 use pixelflop_core::adjust::GradientStop;
 use pixelflop_core::document::{GradientKind, StrokePos};
 use pixelflop_core::io::flat::Format;
-use pixelflop_core::paint::{Brush, Sampling, Tone};
+use pixelflop_core::paint::{Brush, Liquify, Sampling, Symmetry, Tone};
 use pixelflop_core::selection::Combine;
 use pixelflop_core::shape::BoolOp;
 use std::collections::HashMap;
@@ -65,6 +65,7 @@ tools! {
     Blur, Blur, "", "Weichzeichner", "Blur", "Weichzeichnen beim Malen", "Blurs while painting";
     Sharpen, Sharpen, "", "Scharfzeichner", "Sharpen", "Schärfen beim Malen", "Sharpens while painting";
     Smudge, Smudge, "", "Wischfinger", "Smudge", "Verwischt nasse Farbe", "Smears like wet paint";
+    Liquify, Liquify, "", "Verflüssigen", "Liquify", "Schiebt, dreht, staucht oder bläht das Bild unter dem Pinsel; eine Auswahl schützt den Rest", "Pushes, twirls, puckers or bloats the image under the brush; a selection protects the rest";
     Dodge, Dodge, "O", "Abwedler", "Dodge", "Hellt beim Malen auf", "Lightens while painting";
     Burn, Burn, "O", "Nachbelichter", "Burn", "Dunkelt beim Malen ab", "Darkens while painting";
     Sponge, Sponge, "O", "Schwamm", "Sponge", "Ändert die Sättigung beim Malen", "Changes saturation while painting";
@@ -100,7 +101,7 @@ pub const GROUPS: &[&[Tool]] = {
         &[HistoryBrush],
         &[Eraser, EraserBg, EraserMagic],
         &[Gradient, Bucket],
-        &[Blur, Sharpen, Smudge],
+        &[Blur, Sharpen, Smudge, Liquify],
         &[Dodge, Burn, Sponge],
         &[Pen, PenFree],
         &[Text],
@@ -116,7 +117,12 @@ pub const BREAKS: &[usize] = &[0, 3, 5, 13, 17];
 impl Tool {
     pub fn paints(self) -> bool {
         use Tool::*;
-        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Stamp | PatternStamp | HistoryBrush | Eraser | EraserBg | Blur | Sharpen | Smudge | Dodge | Burn | Sponge)
+        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Stamp | PatternStamp | HistoryBrush | Eraser | EraserBg | Blur | Sharpen | Smudge | Liquify | Dodge | Burn | Sponge)
+    }
+    /// Werkzeuge, die Deckung sammeln, können symmetrisch malen.
+    pub fn mirrors(self) -> bool {
+        use Tool::*;
+        matches!(self, Brush | Pencil | ColorReplace | PatternStamp | HistoryBrush | Eraser | Dodge | Burn | Sponge)
     }
     pub fn has_brush(self) -> bool {
         self.paints() || self == Tool::QuickSelect
@@ -195,6 +201,8 @@ pub struct ToolOpts {
     pub bg_contiguous: bool,
     /// Vordergrundfarbe vor dem Hintergrund-Radiergummi schützen.
     pub bg_protect: bool,
+    pub liquify: Liquify,
+    pub symmetry: Symmetry,
     /// Zielgröße beim perspektivischen Freistellen, 0 ist automatisch.
     pub persp_size: [f32; 2],
     pub board_color: Option<[u8; 4]>,
@@ -221,6 +229,7 @@ impl Default for ToolOpts {
         for t in [Tool::Blur, Tool::Sharpen, Tool::Smudge] {
             brushes.insert(t, b(50.0, 0.3, 0.5, 1.0));
         }
+        brushes.insert(Tool::Liquify, b(150.0, 1.0, 0.7, 1.0));
         for t in [Tool::Dodge, Tool::Burn, Tool::Sponge] {
             brushes.insert(t, b(80.0, 0.0, 0.3, 1.0));
         }
@@ -268,6 +277,8 @@ impl Default for ToolOpts {
             bg_sample: Sampling::Continuous,
             bg_contiguous: true,
             bg_protect: false,
+            liquify: Liquify::Push,
+            symmetry: Symmetry::Off,
             persp_size: [0.0; 2],
             board_color: Some([255; 4]),
             area_format: Format::Png,
@@ -289,6 +300,8 @@ pub struct PaintSet {
     pub bg_sample: Sampling,
     pub bg_contiguous: bool,
     pub bg_protect: bool,
+    pub liquify: Liquify,
+    pub symmetry: Symmetry,
 }
 impl Default for PaintSet {
     fn default() -> Self {
@@ -308,11 +321,14 @@ impl ToolOpts {
             bg_sample: self.bg_sample,
             bg_contiguous: self.bg_contiguous,
             bg_protect: self.bg_protect,
+            liquify: self.liquify,
+            symmetry: self.symmetry,
         }
     }
     pub fn use_paint_set(&mut self, s: &PaintSet) {
         (self.tone, self.saturate, self.aligned, self.all_layers, self.pattern) = (s.tone, s.saturate, s.aligned, s.all_layers, s.pattern);
         (self.mixer, self.bg_tolerance, self.bg_sample, self.bg_contiguous, self.bg_protect) = (s.mixer, s.bg_tolerance, s.bg_sample, s.bg_contiguous, s.bg_protect);
+        (self.liquify, self.symmetry) = (s.liquify, s.symmetry);
     }
     pub fn brush(&self, t: Tool) -> Brush {
         self.brushes.get(&t).cloned().unwrap_or_default()

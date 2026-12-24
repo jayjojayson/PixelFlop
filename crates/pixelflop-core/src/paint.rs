@@ -187,6 +187,68 @@ pub enum PaintKind {
     Mixer { wet: f32, load: f32, mix: f32 },
     /// Löscht, was der Farbe unter der Pinselmitte ähnelt.
     BackgroundEraser { tolerance: f32, sample: Sampling, contiguous: bool, protect: Option<[f32; 3]> },
+    /// Verformt das Bild unter dem Pinsel.
+    Liquify(Liquify),
+}
+/// Was der Verflüssigen-Pinsel tut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Liquify {
+    Push,
+    TwirlCw,
+    TwirlCcw,
+    Pucker,
+    Bloat,
+}
+/// Symmetrie beim Malen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Symmetry {
+    #[default]
+    Off,
+    /// Senkrechte Achse: links und rechts.
+    Vertical,
+    Horizontal,
+    Both,
+    /// Gedreht um die Mitte, so viele Teile.
+    Radial(u8),
+    /// Wie `Radial`, dazu jedes Teil gespiegelt.
+    Mandala(u8),
+}
+/// Drehung und Spiegelung um einen Punkt.
+#[derive(Clone, Copy, Debug)]
+pub struct Mirror {
+    c: [f32; 2],
+    angle: f32,
+    flip: bool,
+}
+impl Mirror {
+    fn at(&self, p: [f32; 2]) -> [f32; 2] {
+        let (x, y) = (p[0] - self.c[0], if self.flip { self.c[1] - p[1] } else { p[1] - self.c[1] });
+        let (s, k) = self.angle.sin_cos();
+        [self.c[0] + x * k - y * s, self.c[1] + x * s + y * k]
+    }
+}
+impl Symmetry {
+    /// Alle zusätzlichen Abbilder eines Tupfers, `c` ist der Mittelpunkt.
+    pub fn mirrors(self, c: [f32; 2]) -> Vec<Mirror> {
+        use std::f32::consts::{PI, TAU};
+        let m = |angle: f32, flip: bool| Mirror { c, angle, flip };
+        match self {
+            Symmetry::Off => vec![],
+            Symmetry::Horizontal => vec![m(0.0, true)],
+            Symmetry::Vertical => vec![m(PI, true)],
+            Symmetry::Both => vec![m(0.0, true), m(PI, true), m(PI, false)],
+            Symmetry::Radial(n) | Symmetry::Mandala(n) => {
+                let n = n.clamp(2, 32) as i32;
+                let turns = (0..n).map(|i| TAU * i as f32 / n as f32);
+                let mut v: Vec<Mirror> = turns.clone().skip(1).map(|a| m(a, false)).collect();
+                if matches!(self, Symmetry::Mandala(_)) {
+                    // Erste Achse steht senkrecht.
+                    v.extend(turns.map(|a| m(a + PI, true)));
+                }
+                v
+            }
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sampling {
@@ -225,13 +287,21 @@ pub struct Stroke {
     paint_left: f32,
     /// Festgehaltene Farbe des Hintergrund-Radiergummis.
     held: Option<[f32; 3]>,
+    /// Verschiebung je Pixel beim Verflüssigen: Dort liegt die Quelle.
+    field: Vec<[f32; 2]>,
+    prev: Option<[f32; 2]>,
+    /// Weitere Abbilder jedes Tupfers. Gilt nur für Werkzeuge, die Deckung sammeln.
+    pub mirrors: Vec<Mirror>,
+    /// Zuletzt geänderte Bereiche, je Abbild einer. Zusammen wären sie oft fast das ganze Bild.
+    pub parts: Vec<IRect>,
     /// Gesamter berührter Bereich.
     pub touched: IRect,
 }
 
 impl Stroke {
     pub fn new(kind: PaintKind, brush: Brush, color: impl Into<Tint>, base: Arc<PixelBuf>) -> Self {
-        let n = if matches!(kind, PaintKind::Blur | PaintKind::Sharpen | PaintKind::Smudge | PaintKind::Mixer { .. }) { 0 } else { base.w as usize * base.h as usize };
+        let n = if matches!(kind, PaintKind::Blur | PaintKind::Sharpen | PaintKind::Smudge | PaintKind::Mixer { .. } | PaintKind::Liquify(_)) { 0 } else { base.w as usize * base.h as usize };
+        let field = if matches!(kind, PaintKind::Liquify(_)) { vec![[0.0; 2]; base.w as usize * base.h as usize] } else { vec![] };
         let color = color.into();
         Self {
             tip: brush.tip.as_ref().map_or(vec![], Tile::levels),
@@ -254,6 +324,10 @@ impl Stroke {
             rest: 0.0,
             count: 0,
             smudge: vec![],
+            field,
+            prev: None,
+            mirrors: vec![],
+            parts: vec![],
             touched: IRect::EMPTY,
         }
     }
@@ -268,7 +342,14 @@ impl Stroke {
             _ => p,
         };
         self.lag = Some(p);
+        self.parts = vec![IRect::EMPTY; self.mirrors.len() + 1];
         let mut dirty = IRect::EMPTY;
+        // Drehen, Zusammenziehen und Aufblasen wirken weiter, solange der Pinsel stillsteht.
+        if matches!(self.kind, PaintKind::Liquify(k) if k != Liquify::Push) && self.last.is_some_and(|l| l.0 == p) {
+            dirty = self.dab(buf, p, pressure).intersect(&buf.rect());
+            self.touched = self.touched.union(&dirty);
+            return dirty;
+        }
         match self.last {
             None => {
                 dirty = self.dab(buf, p, pressure);
@@ -303,14 +384,29 @@ impl Stroke {
         self.last = Some((p, pressure));
         let dirty = dirty.intersect(&buf.rect());
         self.touched = self.touched.union(&dirty);
+        if self.mirrors.is_empty() {
+            self.parts = vec![dirty];
+        }
         if !self.cover.is_empty() {
-            self.resolve(buf, dirty);
+            for r in &self.parts {
+                self.resolve(buf, r.intersect(&buf.rect()));
+            }
         }
         dirty
     }
 
     /// Tupfer der zweiten Spitze. Sie malt nicht selbst, sondern begrenzt die erste.
     fn dual_dab(&mut self, p: [f32; 2]) -> IRect {
+        let mut r = self.dual_dabs(p);
+        self.parts[0] = self.parts[0].union(&r);
+        for (i, m) in self.mirrors.clone().into_iter().enumerate() {
+            let q = self.dual_dabs(m.at(p));
+            self.parts[i + 1] = self.parts[i + 1].union(&q);
+            r = r.union(&q);
+        }
+        r
+    }
+    fn dual_dabs(&mut self, p: [f32; 2]) -> IRect {
         // Je weiter gestreut wird, desto mehr Tupfer braucht es für dieselbe Dichte.
         let more = self.brush.dual.as_ref().map_or(0.0, |u| (u.scatter * u.size).min(self.brush.size / 2.0) / u.size.max(1.0));
         (0..1 + more.min(12.0) as i32).fold(IRect::EMPTY, |r, _| r.union(&self.dual_one(p)))
@@ -351,8 +447,20 @@ impl Stroke {
     }
 
     fn dab(&mut self, buf: &mut PixelBuf, p: [f32; 2], pressure: f32) -> IRect {
-        let b = &self.brush;
         self.count += 1;
+        let mut r = self.one_dab(buf, p, pressure, None);
+        self.parts[0] = self.parts[0].union(&r);
+        if !self.cover.is_empty() {
+            for (i, m) in self.mirrors.clone().into_iter().enumerate() {
+                let q = self.one_dab(buf, p, pressure, Some(m));
+                self.parts[i + 1] = self.parts[i + 1].union(&q);
+                r = r.union(&q);
+            }
+        }
+        r
+    }
+    fn one_dab(&mut self, buf: &mut PixelBuf, p: [f32; 2], pressure: f32, mirror: Option<Mirror>) -> IRect {
+        let b = &self.brush;
         let n = self.count;
         let mut size = b.size;
         if b.pressure_size {
@@ -366,6 +474,9 @@ impl Stroke {
             let d = rnd(n, 2, 3) * b.scatter * b.size / 2.0;
             c = [c[0] + a.cos() * d, c[1] + a.sin() * d];
         }
+        if let Some(m) = mirror {
+            c = m.at(c);
+        }
         // Eigene Spitzen reichen gedreht bis in die Ecken.
         let e = if self.tip.is_empty() { r } else { r * 1.42 };
         let area = IRect::new((c[0] - e - 1.0).floor() as i32, (c[1] - e - 1.0).floor() as i32, (c[0] + e + 2.0) as i32, (c[1] + e + 2.0) as i32)
@@ -374,6 +485,8 @@ impl Stroke {
             return area;
         }
         let turn = b.angle.to_radians() + if b.follow { -self.dir } else { 0.0 } + (rnd(n, 7, 8) - 0.5) * std::f32::consts::TAU * b.angle_jitter;
+        // `turn` zählt gegen den Bildsinn, deshalb umgekehrte Vorzeichen.
+        let turn = mirror.map_or(turn, |m| if m.flip { -turn - m.angle } else { turn - m.angle });
         let pencil = matches!(self.kind, PaintKind::Pencil);
         // Nasse Kanten brauchen einen weichen Übergang, in dem sich die Farbe sammeln kann.
         let hard = if pencil { 1.0 } else { b.hardness.clamp(0.0, if b.wet { 0.8 } else { 1.0 }) };
@@ -391,6 +504,7 @@ impl Stroke {
         match self.kind {
             PaintKind::Blur | PaintKind::Sharpen => self.focus_dab(buf, area, &shape, flow),
             PaintKind::Smudge => self.smudge_dab(buf, c, r, &shape, flow),
+            PaintKind::Liquify(k) => return self.liquify_dab(buf, area, c, r, &shape, flow, k),
             PaintKind::Mixer { wet, load, mix } => self.mixer_dab(buf, c, &shape, flow, [wet, load, mix]),
             PaintKind::BackgroundEraser { tolerance, sample, contiguous, protect } => self.background_dab(area, c, &shape, flow, tolerance, sample, contiguous, protect),
             _ => {
@@ -592,6 +706,77 @@ impl Stroke {
                 }
             }
         }
+    }
+
+    /// Verschiebt das Feld unter dem Pinsel und zeichnet den Bereich vom Ausgangsbild neu.
+    /// So bleibt das Bild auch nach vielen Tupfern scharf.
+    #[allow(clippy::too_many_arguments)]
+    fn liquify_dab(&mut self, buf: &mut PixelBuf, area: IRect, c: [f32; 2], r: f32, shape: &dyn Fn(i32, i32) -> f32, flow: f32, how: Liquify) -> IRect {
+        let from = self.prev.replace(c).unwrap_or(c);
+        let push = [c[0] - from[0], c[1] - from[1]];
+        if how == Liquify::Push && push == [0.0; 2] {
+            return IRect::EMPTY;
+        }
+        let w = buf.w as usize;
+        let (mx, my) = (buf.w as i32 - 1, buf.h as i32 - 1);
+        let force = (self.brush.opacity * flow).clamp(0.0, 1.0);
+        let old = |x: f32, y: f32| -> [f32; 2] {
+            let (gx, gy) = (x - 0.5, y - 0.5);
+            let (x0, y0) = (gx.floor(), gy.floor());
+            let (tx, ty) = (gx - x0, gy - y0);
+            let g = |dx: i32, dy: i32| self.field[(y0 as i32 + dy).clamp(0, my) as usize * w + (x0 as i32 + dx).clamp(0, mx) as usize];
+            let (a, b, c, d) = (g(0, 0), g(1, 0), g(0, 1), g(1, 1));
+            [0, 1].map(|i| (a[i] * (1.0 - tx) + b[i] * tx) * (1.0 - ty) + (c[i] * (1.0 - tx) + d[i] * tx) * ty)
+        };
+        let mut new = Vec::with_capacity((area.w() * area.h()) as usize);
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                let s = self.selection.as_ref().map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
+                let a = shape(x, y) * force * s;
+                if a <= 0.0 {
+                    new.push(None);
+                    continue;
+                }
+                let p = [x as f32 + 0.5, y as f32 + 0.5];
+                let (u, v) = (p[0] - c[0], p[1] - c[1]);
+                // Weicher Abfall zum Rand, sonst reißt das Bild an der Pinselkante.
+                let t = (1.0 - (u.hypot(v) / r).min(1.0).powi(2)).powi(2);
+                let q = match how {
+                    Liquify::Push => [p[0] - push[0] * a * t, p[1] - push[1] * a * t],
+                    Liquify::TwirlCw | Liquify::TwirlCcw => {
+                        let (sn, cs) = (a * t * if how == Liquify::TwirlCw { -0.12 } else { 0.12 }).sin_cos();
+                        [c[0] + u * cs - v * sn, c[1] + u * sn + v * cs]
+                    }
+                    Liquify::Pucker | Liquify::Bloat => {
+                        let k = 1.0 + a * t * if how == Liquify::Pucker { 0.08 } else { -0.08 };
+                        [c[0] + u * k, c[1] + v * k]
+                    }
+                };
+                let f = old(q[0], q[1]);
+                new.push(Some([f[0] + q[0] - p[0], f[1] + q[1] - p[1]]));
+            }
+        }
+        let mut i = 0;
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                if let Some(f) = new[i] {
+                    self.field[y as usize * w + x as usize] = f;
+                    let q = [x as f32 + 0.5 + f[0], y as f32 + 0.5 + f[1]];
+                    let mut c = self.base.sample(q[0], q[1], true);
+                    if self.lock_alpha {
+                        c[3] = self.base.px(x, y)[3];
+                    }
+                    buf.put(x, y, c);
+                    if let (Some(k), Some(b)) = (&mut buf.k, &self.base.k) {
+                        let mut v = b.sample(q[0], q[1], true);
+                        v[3] = c[3];
+                        k.put(x, y, v);
+                    }
+                }
+                i += 1;
+            }
+        }
+        area
     }
 
     fn smudge_dab(&mut self, buf: &mut PixelBuf, c: [f32; 2], r: f32, shape: &dyn Fn(i32, i32) -> f32, flow: f32) {

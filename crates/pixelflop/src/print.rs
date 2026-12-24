@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::files::with_ext;
-use crate::lang::{de, t};
+use crate::lang::{de, msg, t};
 use crate::theme::tk;
 use crate::widgets::*;
 use eframe::egui::*;
@@ -135,7 +135,7 @@ fn temp(ext: &str) -> PathBuf {
 #[cfg(not(windows))]
 fn send(s: &PrintSetup, printer: &str) -> Result<(), String> {
     let f = temp("pdf");
-    write_atomic(&f, &s.pdf().map_err(|e| e.message(de()))?).map_err(|e| e.message(de()))?;
+    write_atomic(&f, &s.pdf().map_err(|e| msg(e.message(de())))?).map_err(|e| msg(e.message(de())))?;
     let media = PAPERS[s.paper].3;
     let r = output(Command::new("lp").args(["-d", printer, "-n", &s.copies.to_string(), "-t", &s.title, "-o", &format!("media={media}"), "-o", "print-scaling=none", "--"]).arg(&f));
     // Das Drucksystem hat sich die Datei beim Annehmen kopiert.
@@ -182,8 +182,8 @@ $doc.add_PrintPage({param($s,$e)
 $doc.Print()
 $img.Dispose()";
     let f = temp("png");
-    let b = flat::encode(&s.image, &s.color, &flat::ExportOptions { srgb: true, transparency: false, depth: 8, dpi: s.dpi, ..Default::default() }).map_err(|e| e.message(de()))?;
-    write_atomic(&f, &b).map_err(|e| e.message(de()))?;
+    let b = flat::encode(&s.image, &s.color, &flat::ExportOptions { srgb: true, transparency: false, depth: 8, dpi: s.dpi, ..Default::default() }).map_err(|e| msg(e.message(de())))?;
+    write_atomic(&f, &b).map_err(|e| msg(e.message(de())))?;
     let p = s.page();
     let mut c = powershell(SCRIPT);
     c.env("PF_FILE", &f).env("PF_PRINTER", printer).env("PF_TITLE", &s.title).env("PF_COPIES", s.copies.to_string()).env("PF_MARKS", if s.marks { "1" } else { "0" });
@@ -350,7 +350,7 @@ impl App {
         };
         let s = s.clone();
         self.spawn(t("Schreibe Datei", "Writing file"), move || {
-            let r = s.pdf().and_then(|b| write_atomic(&to, &b)).map_err(|e| e.message(de())).and_then(|()| if open { show(&to) } else { Ok(()) });
+            let r = s.pdf().and_then(|b| write_atomic(&to, &b)).map_err(|e| msg(e.message(de()))).and_then(|()| if open { show(&to) } else { Ok(()) });
             Box::new(move |a: &mut App| match r {
                 Ok(()) if open => {}
                 Ok(()) => a.toast(format!("{} {}", t("Gespeichert:", "Saved:"), to.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))),

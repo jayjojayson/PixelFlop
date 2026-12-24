@@ -6,7 +6,8 @@ use crate::canvas::Act;
 use crate::dialogs::{Dialog, LiveOp, Op, ProfileUse};
 use crate::doc::{Doc, Grey, Show, Target, full_mask};
 use crate::files::Layered;
-use crate::lang::{de, t};
+use crate::lang::{Lang, de, lang, loc, set_lang, t};
+use crate::more::Extra;
 use crate::theme::{Theme, tk};
 use crate::tools::{GROUPS, Tool};
 use eframe::egui::*;
@@ -51,8 +52,9 @@ pub enum Cmd {
     SelAll, Deselect, Reselect, Inverse, SelMod(Modify), ColorRange, Refine, SelFromLayer, SelFromMask, SaveSel, LoadSel(usize), QuickMask,
     LastFilter, Filter(&'static str),
     ZoomIn, ZoomOut, Fit, Zoom100, Zoom200, Rulers, Grid, Guides, Snap, PixelGrid, NewGuide, ClearGuides, HidePanels, Fullscreen,
-    SetTheme(Theme), German, English,
+    SetTheme(Theme), FollowSystem, Language(Lang),
     Palette, Shortcuts, CheckUpdate, Website, About,
+    X(Extra),
 }
 
 const C: Modifiers = Modifiers::COMMAND;
@@ -120,7 +122,7 @@ impl Cmd {
             Layer180 => t("Ebene um 180° drehen", "Rotate Layer 180°"),
             Prefs => t("Einstellungen …", "Preferences…"),
             Adjust(i) => {
-                let n = Adjustment::catalog()[i].name(de());
+                let n = loc(Adjustment::catalog()[i].name(de()));
                 return if i == INVERT { n.into() } else { format!("{n} …") };
             }
             AutoTone => t("Auto-Farbton", "Auto Tone"),
@@ -162,7 +164,7 @@ impl Cmd {
             NewGroup => t("Neue Gruppe", "New Group"),
             GroupSel => t("Ebenen gruppieren", "Group Layers"),
             Ungroup => t("Gruppierung aufheben", "Ungroup Layers"),
-            AdjLayer(i) => return Adjustment::catalog()[i].name(de()).into(),
+            AdjLayer(i) => return loc(Adjustment::catalog()[i].name(de())).into(),
             FillLayer(FillKind::Solid) => t("Farbfläche", "Solid Color"),
             FillLayer(FillKind::Gradient) => t("Verlauf", "Gradient"),
             FillLayer(FillKind::Pattern) => t("Muster", "Pattern"),
@@ -213,7 +215,7 @@ impl Cmd {
             LoadSel(_) => t("Auswahl laden", "Load Selection"),
             QuickMask => t("Im Maskierungsmodus bearbeiten", "Edit in Quick Mask Mode"),
             LastFilter => t("Letzter Filter", "Last Filter"),
-            Filter(id) => return filters::find(id).map_or(String::new(), |f| format!("{}{}", if de() { f.de } else { f.en }, if f.params.is_empty() { "" } else { " …" })),
+            Filter(id) => return filters::find(id).map_or(String::new(), |f| format!("{}{}", t(f.de, f.en), if f.params.is_empty() { "" } else { " …" })),
             ZoomIn => t("Einzoomen", "Zoom In"),
             ZoomOut => t("Auszoomen", "Zoom Out"),
             Fit => t("Ganzes Bild", "Fit on Screen"),
@@ -229,13 +231,14 @@ impl Cmd {
             HidePanels => t("Paneele ein-/ausblenden", "Show/Hide Panels"),
             Fullscreen => t("Vollbild", "Full Screen"),
             SetTheme(th) => return th.name().into(),
-            German => "Deutsch",
-            English => "English",
+            FollowSystem => t("Wie das System", "Follow System"),
+            Language(l) => l.name(),
             Palette => t("Befehl suchen …", "Find Command…"),
             Shortcuts => t("Tastenkürzel", "Keyboard Shortcuts"),
             CheckUpdate => t("Nach Updates suchen …", "Check for Updates…"),
             Website => t("PixelFlop auf GitHub", "PixelFlop on GitHub"),
             About => t("Über PixelFlop", "About PixelFlop"),
+            X(x) => x.name(),
         };
         s.into()
     }
@@ -311,6 +314,7 @@ impl Cmd {
             Fullscreen => (N, Key::F),
             Palette => (C, Key::F),
             Shortcuts => (N, Key::F1),
+            X(x) => return x.shortcut(),
             _ => return None,
         })
     }
@@ -329,11 +333,13 @@ impl Cmd {
             FillLayer(FillKind::Pattern), Styles, CopyStyle, PasteStyle, ClearStyle, MaskReveal, MaskHide, MaskDelete, MaskApply, MaskInvert, MaskToggle, Clip, Rasterize, ToSmart, Merge,
             MergeVisible, Flatten, Stamp, LayerUp, LayerDown, LayerFront, LayerBack, AlignL, AlignCH, AlignR, AlignT, AlignCV, AlignB, DistH, DistV, RenameLayer, SelAll, Deselect, Reselect,
             Inverse, SelMod(Modify::Feather), SelMod(Modify::Grow), SelMod(Modify::Shrink), SelMod(Modify::Border), SelMod(Modify::Smooth), ColorRange, Refine, SelFromLayer, SelFromMask,
-            SaveSel, QuickMask, LastFilter, ZoomIn, ZoomOut, Fit, Zoom100, Zoom200, Rulers, Grid, Guides, Snap, PixelGrid, NewGuide, ClearGuides, HidePanels, Fullscreen, German, English,
+            SaveSel, QuickMask, LastFilter, ZoomIn, ZoomOut, Fit, Zoom100, Zoom200, Rulers, Grid, Guides, Snap, PixelGrid, NewGuide, ClearGuides, HidePanels, Fullscreen, FollowSystem,
             Palette, Shortcuts, CheckUpdate, Website, About,
         ];
         v.extend((0..Adjustment::catalog().len()).map(Adjust));
+        v.extend(Extra::ALL.iter().map(|x| X(*x)));
         v.extend(Theme::ALL.map(SetTheme));
+        v.extend(Lang::ALL.map(Language));
         v.extend(filters::FILTERS.iter().map(|f| Filter(f.id)));
         v
     }
@@ -342,6 +348,7 @@ impl Cmd {
         use Cmd::*;
         match self {
             Adjust(i) => i == INVERT,
+            X(x) => x.records(),
             Filter(id) => filters::find(id).is_some_and(|f| f.params.is_empty()),
             Cut | Copy | CopyMerged | Clear | FillFg | FillBg | ContentFill | LayerFlipH | LayerFlipV | LayerCw | LayerCcw | Layer180 | AutoTone | AutoContrast | AutoColor | Equalize | ModeGray | ModeRgb | ModeCmyk | ModeLab | ModeMulti
             | Depth8 | Depth16 | Depth32 | RotCw | RotCcw | Rot180 | FlipH | FlipV | CropSel | Trim | NewLayer | ViaCopy | ViaCut | DupLayer | DelLayer | NewGroup | GroupSel | Ungroup | AdjLayer(_) | FillLayer(_)
@@ -361,7 +368,7 @@ impl Cmd {
     }
     pub fn needs_doc(self) -> bool {
         use Cmd::*;
-        !matches!(self, New | Open | Batch | Record | Quit | Recent(_) | Prefs | Paste | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | German | English | Palette | Shortcuts | CheckUpdate | Website | About)
+        !matches!(self, New | Open | Batch | Record | Quit | Recent(_) | Prefs | Paste | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | FollowSystem | Language(_) | Palette | Shortcuts | CheckUpdate | Website | About)
     }
 }
 
@@ -397,6 +404,8 @@ pub fn keys_text(m: Modifiers, k: Key) -> String {
         Key::CloseBracket => "]",
         Key::Quote => "'",
         Key::Semicolon => ";",
+        Key::Slash => "/",
+        Key::Comma => ",",
         Key::Backspace => if mac { "⌫" } else { t("Rücktaste", "Backspace") },
         Key::Delete => t("Entf", "Del"),
         Key::Tab => "Tab",
@@ -541,7 +550,7 @@ impl App {
             return;
         }
         // Befehle, die nur die Ansicht betreffen, lassen laufende Modi in Ruhe.
-        let quiet = matches!(c, ZoomIn | ZoomOut | Fit | Zoom100 | Zoom200 | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | ProofColors | GamutWarning | SetTheme(_) | German | English);
+        let quiet = matches!(c, ZoomIn | ZoomOut | Fit | Zoom100 | Zoom200 | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | ProofColors | GamutWarning | SetTheme(_) | FollowSystem | Language(_)) || matches!(c, X(x) if x.quiet());
         if !quiet {
             if let (Undo, Some(_)) = (c, &self.xf) {
                 self.cancel_transform();
@@ -554,6 +563,7 @@ impl App {
         let name = name.trim_end_matches(['…', ' ']).to_string();
         let (fg, bg) = (self.fg, self.bg);
         match c {
+            X(x) => self.extra(x),
             New => self.dialog = Some(Dialog::new_doc(self)),
             Open => self.open_dialog(),
             Place => self.place_dialog(),
@@ -1025,7 +1035,7 @@ impl App {
             }
             LastFilter => match self.last_filter.clone() {
                 Some((id, v)) => {
-                    let n = filters::find(&id).map_or("", |f| if de() { f.de } else { f.en });
+                    let n = filters::find(&id).map_or("", |f| t(f.de, f.en));
                     let op = Op::Filter { id, v };
                     self.note_colors();
                     note(Step::Op(op.clone()));
@@ -1068,9 +1078,14 @@ impl App {
                 self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
             }
             SetTheme(th) => self.set_theme(th),
-            German | English => {
-                crate::lang::set_german(c == German);
-                self.set.german = Some(c == German);
+            FollowSystem => {
+                self.set.follow_system = !self.set.follow_system;
+                self.sync_theme();
+                self.set.save();
+            }
+            Language(l) => {
+                set_lang(l);
+                self.set.lang = Some(l);
                 self.set.save();
             }
             Palette => self.dialog = Some(Dialog::Palette { q: String::new(), sel: 0 }),
@@ -1260,8 +1275,8 @@ impl App {
             ProofColors => Some(s.d().is_some_and(|d| d.proofing)),
             GamutWarning => Some(s.d().is_some_and(|d| d.gamut)),
             SetTheme(x) => Some(s.set.theme == x),
-            German => Some(de()),
-            English => Some(!de()),
+            FollowSystem => Some(s.set.follow_system),
+            Language(l) => Some(lang() == l),
             _ => None,
         };
         let wide = |ui: &mut Ui| ui.set_min_width(220.0);
@@ -1286,7 +1301,7 @@ impl App {
                 item(ui, Place);
                 ui.separator();
                 let layered = Layered::ALL.map(SaveLayered);
-                for c in [Save, SaveAs, Export] {
+                for c in [Save, SaveAs, X(Extra::SaveCopy), X(Extra::Revert), Export, X(Extra::ExportLayer)] {
                     item(ui, c);
                 }
                 ui.add_enabled_ui(has, |ui| {
@@ -1303,7 +1318,7 @@ impl App {
                     item(ui, c);
                 }
                 ui.separator();
-                for c in [Close, CloseAll] {
+                for c in [Close, X(Extra::CloseOthers), CloseAll] {
                     item(ui, c);
                 }
                 ui.separator();
@@ -1316,14 +1331,16 @@ impl App {
             }
             ui.menu_button(t("Bearbeiten", "Edit"), |ui| {
                 wide(ui);
-                items!(ui, Undo, Redo);
+                items!(ui, Undo, Redo, X(Extra::Fade));
                 ui.separator();
-                items!(ui, Cut, Copy, CopyMerged, Paste, Clear);
+                items!(ui, Cut, Copy, CopyMerged, Paste);
+                ui.menu_button(t("Einfügen spezial", "Paste Special"), |ui| items!(ui, X(Extra::PasteInPlace), X(Extra::PasteInto), X(Extra::PasteOutside)));
+                items!(ui, Clear);
                 ui.separator();
                 items!(ui, Fill, FillFg, FillBg, ContentFill, StrokeSel);
                 ui.separator();
                 items!(ui, Transform, Warp);
-                ui.menu_button(t("Transformieren", "Transform"), |ui| items!(ui, LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180));
+                ui.menu_button(t("Transformieren", "Transform"), |ui| items!(ui, X(Extra::Again), LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180));
                 ui.separator();
                 items!(ui, DefineTip, DefinePattern);
                 ui.separator();
@@ -1347,19 +1364,21 @@ impl App {
                         }
                     }
                     ui.separator();
-                    items!(ui, ShadowsHighlights, Equalize);
+                    items!(ui, ShadowsHighlights, X(Extra::MatchColor), Equalize);
                 });
                 items!(ui, AutoTone, AutoContrast, AutoColor);
                 ui.separator();
                 items!(ui, ImageSize, CanvasSize);
                 ui.menu_button(t("Bilddrehung", "Image Rotation"), |ui| items!(ui, RotCw, RotCcw, Rot180, RotAny, FlipH, FlipV));
-                items!(ui, CropSel, Trim);
+                items!(ui, CropSel, Trim, X(Extra::RevealAll));
                 ui.separator();
-                items!(ui, DuplicateDoc);
+                items!(ui, DuplicateDoc, X(Extra::SplitChannels));
             });
             ui.menu_button(t("Ebene", "Layer"), |ui| {
                 wide(ui);
-                items!(ui, NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, RenameLayer);
+                items!(ui, NewLayer);
+                ui.menu_button(t("Neu aus Auswahl", "New from Selection"), |ui| items!(ui, ViaCopy, ViaCut));
+                items!(ui, DupLayer, DelLayer, RenameLayer);
                 ui.separator();
                 ui.menu_button(t("Neue Einstellungsebene", "New Adjustment Layer"), |ui| {
                     for i in 0..cat {
@@ -1368,27 +1387,54 @@ impl App {
                 });
                 ui.menu_button(t("Neue Füllebene", "New Fill Layer"), |ui| items!(ui, FillLayer(FillKind::Solid), FillLayer(FillKind::Gradient), FillLayer(FillKind::Pattern)));
                 ui.menu_button(t("Ebenenstil", "Layer Style"), |ui| items!(ui, Styles, CopyStyle, PasteStyle, ClearStyle));
-                ui.menu_button(t("Ebenenmaske", "Layer Mask"), |ui| items!(ui, MaskReveal, MaskHide, MaskApply, MaskInvert, MaskToggle, MaskDelete));
+                ui.menu_button(t("Ebenenmaske", "Layer Mask"), |ui| items!(ui, MaskReveal, MaskHide, MaskApply, MaskInvert, MaskToggle, MaskDelete, X(Extra::MaskAlpha)));
                 ui.menu_button(t("Vektormaske", "Vector Mask"), |ui| items!(ui, VecReveal, VecFromPath, VecRaster, VecToggle, VecDelete));
                 items!(ui, Clip, LinkLayers);
                 ui.separator();
                 items!(ui, ToSmart, Rasterize);
                 ui.menu_button(t("Formen verrechnen", "Combine Shapes"), |ui| items!(ui, Combine(BoolOp::Add), Combine(BoolOp::Subtract), Combine(BoolOp::Intersect), Combine(BoolOp::Exclude)));
                 ui.separator();
-                items!(ui, NewGroup, GroupSel, Ungroup);
-                ui.menu_button(t("Anordnen", "Arrange"), |ui| items!(ui, LayerFront, LayerUp, LayerDown, LayerBack));
+                ui.menu_button(t("Gruppe", "Group"), |ui| items!(ui, NewGroup, GroupSel, Ungroup));
+                ui.menu_button(t("Sichtbarkeit und Sperre", "Visibility and Lock"), |ui| items!(ui, X(Extra::Hide), X(Extra::Isolate), X(Extra::ShowAll), X(Extra::Lock)));
+                ui.menu_button(t("Ebenenkompositionen", "Layer Comps"), |ui| {
+                    item(ui, X(Extra::CompNew));
+                    let names: Vec<String> = me.d().map_or(vec![], |d| d.doc.comps.iter().map(|c| c.name.clone()).collect());
+                    if !names.is_empty() {
+                        ui.separator();
+                    }
+                    for (i, n) in names.iter().enumerate() {
+                        ui.menu_button(n.as_str(), |ui| items!(ui, X(Extra::CompApply(i)), X(Extra::CompUpdate(i)), X(Extra::CompDelete(i))));
+                    }
+                });
+                ui.menu_button(t("Anordnen", "Arrange"), |ui| items!(ui, LayerFront, LayerUp, LayerDown, LayerBack, X(Extra::Reverse)));
                 ui.menu_button(t("Ausrichten", "Align"), |ui| items!(ui, AlignL, AlignCH, AlignR, AlignT, AlignCV, AlignB, DistH, DistV));
+                ui.menu_button(t("Aufräumen", "Clean Up"), |ui| {
+                    items!(ui, X(Extra::DeleteEmpty), X(Extra::DeleteHidden));
+                    ui.separator();
+                    items!(ui, X(Extra::Defringe), X(Extra::MatteBlack), X(Extra::MatteWhite));
+                });
                 ui.separator();
                 items!(ui, Merge, MergeVisible, Stamp, Flatten);
+            });
+            ui.menu_button(t("Text", "Type"), |ui| {
+                wide(ui);
+                items!(ui, X(Extra::TextShape), X(Extra::TextPath), Rasterize);
+                ui.separator();
+                ui.menu_button(t("Groß- und Kleinschreibung", "Change Case"), |ui| items!(ui, X(Extra::Upper), X(Extra::Lower), X(Extra::Title)));
+                items!(ui, X(Extra::Lorem));
             });
             ui.menu_button(t("Auswahl", "Select"), |ui| {
                 wide(ui);
                 items!(ui, SelAll, Deselect, Reselect, Inverse);
                 ui.separator();
-                items!(ui, ColorRange, SelFromLayer, SelFromMask);
+                items!(ui, X(Extra::Subject), ColorRange, SelFromLayer, SelFromMask, X(Extra::Luminosity));
                 ui.separator();
                 items!(ui, Refine);
                 ui.menu_button(t("Auswahl verändern", "Modify"), |ui| items!(ui, SelMod(Modify::Feather), SelMod(Modify::Grow), SelMod(Modify::Shrink), SelMod(Modify::Smooth), SelMod(Modify::Border)));
+                items!(ui, X(Extra::Grow), X(Extra::Similar), X(Extra::TransformSel));
+                ui.separator();
+                ui.menu_button(t("Ebenen", "Layers"), |ui| items!(ui, X(Extra::AllLayers), X(Extra::SameKind), X(Extra::Linked), X(Extra::LayerAbove), X(Extra::LayerBelow)));
+                ui.separator();
                 items!(ui, QuickMask, SaveSel);
             });
             ui.menu_button(t("Filter", "Filter"), |ui| {
@@ -1396,7 +1442,7 @@ impl App {
                 items!(ui, LastFilter);
                 ui.separator();
                 for g in filters::Group::ALL {
-                    ui.menu_button(g.name(de()), |ui| {
+                    ui.menu_button(loc(g.name(de())), |ui| {
                         for f in filters::FILTERS.iter().filter(|f| f.group == g) {
                             item(ui, Filter(f.id));
                         }
@@ -1405,20 +1451,24 @@ impl App {
             });
             ui.menu_button(t("Ansicht", "View"), |ui| {
                 wide(ui);
-                items!(ui, ZoomIn, ZoomOut, Fit, Zoom100, Zoom200);
+                items!(ui, ZoomIn, ZoomOut, Fit, X(Extra::FitLayer), Zoom100, Zoom200, X(Extra::PrintSize));
                 ui.separator();
                 items!(ui, ProofSetup, ProofColors, GamutWarning);
                 ui.separator();
-                items!(ui, Rulers, Grid, PixelGrid, Guides, Snap, NewGuide, ClearGuides);
+                items!(ui, Rulers, Grid, PixelGrid, Guides, Snap, NewGuide, X(Extra::GuideLayout), X(Extra::GuidesLayer), ClearGuides);
                 ui.separator();
-                items!(ui, HidePanels, Fullscreen);
+                items!(ui, X(Extra::NextDoc), X(Extra::PrevDoc), HidePanels, Fullscreen);
                 ui.separator();
                 ui.menu_button(t("Theme", "Theme"), |ui| {
                     for th in Theme::ALL {
                         item(ui, SetTheme(th));
                     }
                 });
-                ui.menu_button(t("Sprache", "Language"), |ui| items!(ui, German, English));
+                ui.menu_button(t("Sprache", "Language"), |ui| {
+                    for l in Lang::ALL {
+                        item(ui, Language(l));
+                    }
+                });
             });
             ui.menu_button(t("Hilfe", "Help"), |ui| {
                 wide(ui);

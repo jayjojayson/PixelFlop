@@ -12,7 +12,7 @@ Diese Seite sagt offen, was PixelFlop kann und was noch fehlt.
 | Einstellungsebenen | 16: Helligkeit/Kontrast, Tonwerte, Kurven, Belichtung, Dynamik, Farbton/Sättigung, Farbbalance, Schwarzweiß, Fotofilter, Kanalmixer, Farbtabelle (`.cube`), Umkehren, Tontrennung, Schwellenwert, Verlaufsumsetzung, Selektive Farbe |
 | Weitere Korrekturen | Tiefen/Lichter, Tonwertangleichung, Auto-Farbton, -Kontrast und -Farbe |
 | Ebenenstile | Schlagschatten, Schatten nach innen, Schein nach außen und innen, Kante, Glanz, Farb-, Verlaufs- und Musterüberlagerung, Kontur |
-| Filter | 49 in acht Gruppen, mit Vorschau im Bild |
+| Filter | 121 in 13 Gruppen, mit Vorschau im Bild |
 | Auswahl | Farbbereich, Kante verfeinern, Maskierungsmodus, Erweitern, Verkleinern, Rahmen, Abrunden, weiche Kante, als Kanal speichern |
 | Transformieren | Skalieren, Drehen, Verzerren, Perspektive, genaue Werte |
 | Vektoren und Text | Formebenen mit Verlauf und gestrichelter Kontur, Arbeitspfad, Punkt- und Absatztext, Text in Form umwandeln |
@@ -22,7 +22,7 @@ Diese Seite sagt offen, was PixelFlop kann und was noch fehlt.
 | Öffnen | `.pixelflop`, PSD/PSB (RGB, CMYK, 8 und 16 Bit), PNG, JPEG, WebP, TIFF, BMP, GIF, ICO, TGA, QOI, PNM, HDR, EXR, DDS, Farbfeld, SVG |
 | Speichern | `.pixelflop` verlustfrei, PSD-Kopie mit Ebenen |
 | Exportieren | PNG, JPEG, WebP, TIFF, BMP, GIF, TGA, QOI, ICO; 16 Bit in PNG und TIFF, CMYK in JPEG und TIFF |
-| Oberfläche | Fünf Themes, Deutsch und Englisch, Befehlssuche, Hilfslinien, Raster, Lineale, Einrasten |
+| Oberfläche | Fünf Themes, Deutsch, Englisch, Französisch und Spanisch, Befehlssuche, Hilfslinien, Raster, Lineale, Einrasten |
 | Sicherheit | Automatische Sicherung, Wiederherstellung nach Absturz, Rückfrage vor dem Schließen |
 
 ### Seit 0.2.1
@@ -37,6 +37,23 @@ Diese Seite sagt offen, was PixelFlop kann und was noch fehlt.
 | Formate | OpenRaster, XCF und Krita lesen und schreiben, PDN lesen, PSB und TIFF mit Ebenen schreiben, PDF ausgeben |
 | Automatisierung | Pinselstriche in Aktionen, Kommandozeile (`pixelflop help`), MCP-Server (`pixelflop mcp`), Drucken |
 | Leistung | Ebenen werden für die Anzeige auf der Grafikkarte zusammengerechnet, gespeichert wird das Ergebnis des Prozessors |
+
+### Seit 0.2.2
+
+| Bereich | Umfang |
+|---|---|
+| Malen | Verflüssigen, Symmetrie (Achsen, radial, Mandala) |
+| Filter | 72 weitere: Kunst-, Mal-, Zeichen-, Strukturierungs-, Video- und weitere Filter |
+| Ebenen | Ebenenkompositionen, Kanten säubern, Maske aus Transparenz, Aufräumen, Ebene als PNG |
+| Auswahl | Motiv, Vergrößern, Ähnliches, aus Helligkeit, Auswahl transformieren, Ebenen auswählen |
+| Bearbeiten | Einfügen an Originalposition, in und außerhalb der Auswahl, Verblassen, Erneut transformieren |
+| Bild | Gleiche Farbe, Kanäle in Bilder aufteilen, Alles einblenden |
+| Text | Groß- und Kleinschreibung, Blindtext, Text in Form oder Arbeitspfad |
+| Ansicht und Protokoll | Hilfslinienlayout, Druckgröße, Ebene einpassen, Schnappschüsse |
+| Design | Eigene Farben, Schrift, Größen, Ecken und Abstände, speicherbare Designs, Hell und Dunkel wie im System |
+
+„Motiv auswählen“ rechnet auf dem eigenen Rechner nach Farben und Kanten. Es findet abgesetzte Motive gut, unruhige Hintergründe weniger.
+Schnappschüsse gelten, solange das Bild geöffnet ist.
 
 Unter Windows heißt das Programm für die Kommandozeile `pixelflop-cli.exe`.
 

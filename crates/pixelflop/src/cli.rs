@@ -22,7 +22,7 @@ pub fn run(args: &[OsString]) -> Option<i32> {
         w if WORDS.contains(&w) && !Path::new(w).is_file() => w,
         _ => return None,
     };
-    lang::set_german(lang::system_is_german());
+    lang::set_lang(lang::Lang::system());
     let rest = &args[1..];
     let r = match wanted {
         "version" => {

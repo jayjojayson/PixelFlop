@@ -1,5 +1,6 @@
 //! Farben und Maße der Themes und ihre Übertragung auf egui.
 
+use crate::design::Look;
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -31,7 +32,7 @@ impl Theme {
 pub const BRAND: [Color32; 5] =
     [Color32::from_rgb(0x22, 0xd3, 0xee), Color32::from_rgb(0x4f, 0x8c, 0xff), Color32::from_rgb(0xa8, 0x55, 0xf7), Color32::from_rgb(0xf0, 0x50, 0x9a), Color32::from_rgb(0xff, 0x9f, 0x43)];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Tokens {
     pub dark: bool,
     pub bg: Color32,
@@ -62,6 +63,8 @@ pub struct Tokens {
     pub gradient: bool,
     /// Linien zwischen den Bereichen.
     pub lines: bool,
+    /// Ohne Bewegungen.
+    pub still: bool,
 }
 
 const fn c(v: u32) -> Color32 {
@@ -99,6 +102,7 @@ impl Tokens {
             density: 1.0,
             gradient: false,
             lines: true,
+            still: false,
         };
         match t {
             Theme::Dark => dark,
@@ -221,8 +225,8 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
-pub fn apply(ctx: &Context, theme: Theme) {
-    let k = Tokens::of(theme);
+pub fn apply(ctx: &Context, theme: Theme, look: &Look) {
+    let k = Tokens::styled(theme, look);
     CURRENT.with(|c| c.set(k));
     let mut s = Style { visuals: if k.dark { Visuals::dark() } else { Visuals::light() }, ..Default::default() };
     let v = &mut s.visuals;
@@ -252,7 +256,7 @@ pub fn apply(ctx: &Context, theme: Theme) {
     v.window_fill = k.panel;
     v.panel_fill = k.panel;
     v.window_stroke = Stroke::new(1.0, k.border2);
-    v.window_corner_radius = CornerRadius::same(if matches!(theme, Theme::Lite | Theme::LiteDark) { 6 } else { 14 });
+    v.window_corner_radius = CornerRadius::same(if let Some(r) = look.radius { r + r / 2 } else if matches!(theme, Theme::Lite | Theme::LiteDark) { 6 } else { 14 });
     v.menu_corner_radius = k.rad(1.0);
     let shade = Color32::from_black_alpha(if k.dark { 130 } else { 50 });
     v.window_shadow = Shadow { offset: [0, 16], blur: 48, spread: 0, color: shade };
@@ -276,7 +280,10 @@ pub fn apply(ctx: &Context, theme: Theme) {
     s.spacing.scroll.floating = true;
     s.interaction.tooltip_delay = 0.45;
     s.interaction.selectable_labels = false;
-    s.animation_time = 0.12;
+    s.animation_time = if k.still { 0.0 } else { 0.12 };
+    if k.still {
+        s.scroll_animation = style::ScrollAnimation::none();
+    }
     let f = |n: f32| FontId::proportional(n);
     s.text_styles = [
         (TextStyle::Small, f(11.0)),
@@ -292,10 +299,15 @@ pub fn apply(ctx: &Context, theme: Theme) {
     ctx.set_style_of(eframe::egui::Theme::Light, s);
 }
 
-/// Nutzt die Oberflächenschrift des Systems, sonst die mitgelieferte.
-pub fn fonts(ctx: &Context) {
+/// Nutzt die gewählte Schrift oder die Oberflächenschrift des Systems, sonst die mitgelieferte.
+pub fn fonts(ctx: &Context, look: &Look) {
     let mut f = FontDefinitions::default();
-    let load = |paths: &[&str]| paths.iter().find_map(|p| std::fs::read(p).ok());
+    let own = |bold: bool| {
+        let (data, index) = pixelflop_core::text::font_data(&look.font, bold).filter(|_| !look.font.is_empty())?;
+        Some(FontData { index, ..FontData::from_owned(data) })
+    };
+    let (own_regular, own_bold) = if look.font.is_empty() { (None, None) } else { (own(false), own(true)) };
+    let load = |paths: &[&str]| paths.iter().find_map(|p| std::fs::read(p).ok()).map(FontData::from_owned);
     let (regular, bold): (&[&str], &[&str]) = if cfg!(target_os = "macos") {
         (&["/System/Library/Fonts/SFNS.ttf"], &["/System/Library/Fonts/SFNS.ttf"])
     } else if cfg!(windows) {
@@ -308,14 +320,16 @@ pub fn fonts(ctx: &Context) {
     };
     let fallback = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let mut semi = fallback.clone();
-    if let Some(d) = load(regular) {
-        f.font_data.insert("ui".into(), Arc::new(FontData::from_owned(d)));
+    let system = own_bold.is_none();
+    if let Some(mut d) = own_regular.or_else(|| load(regular)) {
+        d.tweak.scale = look.font_size;
+        f.font_data.insert("ui".into(), Arc::new(d));
         f.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
         semi.insert(0, "ui".into());
     }
-    if let Some(d) = load(bold) {
-        let mut data = FontData::from_owned(d);
-        if cfg!(target_os = "macos") {
+    if let Some(mut data) = own_bold.or_else(|| load(bold)) {
+        data.tweak.scale = look.font_size;
+        if cfg!(target_os = "macos") && system {
             data.tweak.coords = epaint::text::VariationCoords::new([(b"wght", 620.0f32)]);
         }
         f.font_data.insert("ui-semibold".into(), Arc::new(data));

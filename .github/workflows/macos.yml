@@ -1,0 +1,17 @@
+# Tests auf einem Mac, von Hand gestartet (Actions, „macOS“, „Run workflow“).
+name: macOS
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Tests
+        run: packaging/test.sh

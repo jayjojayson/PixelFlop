@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::canvas::{Map, P, dist};
 use crate::commands::Cmd;
 use crate::icons::Icon;
-use crate::lang::{de, t};
+use crate::lang::{de, loc, t};
 use crate::theme::{semibold, tk};
 use crate::tools::Tool;
 use crate::widgets::*;
@@ -210,7 +210,7 @@ impl App {
         let mut done = 0;
         if let Some(w) = &mut self.warp {
             let mut list: Vec<(Option<Bend>, &str)> = vec![(None, t("Eigene Form", "Custom"))];
-            list.extend(Bend::ALL.map(|b| (Some(b), b.name(de()))));
+            list.extend(Bend::ALL.map(|b| (Some(b), loc(b.name(de())))));
             let mut ch = choice(ui, "warp-kind", &mut w.bend, &list, 120.0);
             if w.bend.is_some() {
                 let mut v = w.amount * 100.0;

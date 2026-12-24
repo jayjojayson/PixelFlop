@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>de</string>
-  <key>CFBundleLocalizations</key><array><string>de</string><string>en</string></array>
+  <key>CFBundleLocalizations</key><array><string>de</string><string>en</string><string>fr</string><string>es</string></array>
   <key>CFBundleDisplayName</key><string>PixelFlop</string>
   <key>CFBundleExecutable</key><string>pixelflop</string>
   <key>CFBundleIconFile</key><string>PixelFlop</string>

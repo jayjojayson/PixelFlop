@@ -3,7 +3,7 @@
 use crate::actions::{Action, Step};
 use crate::app::App;
 use crate::files::{self, file_name};
-use crate::lang::{de, t};
+use crate::lang::{de, loc, msg, t};
 use crate::settings::Settings;
 use eframe::egui::Context;
 use pixelflop_core::adjust::Adjustment;
@@ -64,9 +64,9 @@ impl Remote {
     /// Öffnet eine Datei und gibt ihre Nummer und Hinweise zurück.
     pub fn open(&mut self, p: &Path) -> Res<(u64, Vec<String>)> {
         let p = std::path::absolute(p).unwrap_or_else(|_| p.into());
-        let o = io::open(&p).map_err(|e| format!("{}: {}", p.display(), e.message(de())))?;
+        let o = io::open(&p).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
         let uid = self.add(o.doc, file_name(&p));
-        Ok((uid, o.notes.iter().map(|n| n.text(de()).to_string()).collect()))
+        Ok((uid, o.notes.iter().map(|n| loc(n.text(de())).to_string()).collect()))
     }
     pub fn add(&mut self, doc: Document, title: String) -> u64 {
         self.app.add_doc(doc, title, None, t("Öffnen", "Open"));
@@ -114,9 +114,9 @@ impl Remote {
             return Err(format!("{} {}", t("Den Ordner gibt es nicht:", "The folder does not exist:"), d.display()));
         }
         let d = self.app.d().ok_or_else(String::new)?;
-        let (b, notes) = files::encode_file(&d.doc, &d.comp, &io::extension(&p), &o.flat).map_err(|e| format!("{}: {}", p.display(), e.message(de())))?;
-        write_atomic(&p, &b).map_err(|e| format!("{}: {}", p.display(), e.message(de())))?;
-        Ok(notes.iter().map(|n| n.text(de()).to_string()).collect())
+        let (b, notes) = files::encode_file(&d.doc, &d.comp, &io::extension(&p), &o.flat).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
+        write_atomic(&p, &b).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
+        Ok(notes.iter().map(|n| loc(n.text(de())).to_string()).collect())
     }
     /// Verkleinerte Ansicht als PNG, auf Wunsch nur eine Ebene.
     pub fn view(&mut self, uid: u64, side: u32, layer: Option<LayerId>, region: Option<[i32; 4]>) -> Res<Vec<u8>> {
@@ -144,7 +144,7 @@ impl Remote {
         let k = side.clamp(16, 4096) as f32 / p.w.max(p.h) as f32;
         let p = if k < 1.0 { resample(&p, ((p.w as f32 * k) as u32).max(1), ((p.h as f32 * k) as u32).max(1), Resample::Bicubic) } else { p };
         let p = setup.out(&p, &color::srgb(), Intent::Perceptual);
-        flat::encode(&p, &Default::default(), &flat::ExportOptions { depth: 8, embed: false, ..Default::default() }).map_err(|e| e.message(de()))
+        flat::encode(&p, &Default::default(), &flat::ExportOptions { depth: 8, embed: false, ..Default::default() }).map_err(|e| msg(e.message(de())))
     }
     pub fn info(&mut self, uid: u64) -> Res<Value> {
         self.focus(uid)?;

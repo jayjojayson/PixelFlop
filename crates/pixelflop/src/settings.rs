@@ -1,5 +1,7 @@
 //! Einstellungen, die zwischen den Starts erhalten bleiben.
 
+use crate::design::{Design, Look};
+use crate::lang::Lang;
 use crate::theme::Theme;
 use pixelflop_core::paint::Brush;
 use serde::{Deserialize, Serialize};
@@ -11,7 +13,16 @@ use std::sync::OnceLock;
 pub struct Settings {
     pub theme: Theme,
     /// Ohne Wert gilt die Sprache des Systems.
+    pub lang: Option<Lang>,
+    /// So hieß die Einstellung bis 0.2.1.
+    #[serde(skip_serializing)]
     pub german: Option<bool>,
+    pub look: Look,
+    pub designs: Vec<Design>,
+    /// Hell und dunkel wie im System, mit je einem Theme.
+    pub follow_system: bool,
+    pub day: Theme,
+    pub night: Theme,
     pub ui_scale: f32,
     pub check_updates: bool,
     /// Letzte Prüfung in Sekunden seit 1970.
@@ -43,7 +54,13 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
+            lang: None,
             german: None,
+            look: Look::default(),
+            designs: vec![],
+            follow_system: false,
+            day: Theme::Light,
+            night: Theme::Dark,
             ui_scale: 1.0,
             check_updates: true,
             last_check: 0,
@@ -85,11 +102,16 @@ pub struct Dirs {
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 /// Legt einen eigenen Ordner fest, bevor zum ersten Mal gelesen wird.
 pub fn use_home(p: PathBuf) {
-    let _ = HOME.set(p);
+    let _ = HOME.set(p.clone());
+    OWN_HOME.with(|h| *h.borrow_mut() = Some(p));
+}
+thread_local! {
+    /// Geht vor, damit gleichzeitige Tests getrennte Ordner haben können.
+    static OWN_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 pub fn dirs() -> Option<Dirs> {
     // Tests und portable Nutzung können einen eigenen Ordner vorgeben.
-    if let Some(p) = HOME.get().cloned().or_else(|| std::env::var_os("PIXELFLOP_HOME").map(PathBuf::from)) {
+    if let Some(p) = OWN_HOME.with(|h| h.borrow().clone()).or_else(|| HOME.get().cloned()).or_else(|| std::env::var_os("PIXELFLOP_HOME").map(PathBuf::from)) {
         return Some(Dirs { config: p.clone(), data: p });
     }
     let d = directories::ProjectDirs::from("", "", "PixelFlop")?;
@@ -100,6 +122,9 @@ impl Settings {
     pub fn load() -> Self {
         let s: Option<Settings> = dirs().and_then(|d| std::fs::read(d.config.join("settings.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok());
         let mut s = s.unwrap_or_default();
+        s.lang = s.lang.or(s.german.take().map(|g| if g { Lang::De } else { Lang::En }));
+        s.look.clean();
+        s.designs.iter_mut().for_each(|d| d.look.clean());
         s.ui_scale = s.ui_scale.clamp(0.7, 2.0);
         s.sidebar = s.sidebar.clamp(240.0, 520.0);
         s.history_steps = s.history_steps.clamp(5, 1000);
@@ -117,5 +142,24 @@ impl Settings {
         self.recent.retain(|r| r != p);
         self.recent.insert(0, p.into());
         self.recent.truncate(12);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_keep_their_language() {
+        let d = std::env::temp_dir().join(format!("pixelflop-set-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("settings.json"), r#"{"theme":"litedark","german":false,"ui_scale":1.1}"#).unwrap();
+        OWN_HOME.with(|h| *h.borrow_mut() = Some(d.clone()));
+        let s = Settings::load();
+        assert!(s.lang == Some(Lang::En) && s.theme == Theme::LiteDark && s.look == Look::default());
+        s.save();
+        assert!(!std::fs::read_to_string(d.join("settings.json")).unwrap().contains("german"));
+        assert_eq!(Settings::load().lang, Some(Lang::En));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

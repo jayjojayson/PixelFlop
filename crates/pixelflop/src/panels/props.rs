@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::commands::Cmd;
 use crate::doc::Target;
 use crate::icons::Icon;
-use crate::lang::{de, t};
+use crate::lang::{de, loc, t};
 use crate::optbar::{gradient_kinds, stroke_positions};
 use crate::theme::tk;
 use crate::widgets::*;
@@ -72,7 +72,7 @@ pub fn filter_params(ui: &mut Ui, id: &str, v: &mut [f32]) -> bool {
     let Some(f) = filters::find(id) else { return false };
     let mut ch = false;
     for (p, v) in f.params.iter().zip(v) {
-        let n = if de() { p.de } else { p.en };
+        let n = t(p.de, p.en);
         if p.unit == "bool" {
             let mut on = *v > 0.5;
             if ui.checkbox(&mut on, n).changed() {
@@ -128,30 +128,11 @@ impl App {
         let k = tk();
         let mut ch = false;
         // Schriftliste mit Suche
-        let b = ui.add(Button::new(RichText::new(&s.family).size(12.0)).min_size(vec2(if bar { 150.0 } else { ui.available_width() }, 0.0)).truncate()).on_hover_text(t("Schriftfamilie", "Font family"));
-        let sid = Id::unique("font-search");
-        Popup::from_toggle_button_response(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_width(230.0);
-            let mut q: String = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
-            let e = ui.add(TextEdit::singleline(&mut q).hint_text(t("Schrift suchen", "Search fonts")).desired_width(f32::INFINITY));
-            if b.clicked() {
-                q.clear();
-                e.request_focus();
-            }
-            let low = q.to_lowercase();
-            let v: Vec<&String> = text::families().iter().filter(|f| f.to_lowercase().contains(&low)).collect();
-            ScrollArea::vertical().max_height(300.0).show_rows(ui, 20.0, v.len(), |ui, r| {
-                ui.set_width(ui.available_width());
-                for f in &v[r] {
-                    if ui.selectable_label(**f == s.family, f.as_str()).clicked() {
-                        s.family = (*f).clone();
-                        ch = true;
-                        ui.close();
-                    }
-                }
-            });
-            ui.data_mut(|d| d.insert_temp(sid, q));
-        });
+        let w = if bar { 150.0 } else { ui.available_width() };
+        if let Some(f) = font_button(ui, "font-search", &s.family, w, None, text::families()) {
+            s.family = f;
+            ch = true;
+        }
         let row = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui)| if bar { f(ui) } else { _ = ui.horizontal_wrapped(|ui| f(ui)) };
         row(ui, &mut |ui| {
             ch |= drag(ui, t("Größe", "Size"), &mut s.size, 1.0..=3000.0, " px", 1);
@@ -231,7 +212,7 @@ impl App {
         ui.add_space(2.0);
         match kind {
             LayerKind::Adjustment(mut a) => {
-                hint(ui, a.name(de()));
+                hint(ui, loc(a.name(de())));
                 let hist = self.document_histogram().map(|h| Box::new(*h));
                 let mut err = None;
                 let ch = adjust_ui(ui, &mut a, hist.as_deref(), &mut self.ui, &mut err);
@@ -239,7 +220,7 @@ impl App {
                     self.error(e);
                 }
                 if ch {
-                    let n = a.name(de());
+                    let n = loc(a.name(de()));
                     self.tweak(n, |d| {
                         if let Some(l) = d.active_mut() {
                             l.kind = LayerKind::Adjustment(a);
@@ -291,7 +272,7 @@ impl App {
                     section(ui, t("Smartfilter", "Smart Filters"));
                 }
                 for (i, f) in s.filters.iter_mut().enumerate() {
-                    let n = filters::find(&f.id).map_or(f.id.as_str(), |f| if de() { f.de } else { f.en }).to_string();
+                    let n = filters::find(&f.id).map_or(f.id.as_str(), |f| t(f.de, f.en)).to_string();
                     ui.horizontal(|ui| {
                         ch |= ui.checkbox(&mut f.enabled, n.as_str()).changed();
                         if icon_button(ui, Icon::Trash, 20.0, false, t("Filter entfernen", "Remove filter")).clicked() {

@@ -33,13 +33,30 @@ impl Error {
             (Error::NewerVersion, true) => "Die Datei stammt aus einer neueren Version von PixelFlop.".into(),
             (Error::NewerVersion, false) => "This file was made with a newer version of PixelFlop.".into(),
             (Error::Damaged(w), true) => format!("Die Datei ist beschädigt oder unvollständig ({w})."),
-            (Error::Damaged(w), false) => format!("The file is damaged or incomplete ({w})."),
+            (Error::Damaged(w), false) => format!("The file is damaged or incomplete ({}).", english(w)),
             (Error::Unsupported(w), true) => format!("Nicht unterstützt: {w}"),
-            (Error::Unsupported(w), false) => format!("Not supported: {w}"),
+            (Error::Unsupported(w), false) => format!("Not supported: {}", english(w)),
             (Error::TooLarge, true) => "Das Bild ist zu groß.".into(),
             (Error::TooLarge, false) => "The image is too large.".into(),
         }
     }
+}
+/// Welche Stelle einer Datei gemeint ist (deutsch, englisch).
+pub const PLACES: &[(&str, &str)] = &[
+    ("Bilddaten", "image data"),
+    ("Kopf", "header"),
+    ("Daten", "data"),
+    ("Farbprofil", "color profile"),
+    ("Auswahl", "selection"),
+    ("Ebenen", "layers"),
+    ("Krita-Ebene", "Krita layer"),
+    ("ZIP-Eintrag", "ZIP entry"),
+    ("PDN 1 und 2", "PDN 1 and 2"),
+    ("TIFF mit Ebenen in diesem Farbmodus", "TIFF with layers in this color mode"),
+    ("PSD mit mehr als 56 Kanälen", "PSD with more than 56 channels"),
+];
+fn english(w: &str) -> &str {
+    PLACES.iter().find(|p| p.0 == w).map_or(w, |p| p.1)
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63,6 +80,21 @@ pub struct Opened {
     pub doc: Document,
     /// Hinweise auf Inhalte, die nicht vollständig übernommen wurden.
     pub notes: Vec<Note>,
+}
+impl Note {
+    pub const ALL: [Note; 11] = [
+        Note::TextAsPixels,
+        Note::AdjustmentsSkipped,
+        Note::DuotoneAsGray,
+        Note::EffectsSkipped,
+        Note::StylesNotSaved,
+        Note::AdjustmentsNotSaved,
+        Note::StylesBaked,
+        Note::ShapesAsPixels,
+        Note::Merged,
+        Note::BlendChanged,
+        Note::LayersSkipped,
+    ];
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Note {

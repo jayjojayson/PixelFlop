@@ -10,7 +10,7 @@ use pixelflop_core::shape::subpaths;
 use crate::doc::{Show, Target};
 use pixelflop_core::color::Mode;
 use crate::icons::{self, Icon};
-use crate::lang::{de, t};
+use crate::lang::{de, loc, t};
 use crate::layout::area_frame;
 use crate::theme::{semibold, tk};
 use crate::tools::Tool;
@@ -257,7 +257,7 @@ impl App {
                     let i = ri * 2 + ci;
                     let k = tk();
                     let (r, s) = ui.allocate_exact_size(vec2(w, 28.0 * k.density), Sense::click());
-                    let n = a.name(de());
+                    let n = loc(a.name(de()));
                     s.widget_info(|| WidgetInfo::labeled(Role::Button, true, n));
                     ui.painter().rect(r, k.rad(0.7), if s.hovered() { k.panel3 } else { k.panel2 }, Stroke::new(1.0, if s.hovered() { k.accent } else { k.border }), StrokeKind::Inside);
                     icons::paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(15.0, 0.0), Vec2::splat(16.0)), icons[i % icons.len()], k.accent2);
@@ -282,7 +282,7 @@ impl App {
         ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
         ui.horizontal_wrapped(|ui| {
             let own = self.set.brushes.clone();
-            let base = pixelflop_core::paint::presets().into_iter().map(|(d, e, b)| (if de() { d } else { e }.to_string(), b));
+            let base = pixelflop_core::paint::presets().into_iter().map(|(d, e, b)| (t(d, e).to_string(), b));
             let nb = pixelflop_core::paint::presets().len();
             for (i, (n, b)) in base.chain(own).enumerate() {
                 let (r, s) = ui.allocate_exact_size(vec2(56.0, 42.0), Sense::click());
@@ -344,7 +344,8 @@ impl App {
             ui.checkbox(&mut b.follow, t("Winkel folgt dem Strich", "Angle follows the stroke"));
         });
         fold(ui, t("Struktur", "Texture"), b.grain.is_some() || b.texture > 0.0, &mut |ui| {
-            let list = pixelflop_core::tile::grains(de());
+            let mut list = pixelflop_core::tile::grains(de());
+            list.iter_mut().for_each(|x| x.name = loc(&x.name).into());
             if tile_choice(ui, "grain", &mut b.grain, &list, t("Ohne", "None")) && b.grain.is_some() && b.grain_depth <= 0.0 {
                 b.grain_depth = 0.7;
             }
@@ -398,7 +399,7 @@ impl App {
         let target = d.target;
         let names: Vec<(String, Option<[u8; 3]>)> = d.doc.channels.iter().map(|c| (c.name.clone(), c.spot.map(|s| s.color))).collect();
         let mask = d.doc.active_layer().filter(|l| l.mask.is_some()).map(|l| (l.id, l.name.clone()));
-        let mut rows = vec![(Show::Image, d.doc.color.mode.title(de()).to_string(), k.text)];
+        let mut rows = vec![(Show::Image, loc(d.doc.color.mode.title(de())).to_string(), k.text)];
         let plates: &[(&str, [u8; 3])] = match d.doc.color.mode {
             Mode::Cmyk => &[("Cyan", [0, 174, 224]), ("Magenta", [225, 40, 135]), (t("Gelb", "Yellow"), [245, 205, 30]), (t("Schwarz", "Black"), [70, 72, 78])],
             Mode::Lab => &[(t("Helligkeit", "Lightness"), [150, 150, 150]), ("a", [200, 70, 140]), ("b", [220, 190, 50])],
@@ -552,7 +553,25 @@ impl App {
         let (pos, src) = (d.hist.pos, d.brush_source);
         let names: Vec<String> = d.hist.entries.iter().map(|e| e.name.clone()).collect();
         let (mut go, mut mark) = (None, None);
+        let snaps: Vec<String> = d.snaps.iter().map(|s| s.0.clone()).collect();
+        let (mut use_snap, mut drop_snap) = (None, None);
         ui.spacing_mut().item_spacing.y = 1.0;
+        if ui.button(crate::more::Extra::Snapshot.name()).on_hover_text(t("Merkt sich den jetzigen Stand, auch wenn das Protokoll ihn später vergisst.", "Keeps the current state even after the history forgets it.")).clicked() {
+            self.run(Cmd::X(crate::more::Extra::Snapshot));
+        }
+        for (i, n) in snaps.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if icon_button(ui, Icon::Trash, 22.0, false, t("Schnappschuss löschen", "Delete snapshot")).clicked() {
+                    drop_snap = Some(i);
+                }
+                if ui.selectable_label(false, n).clicked() {
+                    use_snap = Some(i);
+                }
+            });
+        }
+        if !snaps.is_empty() {
+            ui.separator();
+        }
         for (i, n) in names.iter().enumerate() {
             let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0 * k.density), Sense::click());
             let on = i == pos;
@@ -582,8 +601,19 @@ impl App {
                 d.goto(i);
             }
         }
-        if let (Some(i), Some(d)) = (mark, self.dm()) {
-            d.brush_source = i;
+        if use_snap.is_some() {
+            self.finish_modes();
+        }
+        if let Some(d) = self.dm() {
+            if let Some(i) = mark {
+                d.brush_source = i;
+            }
+            if let Some(i) = use_snap {
+                d.use_snapshot(i);
+            }
+            if let Some(i) = drop_snap {
+                d.snaps.remove(i);
+            }
         }
     }
 }

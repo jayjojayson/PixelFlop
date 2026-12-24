@@ -3,6 +3,31 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.2] – 2026-12-24
+
+### Neu
+- **Sprachen:** Französisch und Spanisch, wählbar unter Einstellungen und Ansicht › Sprache. Die Übersetzungen liegen als JSON-Dateien in `crates/pixelflop/i18n`.
+- **Design:** eigene Farben für Akzent, Oberfläche, Schrift und die Fläche um das Bild, dazu Kontrast, Schriftart, Schriftgröße, Ecken, Abstände und Trennlinien. Eigene Designs lassen sich unter einem Namen sichern. Hell und dunkel können dem System folgen.
+- **Filter:** 72 weitere, zusammen 121, etwa Kunst-, Mal-, Zeichen- und Strukturierungsfilter.
+- **Verflüssigen:** Werkzeug zum Schieben, Drehen, Zusammenziehen und Aufblasen.
+- **Symmetrie beim Malen:** senkrecht, waagerecht, beide Achsen, radial und Mandala.
+- **Ebenen:** Ebenenkompositionen, Maske aus Transparenz, Kanten säubern, leere und ausgeblendete Ebenen löschen, Reihenfolge umkehren, ein- und ausblenden, einzelne Ebene als PNG.
+- **Auswahl:** Motiv auswählen, Vergrößern, Ähnliches, aus Helligkeit, Auswahl transformieren, Ebenen nach Art oder Verknüpfung auswählen.
+- **Bearbeiten:** an Originalposition, in und außerhalb der Auswahl einfügen, letzten Schritt verblassen, erneut transformieren.
+- **Bild und Datei:** Gleiche Farbe, Kanäle in Bilder aufteilen, Alles einblenden, zurück zur letzten Version, Kopie speichern, andere schließen.
+- **Text:** eigenes Menü mit Groß- und Kleinschreibung, Blindtext, Umwandlung in Form und Arbeitspfad.
+- **Ansicht:** Hilfslinienlayout, Hilfslinien aus Ebene, Ebene einpassen, Druckgröße, Wechsel zwischen Bildern.
+- **Protokoll:** Schnappschüsse, die auch bleiben, wenn das Protokoll ältere Schritte vergisst.
+
+### Geändert
+- Die Einstellungen sind in „Allgemein“ und „Design“ aufgeteilt.
+- Selten gebrauchte Befehle im Menü „Ebene“ stehen in Untermenüs, damit es auf kleine Bildschirme passt.
+
+### Behoben
+- Automatischer Testlauf auf GitHub: Die Aufgaben für macOS bekamen dort oft keinen Rechner und galten dann als gescheitert. Sie laufen jetzt nur noch auf Wunsch über einen eigenen Ablauf. Windows und Linux laufen weiter bei jeder Änderung.
+- Automatischer Testlauf unter Linux: Das Testprogramm der Oberfläche stürzte ab, während mehrere Tests gleichzeitig liefen. Die Tests laufen nun nacheinander und auf Ubuntu 24.04 statt 26.04. Ein Fehlschlag nennt seinen Grund direkt am Lauf.
+- Ein Test zur Wiederherstellung nach einem Absturz konnte je nach Reihenfolge scheitern.
+
 ## [0.2.1] – 2026-12-24
 
 ### Neu
@@ -20,7 +45,7 @@ Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die N
 - Sind mehrere Ebenen markiert, heißt der Menüpunkt „Ebenen zusammenführen“, bei einer Gruppe „Gruppe zusammenführen“. „Nach unten zusammenführen“ steht nur noch da, wenn das auch geschieht.
 
 ### Behoben
-- Der automatische Testlauf auf GitHub scheiterte unter Linux gelegentlich an einer zu knappen Zeitgrenze.
+- Der automatische Testlauf auf GitHub wartet auf langsamen Rechnern länger. Das behob die Fehlschläge noch nicht, siehe 0.2.2.
 - Umrechnungen in sehr große Farbräume wie ProPhoto RGB waren ungenau.
 
 ## [0.2.0] – 2026-12-24

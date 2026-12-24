@@ -1,6 +1,7 @@
 //! Bausteine der Oberfläche im Stil von PixelFlop.
 
 use crate::icons::{self, Icon};
+use crate::lang::t;
 use crate::theme::{BRAND, semibold, tk};
 use eframe::egui::*;
 use pixelflop_core::adjust::{GradientStop, gradient_at};
@@ -37,7 +38,7 @@ pub fn paint_icon_button(ui: &Ui, r: Rect, resp: &Response, icon: Icon, active: 
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
     let k = tk();
     // Auf hellem Akzent, etwa bei „Lite Dark“, ist die Schrift dunkel.
-    let ink = if !k.gradient && k.accent.intensity() > 0.6 { k.bg } else { Color32::WHITE };
+    let ink = if !k.gradient && k.accent.intensity() > 0.6 { if k.dark { k.bg } else { Color32::BLACK } } else { Color32::WHITE };
     let g = ui.painter().layout_no_wrap(text.into(), semibold(12.5), ink);
     let (r, resp) = ui.allocate_exact_size(vec2((g.size().x + 28.0).max(84.0), 29.0 * k.density.max(0.9)), Sense::click());
     let on = ui.is_enabled();
@@ -319,6 +320,35 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, id: &str, v: &mut T, opts: &[(T,
         }
     });
     changed
+}
+
+/// Schriftliste mit Suche. `first` ist ein Eintrag ohne eigene Schrift, gemeldet als leerer Name.
+pub fn font_button(ui: &mut Ui, id: &str, cur: &str, width: f32, first: Option<&str>, list: &[String]) -> Option<String> {
+    let mut res = None;
+    let b = ui.add(Button::new(RichText::new(cur).size(12.0)).min_size(vec2(width, 0.0)).truncate()).on_hover_text(t("Schriftfamilie", "Font family"));
+    let sid = Id::unique(id);
+    Popup::from_toggle_button_response(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(230.0);
+        let mut q: String = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
+        let e = ui.add(TextEdit::singleline(&mut q).hint_text(t("Schrift suchen", "Search fonts")).desired_width(f32::INFINITY));
+        if b.clicked() {
+            q.clear();
+            e.request_focus();
+        }
+        let low = q.to_lowercase();
+        let v: Vec<&str> = first.into_iter().chain(list.iter().map(|s| s.as_str())).filter(|f| f.to_lowercase().contains(&low)).collect();
+        ScrollArea::vertical().max_height(300.0).show_rows(ui, 20.0, v.len(), |ui, r| {
+            ui.set_width(ui.available_width());
+            for f in &v[r] {
+                if ui.selectable_label(*f == cur, *f).clicked() {
+                    res = Some(if Some(*f) == first { String::new() } else { f.to_string() });
+                    ui.close();
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(sid, q));
+    });
+    res
 }
 
 pub fn section(ui: &mut Ui, text: &str) {

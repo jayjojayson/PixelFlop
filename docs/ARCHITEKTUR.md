@@ -59,7 +59,9 @@ Schritt, der nächste wartet auf dessen Hintergrundarbeit. Aktionen nutzen diese
   Ohne geeignete Grafikkarte oder nach einem Fehler übernimmt der Prozessor auch die Anzeige.
 - Vertrauter Aufbau: Menü, Optionsleiste, Werkzeugleiste links, Dokument-Tabs, Paneele rechts, Statusleiste.
   Die Tastenkürzel entsprechen den gewohnten (V, M, L, W, B, S, E, G, T, U, Strg/Cmd+J, Strg/Cmd+T und so weiter).
-- Die Sprache ist zwischen Deutsch und Englisch umschaltbar.
+- Vier Sprachen: Deutsch und Englisch stehen im Code nebeneinander (`t("Datei", "File")`), Französisch und Spanisch in
+  `crates/pixelflop/i18n/*.json` mit dem englischen Text als Schlüssel. Ein Test meldet jeden fehlenden oder überzähligen Eintrag.
+- Eigene Farben und Maße (`design`) legen sich über das Theme. Schrift und Akzent werden so abgestimmt, dass sie lesbar bleiben.
 
 ### Themes
 

@@ -291,7 +291,12 @@ fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
     }
     // Kennungen neu vergeben, damit sie in dieser Sitzung eindeutig sind.
     let path = doc.path_of(doc.active);
+    let old: Vec<LayerId> = doc.all_layers().iter().map(|l| l.id).collect();
     doc.layers.iter_mut().for_each(Layer::renumber);
+    let new: std::collections::HashMap<LayerId, LayerId> = old.into_iter().zip(doc.all_layers().iter().map(|l| l.id)).collect();
+    for c in &mut doc.comps {
+        c.states.retain_mut(|s| new.get(&s.id).map(|i| s.id = *i).is_some());
+    }
     let mut id = doc.layers.last().map_or(0, |l| l.id);
     if let Some(p) = path {
         let mut list = &doc.layers;

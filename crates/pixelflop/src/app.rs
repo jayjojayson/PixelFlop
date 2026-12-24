@@ -92,6 +92,8 @@ pub struct App {
     pub nested: usize,
     pub style_clip: Option<Box<LayerStyle>>,
     pub last_filter: Option<(String, Vec<f32>)>,
+    pub last_xf: Option<pixelflop_core::transform::Homography>,
+    pub paste_how: crate::more::PasteHow,
     pub ui: UiState,
     pub upd: Updater,
     /// Grafikkarte zum Zusammenrechnen der Ebenen, falls sie sich eignet.
@@ -112,9 +114,9 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &Context, set: Settings) -> Self {
-        lang::set_german(set.german.unwrap_or_else(lang::system_is_german));
-        theme::fonts(ctx);
-        theme::apply(ctx, set.theme);
+        lang::set_lang(set.lang.unwrap_or_else(lang::Lang::system));
+        theme::fonts(ctx, &set.look);
+        theme::apply(ctx, set.theme, &set.look);
         ctx.set_zoom_factor(set.ui_scale);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let (tx, rx) = channel();
@@ -150,6 +152,8 @@ impl App {
             nested: 0,
             style_clip: None,
             last_filter: None,
+            last_xf: None,
+            paste_how: Default::default(),
             ui: UiState::default(),
             upd: Updater::default(),
             gpu: None,
@@ -308,8 +312,9 @@ impl App {
     }
 
     pub fn set_theme(&mut self, th: theme::Theme) {
+        self.set.follow_system = false;
         self.set.theme = th;
-        theme::apply(&self.ctx, th);
+        self.sync_theme();
         self.set.save();
     }
 
@@ -380,10 +385,7 @@ use eframe::egui::LayerId as LayerId32;
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Die Farben hängen am Thread, nicht am Kontext.
-        if theme::tk().bg != theme::Tokens::of(self.set.theme).bg {
-            theme::apply(&ctx, self.set.theme);
-        }
+        self.sync_theme();
         self.pump();
         self.drops();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
