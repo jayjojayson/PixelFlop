@@ -1,12 +1,13 @@
 //! PSD-Dateien nach der öffentlichen Formatbeschreibung.
 //!
-//! Lesen: PSD und PSB, RGB, Graustufen und CMYK, 8 und 16 Bit, Gruppen, Masken, Mischmodi, Schnittmasken.
-//! Schreiben: PSD in RGB und CMYK mit 8 und 16 Bit, Ebenen, Gruppen, Masken, Farbprofil und Gesamtbild.
+//! Lesen und Schreiben: PSD und PSB in RGB, Graustufen, Duplex, CMYK, Lab und Mehrkanal mit 8 und 16 Bit,
+//! RGB und Graustufen auch mit 32 Bit; dazu Gruppen, Masken, Mischmodi, Schnittmasken, Alphakanäle, Volltonfarben
+//! und Farbprofil. Nur gelesen werden Bitmap und indizierte Farben.
 
 use super::{Error, Note, Opened, Result};
 use crate::blend::BlendMode;
 use crate::buffer::{IRect, Mask, PixelBuf};
-use crate::color::{Mode, Profile};
+use crate::color::{self, Mode, Profile};
 use crate::compose::Compositor;
 use crate::document::*;
 use std::sync::Arc;
@@ -14,6 +15,8 @@ use std::sync::Arc;
 struct Rd<'a> {
     d: &'a [u8],
     p: usize,
+    /// In TIFF-Dateien kann derselbe Aufbau in umgekehrter Bytefolge vorliegen, samt Kennungen.
+    le: bool,
 }
 impl<'a> Rd<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
@@ -27,14 +30,20 @@ impl<'a> Rd<'a> {
     }
     fn u16(&mut self) -> Result<u16> {
         let b = self.take(2)?;
-        Ok(u16::from_be_bytes([b[0], b[1]]))
+        let b = [b[0], b[1]];
+        Ok(if self.le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
     }
     fn i16(&mut self) -> Result<i16> {
         Ok(self.u16()? as i16)
     }
     fn u32(&mut self) -> Result<u32> {
         let b = self.take(4)?;
-        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        let b = [b[0], b[1], b[2], b[3]];
+        Ok(if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+    }
+    /// Kennung aus vier Zeichen.
+    fn key(&mut self) -> Result<[u8; 4]> {
+        Ok(self.u32()?.to_be_bytes())
     }
     fn i32(&mut self) -> Result<i32> {
         Ok(self.u32()? as i32)
@@ -49,7 +58,7 @@ impl<'a> Rd<'a> {
         }
     }
     fn sub(&mut self, n: usize) -> Result<Rd<'a>> {
-        Ok(Rd { d: self.take(n)?, p: 0 })
+        Ok(Rd { d: self.take(n)?, p: 0, le: self.le })
     }
     fn left(&self) -> usize {
         self.d.len() - self.p
@@ -98,8 +107,8 @@ fn pack(row: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-/// Liest die Werte eines Kanals als 16 Bit.
-fn plane(r: &mut Rd, w: usize, h: usize, depth: u16, big: bool) -> Result<Vec<u16>> {
+/// Liest die Werte eines Kanals als 0 bis 255, bei 32 Bit linear und auch darüber.
+fn plane(r: &mut Rd, w: usize, h: usize, depth: u16, big: bool) -> Result<Vec<f32>> {
     let bpp = depth as usize / 8;
     let row = w * bpp;
     let comp = r.u16()?;
@@ -121,14 +130,22 @@ fn plane(r: &mut Rd, w: usize, h: usize, depth: u16, big: bool) -> Result<Vec<u1
             o.resize(row * h, 0);
             if comp == 3 && row > 0 {
                 for l in o.chunks_exact_mut(row) {
-                    if bpp == 1 {
+                    if bpp == 2 {
+                        let get = |b: &[u8]| if r.le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) };
                         for i in 1..w {
-                            l[i] = l[i].wrapping_add(l[i - 1]);
+                            let v = get(&l[i * 2..]).wrapping_add(get(&l[i * 2 - 2..]));
+                            l[i * 2..i * 2 + 2].copy_from_slice(&if r.le { v.to_le_bytes() } else { v.to_be_bytes() });
                         }
                     } else {
-                        for i in 1..w {
-                            let v = u16::from_be_bytes([l[i * 2], l[i * 2 + 1]]).wrapping_add(u16::from_be_bytes([l[i * 2 - 2], l[i * 2 - 1]]));
-                            l[i * 2..i * 2 + 2].copy_from_slice(&v.to_be_bytes());
+                        for i in 1..row {
+                            l[i] = l[i].wrapping_add(l[i - 1]);
+                        }
+                        if bpp == 4 {
+                            // Bei Gleitkommazahlen stehen erst alle höchsten Bytes der Zeile, dann die nächsten.
+                            let q = l.to_vec();
+                            for i in 0..w {
+                                (0..4).for_each(|k| l[i * 4 + if r.le { 3 - k } else { k }] = q[k * w + i]);
+                            }
                         }
                     }
                 }
@@ -137,33 +154,58 @@ fn plane(r: &mut Rd, w: usize, h: usize, depth: u16, big: bool) -> Result<Vec<u1
         }
         _ => return Err(Error::Unsupported("PSD-Kompression".into())),
     };
-    Ok(wide(&raw, depth))
+    Ok(wide(&raw, depth, r.le))
 }
-fn wide(v: &[u8], depth: u16) -> Vec<u16> {
-    if depth == 16 { v.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect() } else { v.iter().map(|v| *v as u16 * 257).collect() }
+fn wide(v: &[u8], depth: u16, le: bool) -> Vec<f32> {
+    match depth {
+        16 => v.chunks_exact(2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) } as f32 / 257.0).collect(),
+        32 => v.chunks_exact(4).map(|b| if le { f32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { f32::from_be_bytes([b[0], b[1], b[2], b[3]]) } * 255.0).collect(),
+        _ => v.iter().map(|v| *v as f32).collect(),
+    }
 }
 
-type Plane = Arc<Vec<u16>>;
+type Plane = Arc<Vec<f32>>;
+
+/// Farbmodi der Datei.
+const BITMAP: u16 = 0;
+const GRAY: u16 = 1;
+const INDEXED: u16 = 2;
+const CMYK: u16 = 4;
+const MULTI: u16 = 7;
+const DUOTONE: u16 = 8;
+const LAB: u16 = 9;
 
 /// Setzt die Kanäle zusammen. CMYK liegt in der Datei wie bei uns umgekehrt vor: Der Höchstwert bedeutet keine Farbe.
 fn to_pixels(mode: u16, depth: u16, w: usize, h: usize, get: &dyn Fn(i16) -> Option<Plane>) -> PixelBuf {
-    let n = w * h;
     let (a, c) = (get(-1), [get(0), get(1), get(2), get(3)]);
-    let v = |c: &Option<Plane>, i: usize, d: u16| c.as_ref().map_or(d, |c| c[i]);
-    let none = if mode == 4 { 65535 } else { 0 };
-    let build = |f: &dyn Fn(usize) -> [u16; 3]| {
-        let d: Vec<u16> = (0..n)
-            .flat_map(|i| {
-                let q = f(i);
-                [q[0], q[1], q[2], v(&a, i, 65535)]
-            })
-            .collect();
-        let mut p = PixelBuf::from_u16(w as u32, h as u32, &d).unwrap_or_else(|| PixelBuf::new(w as u32, h as u32));
-        p.set_deep(depth == 16);
+    let v = |c: &Option<Plane>, i: usize, d: f32| c.as_ref().map_or(d, |c| c[i]);
+    let none = if mode == CMYK { 255.0 } else { 0.0 };
+    let tone = |v: f32| if depth == 32 { color::encode_srgb(v.max(0.0) / 255.0) * 255.0 } else { v };
+    let build = |f: &(dyn Fn(usize) -> [f32; 3] + Sync)| {
+        let mut p = PixelBuf::new(w as u32, h as u32);
+        p.set_depth(depth.min(32) as u8);
+        p.rows(|y, r| {
+            for x in 0..r.len() {
+                let q = f(y * w + x).map(tone);
+                r.put(x, [q[0], q[1], q[2], v(&a, y * w + x, 255.0)]);
+            }
+        });
         p
     };
-    let mut o = build(&|i| if matches!(mode, 1 | 8) { [v(&c[0], i, 0); 3] } else { [0, 1, 2].map(|k| v(&c[k], i, none)) });
-    if mode == 4 {
+    let grey = matches!(mode, BITMAP | GRAY | DUOTONE | MULTI);
+    // In 16 Bit liegt der Nullpunkt von a und b bei 32768, bei uns bei 128·257.
+    let ab = |v: f32| if depth == 16 { v * 257.0 / 256.0 } else { v };
+    let mut o = build(&|i| {
+        if grey {
+            [v(&c[0], i, 0.0); 3]
+        } else if mode == LAB {
+            [v(&c[0], i, 0.0), ab(v(&c[1], i, 127.5)), ab(v(&c[2], i, 127.5))]
+        } else {
+            [0, 1, 2].map(|k| v(&c[k], i, none))
+        }
+    });
+    o.lab = mode == LAB;
+    if mode == CMYK {
         o.k = Some(Box::new(build(&|i| [v(&c[3], i, none); 3])));
     }
     o
@@ -192,7 +234,7 @@ const ADJ_KEYS: &[&[u8; 4]] = &[
 ];
 
 pub fn decode(data: &[u8], name: &str) -> Result<Opened> {
-    let mut r = Rd { d: data, p: 0 };
+    let mut r = Rd { d: data, p: 0, le: false };
     if r.take(4)? != b"8BPS" {
         return Err(Error::Damaged("PSD"));
     }
@@ -208,64 +250,169 @@ pub fn decode(data: &[u8], name: &str) -> Result<Opened> {
     if !size_ok(w, h) {
         return Err(Error::TooLarge);
     }
-    if !matches!(depth, 8 | 16) {
+    if !matches!(depth, 8 | 16 | 32) && !(depth == 1 && mode == BITMAP) {
         return Err(Error::Unsupported(format!("PSD mit {depth} Bit")));
     }
-    if !matches!(mode, 1 | 3 | 4 | 8) {
-        return Err(Error::Unsupported("PSD-Farbmodus (nur RGB, Graustufen, CMYK)".into()));
+    if !matches!(mode, BITMAP | GRAY | INDEXED | 3 | CMYK | MULTI | DUOTONE | LAB) {
+        return Err(Error::Unsupported(format!("PSD-Farbmodus {mode}")));
     }
     let mut notes = vec![];
-    let note = |n: Note, notes: &mut Vec<Note>| {
+    let mut note = |n: Note| {
         if !notes.contains(&n) {
             notes.push(n);
         }
     };
     let n = r.u32()? as usize;
-    r.take(n)?;
+    let table = r.take(n)?;
+    if mode == DUOTONE {
+        note(Note::DuotoneAsGray);
+    }
     let n = r.u32()? as usize;
-    let (dpi, icc) = resources(r.sub(n)?);
+    let res = resources(r.sub(n)?);
     let n = r.len(big)?;
     let mut lm = r.sub(n)?;
-    let mut layers = vec![];
+    let (mut layers, mut clear) = (vec![], false);
     if lm.left() > 8 {
         let n = lm.len(big)?;
         let mut info = lm.sub(n.min(lm.left()))?;
         if info.left() >= 2 {
-            layers = layer_info(&mut info, mode, depth, big, &mut |n| note(n, &mut notes))?;
+            clear = info.d[0] & 0x80 != 0;
+            layers = layer_info(&mut info, mode, depth, big, &mut note)?;
         }
-        // 16-Bit-Dateien legen die Ebenen in einem Zusatzblock ab.
+        // Dateien mit mehr als 8 Bit legen die Ebenen in einem Zusatzblock ab.
         if layers.is_empty() && lm.left() > 4 {
             let n = lm.u32()? as usize;
             let _ = lm.take(n.min(lm.left()));
-            while lm.left() >= 12 {
-                let sig = lm.take(4)?;
-                if sig != b"8BIM" && sig != b"8B64" {
-                    break;
-                }
-                let key: [u8; 4] = lm.take(4)?.try_into().unwrap_or_default();
-                let n = lm.len(big && LONG_KEYS.contains(&&key))?;
-                let mut b = lm.sub(n.min(lm.left()))?;
-                let _ = lm.take(((4 - n % 4) % 4).min(lm.left()));
-                if &key == b"Lr16" && b.left() > 2 {
-                    layers = layer_info(&mut b, mode, depth, big, &mut |n| note(n, &mut notes))?;
-                }
-            }
+            let (l, c) = blocks(&mut lm, mode, depth, big, &mut note)?;
+            (layers, clear) = (l, clear || c);
+        }
+    }
+    let grey = matches!(mode, BITMAP | GRAY | DUOTONE | MULTI);
+    let own = match mode {
+        _ if mode == MULTI => 0,
+        _ if grey || mode == INDEXED => 1,
+        CMYK => 4,
+        _ => 3,
+    };
+    // Mit Ebenen darf das Gesamtbild fehlen oder unlesbar sein, es ist dann nur eine Vorschau.
+    let mut planes = match merged(&mut r, w as usize, h as usize, channels as usize, depth, big) {
+        Ok(p) => p,
+        Err(_) if !layers.is_empty() => vec![],
+        Err(e) => return Err(e),
+    };
+    let mut extra = planes.split_off(own.min(planes.len()));
+    if clear && !extra.is_empty() {
+        let a = extra.remove(0);
+        if layers.is_empty() {
+            planes.push(a);
         }
     }
     if layers.is_empty() {
-        let p = merged(&mut r, w as usize, h as usize, channels, mode, depth, big)?;
+        let alpha = (planes.len() > own).then(|| planes[own].clone());
+        let p = if mode == MULTI {
+            PixelBuf::filled(w, h, [255; 4])
+        } else if mode == INDEXED {
+            let t = |i: usize, c: usize| table.get(c * 256 + i).copied().unwrap_or(0);
+            let idx = planes.first().cloned().unwrap_or_default();
+            PixelBuf::of(w, h, idx.iter().flat_map(|v| [0, 1, 2, 3].map(|c| if c == 3 { 255 } else { t(*v as usize, c) })).collect())
+        } else {
+            to_pixels(mode, depth, w as usize, h as usize, &|i| if i == -1 { alpha.clone() } else { planes.get(i as usize).filter(|_| (i as usize) < own).cloned() })
+        };
         layers.push(Layer::raster(name, p, 0, 0));
     }
-    let mut doc = Document::from_layers(w, h, dpi.unwrap_or(72.0), layers);
-    doc.depth = depth as u8;
-    doc.color.mode = if mode == 4 { Mode::Cmyk } else { Mode::Rgb };
-    doc.color.profile = icc.and_then(Profile::parse).filter(|p| p.mode == doc.color.mode);
+    let mut doc = Document::from_layers(w, h, res.dpi.unwrap_or(72.0), layers);
+    doc.depth = clean_depth(depth as u8);
+    doc.color.mode = match mode {
+        CMYK => Mode::Cmyk,
+        LAB => Mode::Lab,
+        MULTI => Mode::Multichannel,
+        _ if grey => Mode::Gray,
+        _ => Mode::Rgb,
+    };
+    if matches!(doc.color.mode, Mode::Rgb | Mode::Cmyk) {
+        // Dateien mit 32 Bit sind immer linear, gleich welche Kurve ihr Profil nennt.
+        let parse = if depth == 32 { crate::color::from_linear } else { Profile::parse };
+        doc.color.profile = res.icc.and_then(parse).filter(|p| p.mode == doc.color.mode);
+    }
+    let skip = |n: usize| n.saturating_sub(extra.len());
+    let (ns, ks) = (skip(res.names.len()), skip(res.kinds.len()));
+    for (i, p) in extra.iter().enumerate() {
+        let spot = res.kinds.get(ks + i).copied().flatten().or_else(|| {
+            const INK: [[u8; 3]; 4] = [[0, 159, 227], [230, 0, 126], [255, 237, 0], [0, 0, 0]];
+            (mode == MULTI).then(|| Spot { color: INK[i % 4], solidity: 0.0 })
+        });
+        let name = res.names.get(ns + i).cloned().unwrap_or_else(|| format!("Alpha {}", i + 1));
+        let v = |v: &f32| (if spot.is_some() { 255.0 - *v } else { *v }).round().clamp(0.0, 255.0) as u8;
+        doc.channels.push(Channel { name, spot, data: Arc::new(Mask { w, h, data: p.iter().map(v).collect() }) });
+    }
     Ok(Opened { doc, notes })
 }
 
-/// Auflösung und Farbprofil aus den Bildressourcen.
-fn resources<'a>(mut r: Rd<'a>) -> (Option<f32>, Option<&'a [u8]>) {
-    let (mut dpi, mut icc) = (None, None);
+/// Zusatzblöcke nach den Ebenen; bei mehr als 8 Bit stecken dort die Ebenen selbst.
+fn blocks(lm: &mut Rd, mode: u16, depth: u16, big: bool, note: &mut dyn FnMut(Note)) -> Result<(Vec<Layer>, bool)> {
+    while lm.left() >= 12 {
+        let sig = lm.key()?;
+        if &sig != b"8BIM" && &sig != b"8B64" {
+            break;
+        }
+        let key = lm.key()?;
+        let n = lm.len(big && LONG_KEYS.contains(&&key))?;
+        let mut b = lm.sub(n.min(lm.left()))?;
+        let _ = lm.take(((4 - n % 4) % 4).min(lm.left()));
+        if matches!(&key, b"Lr16" | b"Lr32" | b"Layr") && b.left() > 2 {
+            let clear = b.d[usize::from(b.le)] & 0x80 != 0;
+            return Ok((layer_info(&mut b, mode, depth, big, note)?, clear));
+        }
+    }
+    Ok((vec![], false))
+}
+
+/// Ebenen, die eine TIFF-Datei in ihrem privaten Feld mitführt.
+pub(super) fn from_tiff(data: &[u8], le: bool, mode: Mode, depth: u8, note: &mut dyn FnMut(Note)) -> Result<Vec<Layer>> {
+    let at = data.iter().take(64).position(|b| *b == 0).ok_or(Error::Damaged("TIFF"))? + 1;
+    let mode = match mode {
+        Mode::Cmyk => CMYK,
+        Mode::Lab => LAB,
+        Mode::Rgb => 3,
+        _ => GRAY,
+    };
+    Ok(blocks(&mut Rd { d: data, p: at, le }, mode, depth as u16, false, note)?.0)
+}
+/// Gegenstück zu `from_tiff`. Die Kennung am Anfang gibt die Formatbeschreibung vor.
+pub(super) fn to_tiff(doc: &Document) -> Result<(Vec<u8>, Vec<Note>)> {
+    const HEAD: [u8; 36] = [
+        65, 100, 111, 98, 101, 32, 80, 104, 111, 116, 111, 115, 104, 111, 112, 32, 68, 111, 99, 117, 109, 101, 110, 116, 32, 68, 97, 116, 97, 32, 66, 108, 111, 99, 107, 0,
+    ];
+    let mut notes = vec![];
+    let info = layer_bytes(doc, false, true, &mut notes)?;
+    let mut out = HEAD.to_vec();
+    out.extend(b"8BIM");
+    out.extend(match doc.depth {
+        16 => b"Lr16",
+        32 => b"Lr32",
+        _ => b"Layr",
+    });
+    out.extend(size32(info.len())?);
+    out.extend(info);
+    Ok((out, notes))
+}
+fn size32(n: usize) -> Result<[u8; 4]> {
+    // Mehr passt nicht in das Längenfeld; dafür gibt es PSB.
+    u32::try_from(n).ok().filter(|n| *n < 1 << 31).map(u32::to_be_bytes).ok_or(Error::TooLarge)
+}
+
+#[derive(Default)]
+struct Res<'a> {
+    dpi: Option<f32>,
+    icc: Option<&'a [u8]>,
+    /// Namen der Alphakanäle und ihre Volltonfarben.
+    names: Vec<String>,
+    kinds: Vec<Option<Spot>>,
+}
+
+/// Auflösung, Farbprofil und Angaben zu Kanälen aus den Bildressourcen.
+fn resources<'a>(mut r: Rd<'a>) -> Res<'a> {
+    let mut o = Res::default();
     let mut next = || -> Result<bool> {
         if r.left() <= 12 || r.take(4)? != b"8BIM" {
             return Ok(false);
@@ -279,37 +426,80 @@ fn resources<'a>(mut r: Rd<'a>) -> (Option<f32>, Option<&'a [u8]>) {
             let _ = r.take(1);
         }
         match id {
-            0x03ED => dpi = Some(b.u32()? as f32 / 65536.0).filter(|v| (1.0..=9600.0).contains(v)),
-            0x040F => icc = Some(b.d),
+            0x03ED => o.dpi = Some(b.u32()? as f32 / 65536.0).filter(|v| (1.0..=9600.0).contains(v)),
+            0x040F => o.icc = Some(b.d),
+            0x03EE if o.names.is_empty() => {
+                while b.left() > 0 {
+                    let n = b.u8()? as usize;
+                    o.names.push(b.take(n)?.iter().map(|c| *c as char).collect());
+                }
+            }
+            0x0415 => {
+                o.names.clear();
+                while b.left() >= 4 {
+                    let n = b.u32()? as usize;
+                    let u: Vec<u16> = (0..n.min(b.left() / 2)).map(|_| b.u16()).collect::<Result<_>>()?;
+                    o.names.push(String::from_utf16_lossy(&u).trim_end_matches('\0').to_string());
+                }
+            }
+            0x03EF | 0x0435 => {
+                let new = id == 0x0435;
+                if new {
+                    b.u32()?;
+                }
+                o.kinds.clear();
+                while b.left() >= 13 {
+                    let space = b.u16()?;
+                    let c = [b.u16()?, b.u16()?, b.u16()?, b.u16()?];
+                    let (solid, kind) = (b.u16()?, b.u8()?);
+                    if !new {
+                        b.u8()?;
+                    }
+                    let f = |v: u16| v as f32 / 65535.0;
+                    let rgb = match space {
+                        0 => [c[0], c[1], c[2]].map(|v| (v / 257) as u8),
+                        1 => crate::adjust::hsv_to_rgb([f(c[0]) * 360.0, f(c[1]), f(c[2])]).map(|v| (v * 255.0 + 0.5) as u8),
+                        2 => color::ColorSetup { mode: Mode::Cmyk, ..Default::default() }.rgb_of(c.map(|v| 100.0 - f(v) * 100.0)),
+                        7 => {
+                            let lab = [c[0] as f32 / 10000.0, (c[1] as i16 as f32 / 100.0 + 128.0) / 255.0, (c[2] as i16 as f32 / 100.0 + 128.0) / 255.0];
+                            let t = color::convert(&color::default_for(Mode::Lab), &color::srgb(), color::Intent::Relative).one(crate::buffer::Tint { px: [lab[0] * 255.0, lab[1] * 255.0, lab[2] * 255.0, 255.0], k: 255.0 });
+                            [t.px[0], t.px[1], t.px[2]].map(|v| (v + 0.5).clamp(0.0, 255.0) as u8)
+                        }
+                        _ => [((10000 - c[0].min(10000)) as f32 / 10000.0 * 255.0) as u8; 3],
+                    };
+                    o.kinds.push((kind == 2).then_some(Spot { color: rgb, solidity: solid.min(100) as f32 / 100.0 }));
+                }
+            }
             _ => {}
         }
         Ok(true)
     };
     while next().unwrap_or(false) {}
-    (dpi, icc)
+    o
 }
 
-fn merged(r: &mut Rd, w: usize, h: usize, channels: u16, mode: u16, depth: u16, big: bool) -> Result<PixelBuf> {
+/// Alle Kanäle des Gesamtbilds.
+fn merged(r: &mut Rd, w: usize, h: usize, count: usize, depth: u16, big: bool) -> Result<Vec<Plane>> {
     let comp = r.u16()?;
-    let need = match mode {
-        1 | 8 => 1,
-        4 => 4,
-        _ => 3,
+    let row = (w * depth as usize).div_ceil(8);
+    let conv = |v: Vec<u8>| {
+        Arc::new(if depth == 1 {
+            v.chunks_exact(row.max(1)).flat_map(|l| (0..w).map(|x| if l[x / 8] >> (7 - x % 8) & 1 == 1 { 0.0 } else { 255.0 })).collect()
+        } else {
+            wide(&v, depth, false)
+        })
     };
-    let row = w * depth as usize / 8;
     let mut planes = vec![];
-    let count = channels as usize;
-    let conv = |v: Vec<u8>| Arc::new(wide(&v, depth));
     match comp {
         0 => {
-            for _ in 0..count.min(need) {
+            for _ in 0..count {
                 planes.push(conv(r.take(row * h)?.to_vec()));
             }
         }
         1 => {
             let lens: Vec<usize> =
                 (0..h * count).map(|_| if big { r.u32().map(|v| v as usize) } else { r.u16().map(|v| v as usize) }).collect::<Result<_>>()?;
-            for c in lens.chunks(h).take(need) {
+            for c in lens.chunks(h) {
                 let mut o = Vec::with_capacity(row * h);
                 for l in c {
                     unpack(r.take(*l)?, &mut o, row);
@@ -319,7 +509,7 @@ fn merged(r: &mut Rd, w: usize, h: usize, channels: u16, mode: u16, depth: u16, 
         }
         _ => return Err(Error::Unsupported("PSD-Kompression".into())),
     }
-    Ok(to_pixels(mode, depth, w, h, &|i| usize::try_from(i).ok().and_then(|i| planes.get(i).cloned())))
+    Ok(planes)
 }
 
 fn layer_info(r: &mut Rd, mode: u16, depth: u16, big: bool, note: &mut dyn FnMut(Note)) -> Result<Vec<Layer>> {
@@ -348,7 +538,7 @@ fn layer_info(r: &mut Rd, mode: u16, depth: u16, big: bool, note: &mut dyn FnMut
                             outside,
                             enabled: !off,
                             linked: true,
-                            data: Arc::new(Mask { w: mr.w() as u32, h: mr.h() as u32, data: d.iter().map(|v| (v >> 8) as u8).collect() }),
+                            data: Arc::new(Mask { w: mr.w() as u32, h: mr.h() as u32, data: d.iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect() }),
                         });
                     }
                 }
@@ -421,10 +611,10 @@ fn record(r: &mut Rd, big: bool, note: &mut dyn FnMut(Note)) -> Result<Rec> {
     for _ in 0..n {
         ch.push((r.i16()?, r.len(big)?));
     }
-    if r.take(4)? != b"8BIM" {
+    if &r.key()? != b"8BIM" {
         return Err(Error::Damaged("PSD"));
     }
-    let blend = BlendMode::from_psd(r.take(4)?);
+    let blend = BlendMode::from_psd(&r.key()?);
     let (opacity, clip, flags) = (r.u8()?, r.u8()?, r.u8()?);
     r.u8()?;
     let n = r.u32()? as usize;
@@ -444,11 +634,11 @@ fn record(r: &mut Rd, big: bool, note: &mut dyn FnMut(Note)) -> Result<Rec> {
     x.take(((4 - (n + 1) % 4) % 4).min(x.left()))?;
     let (mut section, mut group_blend, mut fill, mut adjustment) = (0, None, 255, false);
     while x.left() >= 12 {
-        let sig = x.take(4)?;
-        if sig != b"8BIM" && sig != b"8B64" {
+        let sig = x.key()?;
+        if &sig != b"8BIM" && &sig != b"8B64" {
             break;
         }
-        let key: [u8; 4] = x.take(4)?.try_into().unwrap_or_default();
+        let key = x.key()?;
         let n = x.len(big && LONG_KEYS.contains(&&key))?;
         let mut b = x.sub(n.min(x.left()))?;
         if n % 2 == 1 {
@@ -464,7 +654,7 @@ fn record(r: &mut Rd, big: bool, note: &mut dyn FnMut(Note)) -> Result<Rec> {
                 section = b.u32()?;
                 if b.left() >= 8 {
                     b.take(4)?;
-                    group_blend = Some(BlendMode::from_psd(b.take(4)?));
+                    group_blend = Some(BlendMode::from_psd(&b.key()?));
                 }
             }
             b"iOpa" if b.left() >= 1 => fill = b.u8()?,
@@ -500,9 +690,8 @@ struct Out<'a> {
     section: u32,
 }
 
-/// Schreibt eine PSD; die Hinweise nennen Inhalte, die nur im Gesamtbild stecken.
-pub fn encode(doc: &Document, c: &Compositor) -> Result<(Vec<u8>, Vec<Note>)> {
-    let mut notes = vec![];
+/// Schreibt die Ebenen im Aufbau der Formatbeschreibung.
+fn layer_bytes(doc: &Document, big: bool, clear: bool, notes: &mut Vec<Note>) -> Result<Vec<u8>> {
     let mut list = vec![];
     fn collect<'a>(doc: &Document, ls: &'a [Layer], out: &mut Vec<Out<'a>>, notes: &mut Vec<Note>) {
         for l in ls {
@@ -543,12 +732,13 @@ pub fn encode(doc: &Document, c: &Compositor) -> Result<(Vec<u8>, Vec<Note>)> {
             }
         }
     }
-    collect(doc, &doc.layers, &mut list, &mut notes);
-    let (deep, inks) = (doc.deep(), if doc.color.is_cmyk() { 4 } else { 3 });
+    collect(doc, &doc.layers, &mut list, notes);
+    let (depth, inks) = (doc.depth, inks_of(doc));
 
     let mut info = Vec::new();
     // Negativ: Der erste Zusatzkanal des Gesamtbilds ist seine Transparenz.
-    info.extend((-(list.len() as i16)).to_be_bytes());
+    let n = i16::try_from(list.len()).map_err(|_| Error::TooLarge)?;
+    info.extend((if clear { -n } else { n }).to_be_bytes());
     let mut chan = Vec::new();
     for o in &list {
         let (w, h) = (o.r.w() as usize, o.r.h() as usize);
@@ -564,14 +754,15 @@ pub fn encode(doc: &Document, c: &Compositor) -> Result<(Vec<u8>, Vec<Note>)> {
         for id in ids {
             let start = chan.len();
             match (id, mask, &o.pixels) {
-                (-2, Some(m), _) => channel(&mut chan, m.data.w as usize, m.data.h as usize, deep, &|i| m.data.data[i] as u16 * 257),
+                (-2, Some(m), _) => channel(&mut chan, m.data.w as usize, m.data.h as usize, depth, big, &|i| m.data.data[i] as f32),
                 (_, _, Some(p)) if w > 0 => {
-                    channel(&mut chan, w, h, deep, &|i| value(p, id, i));
+                    channel(&mut chan, w, h, depth, big, &|i| value(p, id, i));
                 }
                 _ => chan.extend([0, 0]),
             }
             info.extend(id.to_be_bytes());
-            info.extend(((chan.len() - start) as u32).to_be_bytes());
+            let n = chan.len() - start;
+            if big { info.extend((n as u64).to_be_bytes()) } else { info.extend(size32(n)?) }
         }
         info.extend(b"8BIM");
         let bm = if o.section == 3 { BlendMode::Normal } else { o.l.blend };
@@ -624,68 +815,151 @@ pub fn encode(doc: &Document, c: &Compositor) -> Result<(Vec<u8>, Vec<Note>)> {
         info.extend(x);
     }
     info.extend(chan);
-    if info.len() % 2 == 1 {
-        info.push(0);
+    info.resize(info.len().next_multiple_of(4), 0);
+    Ok(info)
+}
+
+fn inks_of(doc: &Document) -> i16 {
+    match doc.color.mode {
+        Mode::Cmyk => 4,
+        m if m.is_gray() => 1,
+        _ => 3,
+    }
+}
+
+/// Schreibt eine PSD oder, mit `big`, eine PSB. Die Hinweise nennen Inhalte, die nur im Gesamtbild stecken.
+pub fn encode(doc: &Document, c: &Compositor, big: bool) -> Result<(Vec<u8>, Vec<Note>)> {
+    let mut notes = vec![];
+    let mut own;
+    let mut doc = doc;
+    if doc.depth == 32 && !doc.color.is_gray() && !doc.color.profile().is_srgb() {
+        // 32 Bit wird linear gespeichert, dafür dient sRGB als Bezug.
+        own = doc.clone();
+        own.convert_profile(color::srgb(), color::Intent::Relative);
+        own.settle();
+        doc = &own;
+    }
+    if doc.color.mode == Mode::Duotone {
+        notes.push(Note::DuotoneAsGray);
+    }
+    let multi = doc.color.mode == Mode::Multichannel;
+    let (depth, inks) = (doc.depth, if multi { 0 } else { inks_of(doc) });
+    // Mit Alphakanälen entfällt die Transparenz des Gesamtbilds, damit die Kanäle eindeutig bleiben.
+    let clear = doc.channels.is_empty();
+    let count = inks as usize + usize::from(clear) + doc.channels.len();
+    if count > 56 {
+        return Err(Error::Unsupported("PSD mit mehr als 56 Kanälen".into()));
     }
 
     let mut out = Vec::new();
     out.extend(b"8BPS");
-    out.extend(1u16.to_be_bytes());
+    out.extend(if big { 2u16 } else { 1 }.to_be_bytes());
     out.extend([0; 6]);
-    out.extend((inks as u16 + 1).to_be_bytes());
+    out.extend((count as u16).to_be_bytes());
     out.extend(doc.height.to_be_bytes());
     out.extend(doc.width.to_be_bytes());
-    out.extend((doc.depth as u16).to_be_bytes());
-    out.extend(inks.to_be_bytes());
-    out.extend(0u32.to_be_bytes());
-    let mut res = b"8BIM\x03\xED\0\0".to_vec();
-    res.extend(16u32.to_be_bytes());
-    let d = ((doc.dpi * 65536.0) as u32).to_be_bytes();
-    for _ in 0..2 {
-        res.extend(d);
-        res.extend([0, 1, 0, 1]);
+    out.extend((depth as u16).to_be_bytes());
+    out.extend(match doc.color.mode {
+        Mode::Rgb => 3,
+        Mode::Cmyk => CMYK,
+        Mode::Lab => LAB,
+        Mode::Multichannel => MULTI,
+        Mode::Gray | Mode::Duotone => GRAY,
     }
-    let icc = &doc.color.profile().icc;
-    res.extend(b"8BIM\x04\x0F\0\0");
-    res.extend((icc.len() as u32).to_be_bytes());
-    res.extend(icc);
-    if icc.len() % 2 == 1 {
-        res.push(0);
+    .to_be_bytes());
+    out.extend(0u32.to_be_bytes());
+    let mut res = Vec::new();
+    let mut put = |id: u16, d: &[u8]| {
+        res.extend(b"8BIM");
+        res.extend(id.to_be_bytes());
+        res.extend([0, 0]);
+        res.extend((d.len() as u32).to_be_bytes());
+        res.extend(d);
+        res.resize(res.len().next_multiple_of(2), 0);
+    };
+    let one = [&((doc.dpi * 65536.0) as u32).to_be_bytes()[..], &[0, 1, 0, 1]].concat();
+    put(0x03ED, &[&one[..], &one[..]].concat());
+    if matches!(doc.color.mode, Mode::Rgb | Mode::Cmyk) {
+        put(0x040F, &if depth == 32 { color::linear_srgb() } else { doc.color.profile() }.icc);
+    }
+    if depth == 32 && inks == 1 {
+        put(0x040F, color::linear_gray_icc());
+    }
+    if !doc.channels.is_empty() {
+        let (mut short, mut long, mut kinds) = (vec![], vec![], vec![]);
+        for c in &doc.channels {
+            let s: Vec<u8> = c.name.chars().map(|c| if c.is_ascii() { c as u8 } else { b'_' }).take(255).collect();
+            short.push(s.len() as u8);
+            short.extend(s);
+            let u: Vec<u16> = c.name.encode_utf16().chain([0]).collect();
+            long.extend((u.len() as u32).to_be_bytes());
+            u.iter().for_each(|v| long.extend(v.to_be_bytes()));
+            let s = c.spot.unwrap_or(Spot { color: [255, 0, 0], solidity: 0.5 });
+            kinds.extend([0, 0]);
+            s.color.iter().for_each(|v| kinds.extend([*v, *v]));
+            kinds.extend([0, 0]);
+            kinds.extend(((s.solidity * 100.0).round() as u16).to_be_bytes());
+            kinds.extend([if c.spot.is_some() { 2 } else { 0 }, 0]);
+        }
+        put(0x03EE, &short);
+        put(0x0415, &long);
+        put(0x03EF, &kinds);
     }
     out.extend((res.len() as u32).to_be_bytes());
     out.extend(res);
-    if deep {
-        // Bei 16 Bit bleibt der übliche Platz leer, die Ebenen stehen in einem Zusatzblock.
-        info.resize(info.len().next_multiple_of(4), 0);
-        out.extend((info.len() as u32 + 20).to_be_bytes());
-        out.extend([0; 8]);
-        out.extend(b"8BIMLr16");
-        out.extend((info.len() as u32).to_be_bytes());
+
+    let len = |out: &mut Vec<u8>, n: usize| -> Result<()> {
+        if big { out.extend((n as u64).to_be_bytes()) } else { out.extend(size32(n)?) }
+        Ok(())
+    };
+    let (word, info) = (if big { 8 } else { 4 }, if multi { vec![] } else { layer_bytes(doc, big, clear, &mut notes)? });
+    if info.is_empty() {
+        len(&mut out, 0)?;
+    } else if depth > 8 {
+        // Über 8 Bit bleibt der übliche Platz leer, die Ebenen stehen in einem Zusatzblock.
+        len(&mut out, info.len() + 2 * word + 12)?;
+        len(&mut out, 0)?;
+        out.extend([0; 4]);
+        out.extend(if depth == 16 { b"8BIMLr16" } else { b"8BIMLr32" });
+        len(&mut out, info.len())?;
         out.extend(info);
     } else {
-        out.extend((info.len() as u32 + 8).to_be_bytes());
-        out.extend((info.len() as u32).to_be_bytes());
+        len(&mut out, info.len() + word + 4)?;
+        len(&mut out, info.len())?;
         out.extend(info);
         out.extend(0u32.to_be_bytes());
     }
     // Gesamtbild: Zeilenlängen aller Kanäle zuerst, danach die Daten.
-    let p = c.flatten(doc);
+    let mut p = c.flatten(doc);
+    if !clear {
+        crate::ops::on_matte(&mut p, doc.color.tint([255; 4]));
+    }
     let (w, h) = (p.w as usize, p.h as usize);
-    let order: Vec<i16> = (0..inks).chain([-1]).collect();
-    if deep {
+    let get = |ch: usize, i: usize| {
+        if ch < inks as usize {
+            value(&p, ch as i16, i)
+        } else if clear {
+            value(&p, -1, i)
+        } else {
+            let c = &doc.channels[ch - inks as usize];
+            let v = c.data.data[i] as f32;
+            if c.spot.is_some() { 255.0 - v } else { v }
+        }
+    };
+    if depth > 8 {
         out.extend(0u16.to_be_bytes());
-        for id in order {
-            (0..w * h).for_each(|i| out.extend(value(&p, id, i).to_be_bytes()));
+        for ch in 0..count {
+            (0..w * h).for_each(|i| bytes(&mut out, get(ch, i), depth));
         }
         return Ok((out, notes));
     }
     let (mut lens, mut body) = (Vec::new(), Vec::new());
-    for id in order {
+    for ch in 0..count {
         for y in 0..h {
-            let row: Vec<u8> = (0..w).map(|x| (value(&p, id, y * w + x) >> 8) as u8).collect();
+            let row: Vec<u8> = (0..w).map(|x| get(ch, y * w + x) as u8).collect();
             let s = body.len();
             pack(&row, &mut body);
-            lens.extend(((body.len() - s) as u16).to_be_bytes());
+            row_len(&mut lens, body.len() - s, big);
         }
     }
     out.extend(1u16.to_be_bytes());
@@ -694,29 +968,49 @@ pub fn encode(doc: &Document, c: &Compositor) -> Result<(Vec<u8>, Vec<Note>)> {
     Ok((out, notes))
 }
 
-/// Wert eines Kanals als 16 Bit: -1 ist die Deckkraft, 3 Schwarz.
-fn value(p: &PixelBuf, id: i16, i: usize) -> u16 {
-    let at = |p: &PixelBuf, k: usize| {
-        let hi = p.data[i * 4 + k];
-        p.lo.as_ref().map_or(hi as u16 * 257, |l| u16::from_be_bytes([hi, l[i * 4 + k]]))
-    };
+/// Wert eines Kanals, so wie er in der Datei steht (0 bis 255): -1 ist die Deckkraft, 3 Schwarz.
+fn value(p: &PixelBuf, id: i16, i: usize) -> f32 {
     match id {
-        -1 => at(p, 3),
-        3 => p.k.as_ref().map_or(65535, |k| at(k, 0)),
-        _ => at(p, id as usize),
+        -1 => p.at(i * 4)[3],
+        3 => p.k.as_ref().map_or(255.0, |k| k.at(i * 4)[0]),
+        _ => {
+            let v = p.at(i * 4)[id as usize];
+            if p.fl.is_some() {
+                color::decode_srgb(v / 255.0) * 255.0
+            } else if p.lab && p.deep() && id > 0 {
+                v * 256.0 / 257.0
+            } else {
+                v
+            }
+        }
     }
 }
+fn bytes(out: &mut Vec<u8>, v: f32, depth: u8) {
+    match depth {
+        16 => out.extend(((v * 257.0).round() as u16).to_be_bytes()),
+        32 => out.extend((v / 255.0).to_be_bytes()),
+        _ => out.push(v as u8),
+    }
+}
+fn row_len(out: &mut Vec<u8>, n: usize, big: bool) {
+    if big { out.extend((n as u32).to_be_bytes()) } else { out.extend((n as u16).to_be_bytes()) }
+}
 
-fn channel(out: &mut Vec<u8>, w: usize, h: usize, deep: bool, get: &dyn Fn(usize) -> u16) {
-    if deep {
-        // Üblich: Unterschiede zum linken Nachbarn, danach ZIP.
+fn channel(out: &mut Vec<u8>, w: usize, h: usize, depth: u8, big: bool, get: &dyn Fn(usize) -> f32) {
+    if depth > 8 {
+        // Üblich: Unterschiede zum linken Nachbarn, danach ZIP. Gleitkommazahlen kommen ohne Unterschiede aus.
         use std::io::Write;
-        out.extend(3u16.to_be_bytes());
-        let mut raw = Vec::with_capacity(w * h * 2);
+        out.extend(if depth == 16 { 3u16 } else { 2 }.to_be_bytes());
+        let mut raw = Vec::with_capacity(w * h * depth as usize / 8);
         for y in 0..h {
             let mut last = 0u16;
             for x in 0..w {
                 let v = get(y * w + x);
+                if depth == 32 {
+                    bytes(&mut raw, v, depth);
+                    continue;
+                }
+                let v = (v * 257.0).round() as u16;
                 raw.extend(v.wrapping_sub(last).to_be_bytes());
                 last = v;
             }
@@ -730,10 +1024,10 @@ fn channel(out: &mut Vec<u8>, w: usize, h: usize, deep: bool, get: &dyn Fn(usize
     out.extend(1u16.to_be_bytes());
     let mut body = Vec::new();
     for y in 0..h {
-        let row: Vec<u8> = (0..w).map(|x| (get(y * w + x) >> 8) as u8).collect();
+        let row: Vec<u8> = (0..w).map(|x| get(y * w + x) as u8).collect();
         let s = body.len();
         pack(&row, &mut body);
-        out.extend(((body.len() - s) as u16).to_be_bytes());
+        row_len(out, body.len() - s, big);
     }
     out.extend(body);
 }

@@ -1,4 +1,4 @@
-//! Bildformate ohne Ebenen.
+//! Bildformate ohne Ebenen, dazu TIFF.
 
 use super::{Error, Note, Opened, Result};
 use crate::buffer::{PixelBuf, Rgba};
@@ -20,10 +20,23 @@ pub enum Format {
     Tga,
     Qoi,
     Ico,
+    Exr,
+    Hdr,
 }
 impl Format {
-    pub const ALL: [Format; 9] =
-        [Format::Png, Format::Jpeg, Format::WebP, Format::Tiff, Format::Bmp, Format::Gif, Format::Tga, Format::Qoi, Format::Ico];
+    pub const ALL: [Format; 11] = [
+        Format::Png,
+        Format::Jpeg,
+        Format::WebP,
+        Format::Tiff,
+        Format::Bmp,
+        Format::Gif,
+        Format::Tga,
+        Format::Qoi,
+        Format::Ico,
+        Format::Exr,
+        Format::Hdr,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Format::Png => "PNG",
@@ -35,6 +48,8 @@ impl Format {
             Format::Tga => "TGA",
             Format::Qoi => "QOI",
             Format::Ico => "ICO",
+            Format::Exr => "OpenEXR",
+            Format::Hdr => "Radiance HDR",
         }
     }
     pub fn ext(self) -> &'static str {
@@ -48,6 +63,8 @@ impl Format {
             Format::Tga => "tga",
             Format::Qoi => "qoi",
             Format::Ico => "ico",
+            Format::Exr => "exr",
+            Format::Hdr => "hdr",
         }
     }
     pub fn from_ext(e: &str) -> Option<Format> {
@@ -61,15 +78,25 @@ impl Format {
             "tga" => Format::Tga,
             "qoi" => Format::Qoi,
             "ico" => Format::Ico,
+            "exr" => Format::Exr,
+            "hdr" => Format::Hdr,
             _ => return None,
         })
     }
     pub fn has_alpha(self) -> bool {
-        !matches!(self, Format::Jpeg | Format::Bmp)
+        !matches!(self, Format::Jpeg | Format::Bmp | Format::Hdr)
     }
-    /// Speichert 16 Bit je Kanal.
-    pub fn has_deep(self) -> bool {
-        matches!(self, Format::Png | Format::Tiff)
+    /// Höchste Farbtiefe je Kanal.
+    pub fn max_depth(self) -> u8 {
+        match self {
+            Format::Png => 16,
+            Format::Tiff | Format::Exr | Format::Hdr => 32,
+            _ => 8,
+        }
+    }
+    /// Speichert ausschließlich Gleitkommazahlen.
+    pub fn only_float(self) -> bool {
+        matches!(self, Format::Exr | Format::Hdr)
     }
     pub fn has_cmyk(self) -> bool {
         matches!(self, Format::Jpeg | Format::Tiff)
@@ -92,13 +119,13 @@ fn err(e: image::ImageError) -> Error {
 /// Gelesenes Bild in seinen eigenen Farbwerten.
 pub struct Raster {
     pub pixels: PixelBuf,
+    pub mode: Mode,
     pub profile: Option<Arc<Profile>>,
 }
 impl Raster {
     /// Umgerechnet auf 8 oder 16 Bit in einem anderen Profil, etwa beim Platzieren.
     pub fn into_profile(self, to: &Arc<Profile>) -> PixelBuf {
-        let mode = if self.pixels.k.is_some() { Mode::Cmyk } else { Mode::Rgb };
-        let from = self.profile.unwrap_or_else(|| color::default_for(mode));
+        let from = self.profile.unwrap_or_else(|| color::default_for(self.mode));
         color::convert(&from, to, Intent::Perceptual).buf(&self.pixels)
     }
 }
@@ -143,35 +170,40 @@ fn jpeg_cmyk(data: &[u8]) -> Option<PixelBuf> {
         (c, 65535)
     }))
 }
-fn tiff_cmyk(data: &[u8]) -> Option<PixelBuf> {
-    use tiff::{ColorType, decoder::{Decoder, DecodingResult, Limits}};
-    let mut lim = Limits::default();
-    lim.decoding_buffer_size = 4 << 30;
-    let mut d = Decoder::new(Cursor::new(data)).ok()?.with_limits(lim);
-    let n = match d.colortype().ok()? {
-        ColorType::CMYK(8 | 16) => 4,
-        ColorType::CMYKA(8 | 16) => 5,
-        _ => return None,
-    };
-    let (w, h) = d.dimensions().ok()?;
-    let (v, deep): (Vec<u16>, bool) = match d.read_image().ok()? {
-        DecodingResult::U8(v) => (v.iter().map(|v| *v as u16 * 257).collect(), false),
-        DecodingResult::U16(v) => (v, true),
-        _ => return None,
-    };
-    if v.len() != w as usize * h as usize * n {
-        return None;
-    }
-    Some(cmyk(w, h, deep, &|i| ([0, 1, 2, 3].map(|k| 65535 - v[i * n + k]), if n == 5 { v[i * n + 4] } else { 65535 })))
-}
-
-/// Liest Pixel samt Farbprofil und dreht nach EXIF. 16 Bit und CMYK bleiben erhalten.
+/// Liest Pixel samt Farbprofil und dreht nach EXIF. Farbmodell und Farbtiefe bleiben erhalten.
 pub fn decode_pixels(data: &[u8], ext: &str) -> Result<Raster> {
+    decode_with(data, ext, &mut None)
+}
+fn decode_with(data: &[u8], ext: &str, tiff: &mut Option<super::tiff::Read>) -> Result<Raster> {
     let mut r = ImageReader::new(Cursor::new(data));
     let format = image::guess_format(data).ok().or_else(|| ImageFormat::from_extension(ext));
     match format {
         Some(f) => r.set_format(f),
         None => return Err(Error::Unsupported(if ext.is_empty() { "?".into() } else { ext.into() })),
+    }
+    let upright = |p: PixelBuf, o: image::metadata::Orientation| {
+        use image::metadata::Orientation::*;
+        match o {
+            NoTransforms => p,
+            Rotate90 => p.rot90(),
+            Rotate180 => p.rot90().rot90(),
+            Rotate270 => p.rot90().rot90().rot90(),
+            FlipHorizontal => p.flip_h(),
+            FlipVertical => p.flip_v(),
+            Rotate90FlipH => p.rot90().flip_h(),
+            Rotate270FlipH => p.rot90().rot90().rot90().flip_h(),
+        }
+    };
+    if format == Some(ImageFormat::Tiff) {
+        if let Some(t) = super::tiff::read(data) {
+            let turn = if t.layers.is_empty() { t.turn } else { 1 };
+            let pixels = upright(t.pixels.clone(), image::metadata::Orientation::from_exif(turn).unwrap_or(image::metadata::Orientation::NoTransforms));
+            let (mode, float) = (t.mode, pixels.fl.is_some());
+            let parse = if float { color::from_linear } else { Profile::parse };
+            let profile = t.icc.as_deref().and_then(parse).filter(|p| p.mode == mode);
+            *tiff = Some(t);
+            return Ok(Raster { pixels, mode, profile });
+        }
     }
     let mut lim = image::Limits::default();
     lim.max_alloc = Some(4 << 30);
@@ -183,61 +215,61 @@ pub fn decode_pixels(data: &[u8], ext: &str) -> Result<Raster> {
     }
     let o = d.orientation().ok();
     let profile = d.icc_profile().ok().flatten().and_then(|p| Profile::parse(&p));
-    let ink = match format {
-        Some(ImageFormat::Jpeg) => jpeg_cmyk(data),
-        Some(ImageFormat::Tiff) => tiff_cmyk(data),
-        _ => None,
-    };
-    if let Some(p) = ink {
-        use image::metadata::Orientation::*;
-        let pixels = match o.unwrap_or(NoTransforms) {
-            NoTransforms => p,
-            Rotate90 => p.rot90(),
-            Rotate180 => p.rot90().rot90(),
-            Rotate270 => p.rot90().rot90().rot90(),
-            FlipHorizontal => p.flip_h(),
-            FlipVertical => p.flip_v(),
-            Rotate90FlipH => p.rot90().flip_h(),
-            Rotate270FlipH => p.rot90().rot90().rot90().flip_h(),
-        };
-        return Ok(Raster { pixels, profile: profile.filter(|p| p.mode == Mode::Cmyk) });
+    if let Some(p) = jpeg_cmyk(data).filter(|_| format == Some(ImageFormat::Jpeg)) {
+        let pixels = upright(p, o.unwrap_or(image::metadata::Orientation::NoTransforms));
+        return Ok(Raster { pixels, mode: Mode::Cmyk, profile: profile.filter(|p| p.mode == Mode::Cmyk) });
     }
     let mut img = DynamicImage::from_decoder(d).map_err(err)?;
     if let Some(o) = o {
         img.apply_orientation(o);
     }
-    let deep = !matches!(img, DynamicImage::ImageLuma8(_) | DynamicImage::ImageLumaA8(_) | DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_));
-    // Gleitkommabilder sind linear und müssen für die Anzeige kodiert werden.
-    if let DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) = img {
-        let mut f = img.into_rgba32f();
-        f.pixels_mut().for_each(|p| {
-            for c in p.0.iter_mut().take(3) {
-                let v = c.clamp(0.0, 1.0);
-                *c = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-            }
-        });
-        img = DynamicImage::ImageRgba32F(f);
-    }
-    let pixels = if deep {
-        let i = img.into_rgba16();
-        PixelBuf::from_u16(i.width(), i.height(), i.as_raw())
-    } else {
-        let i = img.into_rgba8();
-        PixelBuf::from_raw(i.width(), i.height(), i.into_raw())
+    let mode = match img {
+        DynamicImage::ImageLuma8(_) | DynamicImage::ImageLumaA8(_) | DynamicImage::ImageLuma16(_) | DynamicImage::ImageLumaA16(_) => Mode::Gray,
+        _ => Mode::Rgb,
     };
-    Ok(Raster { pixels: pixels.ok_or(Error::Damaged("Bilddaten"))?, profile: profile.filter(|p| p.mode == Mode::Rgb) })
+    let (w, h) = (img.width(), img.height());
+    let pixels = match img {
+        // Gleitkommabilder sind linear und werden hier in die übliche Tonkurve gebracht.
+        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+            let mut f = img.into_rgba32f().into_raw();
+            // OpenEXR speichert die Farben vormultipliziert.
+            let pre = format == Some(ImageFormat::OpenExr);
+            f.par_chunks_mut(4).for_each(|c| {
+                let a = if c[3].is_finite() { c[3].clamp(0.0, 1.0) } else { 1.0 };
+                let k = if pre && a > 0.0 { 1.0 / a } else { 1.0 };
+                (0..3).for_each(|i| c[i] = color::encode_srgb((c[i] * k).max(0.0)) * 255.0);
+                c[3] = a * 255.0;
+            });
+            return PixelBuf::from_f32(w, h, &f).map(|pixels| Raster { pixels, mode, profile: None }).ok_or(Error::Damaged("Bilddaten"));
+        }
+        DynamicImage::ImageLuma8(_) | DynamicImage::ImageLumaA8(_) | DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => PixelBuf::from_raw(w, h, img.into_rgba8().into_raw()),
+        _ => PixelBuf::from_u16(w, h, img.into_rgba16().as_raw()),
+    };
+    Ok(Raster { pixels: pixels.ok_or(Error::Damaged("Bilddaten"))?, mode, profile: profile.filter(|p| p.mode == mode) })
 }
 
 pub fn open(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
-    let r = decode_pixels(data, ext)?;
-    let dpi = read_dpi(data).unwrap_or(72.0);
-    let (w, h, deep, ink) = (r.pixels.w, r.pixels.h, r.pixels.deep(), r.pixels.k.is_some());
-    let mut doc = Document::from_layers(w, h, dpi, vec![Layer::raster(name, r.pixels, 0, 0)]);
-    doc.depth = if deep { 16 } else { 8 };
-    doc.color.mode = if ink { Mode::Cmyk } else { Mode::Rgb };
+    let mut t = None;
+    let r = decode_with(data, ext, &mut t)?;
+    let dpi = read_dpi(data).or(t.as_ref().and_then(|t| t.dpi)).unwrap_or(72.0);
+    let (mut w, mut h, depth) = (r.pixels.w, r.pixels.h, r.pixels.depth());
+    let (mut layers, notes) = t.map(|t| (t.layers, t.notes)).unwrap_or_default();
+    if layers.is_empty() {
+        layers.push(Layer::raster(name, r.pixels, 0, 0));
+    } else {
+        // Bei mehreren Seiten bestimmt die größte das Dokument.
+        for l in layers.iter().filter(|l| l.name.starts_with("Seite ")) {
+            (w, h) = (w.max(l.pixels.w), h.max(l.pixels.h));
+        }
+        if !size_ok(w, h) {
+            return Err(Error::TooLarge);
+        }
+    }
+    let mut doc = Document::from_layers(w, h, dpi, layers);
+    doc.depth = depth;
+    doc.color.mode = r.mode;
     doc.color.profile = r.profile;
-    let float = matches!(image::guess_format(data), Ok(ImageFormat::Hdr | ImageFormat::OpenExr));
-    Ok(Opened { doc, notes: if float { vec![Note::ReducedTo16Bit] } else { vec![] } })
+    Ok(Opened { doc, notes })
 }
 
 pub fn render_svg(data: &[u8], max_side: Option<f32>) -> Result<PixelBuf> {
@@ -281,8 +313,8 @@ pub struct ExportOptions {
     /// Farbe unter durchsichtigen Stellen, in sRGB.
     pub matte: Rgba,
     pub dpi: f32,
-    /// 16 Bit je Kanal, soweit Bild und Format das hergeben.
-    pub deep: bool,
+    /// Höchste Farbtiefe je Kanal, soweit Bild und Format das hergeben.
+    pub depth: u8,
     /// Nach sRGB umrechnen statt die Farben des Dokuments zu behalten.
     pub srgb: bool,
     /// Farbprofil in die Datei schreiben.
@@ -291,36 +323,78 @@ pub struct ExportOptions {
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        Self { format: Format::Png, quality: 90, transparency: true, matte: [255; 4], dpi: 72.0, deep: true, srgb: false, embed: true }
+        Self { format: Format::Png, quality: 90, transparency: true, matte: [255; 4], dpi: 72.0, depth: 32, srgb: false, embed: true }
     }
+}
+
+/// Kann das Format die Farben des Dokuments unverändert aufnehmen?
+fn keeps(setup: &ColorSetup, f: Format) -> bool {
+    match setup.mode {
+        Mode::Rgb | Mode::Gray => true,
+        Mode::Cmyk => f.has_cmyk(),
+        Mode::Lab => f == Format::Tiff,
+        _ => false,
+    }
+}
+/// Wird das Bild mit einem einzigen Farbkanal gespeichert?
+fn as_gray(setup: &ColorSetup, f: Format) -> bool {
+    setup.mode == Mode::Gray && matches!(f, Format::Png | Format::Jpeg | Format::Tiff)
 }
 
 /// Rechnet das Bild in die Farben um, in denen es gespeichert wird, und legt nötigenfalls eine Farbe darunter.
 pub fn prepare(p: &PixelBuf, setup: &ColorSetup, o: &ExportOptions) -> (PixelBuf, Arc<Profile>) {
     let own = setup.profile();
-    let keep = !o.srgb && (!setup.is_cmyk() || o.format.has_cmyk());
-    let (mut q, profile) = if keep { (p.clone(), own) } else { (color::convert(&own, &color::srgb(), Intent::Perceptual).buf(p), color::srgb()) };
+    let float = o.format.only_float() || o.format.max_depth() == 32 && o.depth == 32 && p.fl.is_some();
+    // Gleitkommadateien beziehen sich auf lineares sRGB.
+    let keep = !o.srgb && !float && keeps(setup, o.format);
+    let (mut q, profile) = if keep {
+        (p.clone(), own)
+    } else {
+        let mut src = p.clone();
+        if p.depth() == 8 && o.format.max_depth() > 8 && o.depth > 8 && setup.is_lab() {
+            src.set_depth(16);
+        }
+        (setup.out(&src, &color::srgb(), Intent::Perceptual), color::srgb())
+    };
     if !(o.transparency && o.format.has_alpha() && q.k.is_none()) {
         let m = [o.matte[0], o.matte[1], o.matte[2], 255];
-        let t = if q.k.is_some() {
+        let t = if q.k.is_some() || q.lab {
             setup.tint(m)
         } else {
             color::convert(&color::srgb(), &profile, Intent::Relative).one(m.into())
         };
         crate::ops::on_matte(&mut q, t);
     }
-    q.set_deep(q.deep() && o.deep && o.format.has_deep());
+    if q.w > 0 {
+        q.set_depth(if o.format.only_float() { 32 } else { q.depth().min(o.depth).min(o.format.max_depth()) });
+    }
     (q, profile)
+}
+
+/// TIFF mit Gesamtbild und allen Ebenen.
+pub fn encode_layered(doc: &Document, comp: &crate::compose::Compositor) -> Result<(Vec<u8>, Vec<Note>)> {
+    if matches!(doc.color.mode, Mode::Duotone | Mode::Multichannel) {
+        return Err(Error::Unsupported("TIFF mit Ebenen in diesem Farbmodus".into()));
+    }
+    let mut own = doc.clone();
+    if doc.depth == 32 {
+        own.convert_profile(if doc.color.is_gray() { color::default_for(Mode::Gray) } else { color::srgb() }, Intent::Relative);
+        own.settle();
+    }
+    let (layers, notes) = super::psd::to_tiff(&own)?;
+    let icc = matches!(own.color.mode, Mode::Rgb | Mode::Cmyk).then(|| own.color.profile().icc.clone()).filter(|_| own.depth < 32);
+    Ok((super::tiff::encode(&comp.flatten(&own), own.color.is_gray(), doc.dpi, icc.as_deref(), Some(&layers))?, notes))
 }
 
 pub fn encode(p: &PixelBuf, setup: &ColorSetup, o: &ExportOptions) -> Result<Vec<u8>> {
     let (px, profile) = prepare(p, setup, o);
-    let icc = (o.embed && o.format.has_profile()).then(|| profile.icc.clone());
+    let gray = as_gray(setup, o.format);
+    let icc = (o.embed && o.format.has_profile() && !gray && px.fl.is_none()).then(|| profile.icc.clone()).filter(|i| !i.is_empty());
     let opaque = px.data.chunks_exact(4).all(|c| c[3] == 255);
     let mut out = Vec::new();
     let rgb = || -> Vec<u8> { px.data.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect() };
     let (w, h) = (px.w, px.h);
-    use image::ExtendedColorType::{Rgb8, Rgb16, Rgba8, Rgba16};
+    use image::ExtendedColorType::{L8, L16, La8, La16, Rgb8, Rgb16, Rgba8, Rgba16, Rgba32F};
     let cur = &mut Cursor::new(&mut out);
     match o.format {
         Format::Jpeg if px.k.is_some() => {
@@ -339,7 +413,11 @@ pub fn encode(p: &PixelBuf, setup: &ColorSetup, o: &ExportOptions) -> Result<Vec
             if let Some(i) = icc {
                 let _ = e.set_icc_profile(i);
             }
-            e.write_image(&rgb(), w, h, Rgb8).map_err(err)?;
+            if gray {
+                e.write_image(&px.data.iter().step_by(4).copied().collect::<Vec<_>>(), w, h, L8).map_err(err)?;
+            } else {
+                e.write_image(&rgb(), w, h, Rgb8).map_err(err)?;
+            }
         }
         Format::Png => {
             use image::codecs::png::*;
@@ -347,7 +425,15 @@ pub fn encode(p: &PixelBuf, setup: &ColorSetup, o: &ExportOptions) -> Result<Vec
             if let Some(i) = icc {
                 let _ = e.set_icc_profile(i);
             }
-            if px.deep() {
+            if gray {
+                let pick = |c: &[u16]| if opaque { vec![c[0]] } else { vec![c[0], c[3]] };
+                let v = px.to_u16().chunks_exact(4).flat_map(pick).collect::<Vec<u16>>();
+                if px.deep() {
+                    e.write_image(&v.iter().flat_map(|v| v.to_ne_bytes()).collect::<Vec<_>>(), w, h, if opaque { L16 } else { La16 })
+                } else {
+                    e.write_image(&v.iter().map(|v| (v >> 8) as u8).collect::<Vec<_>>(), w, h, if opaque { L8 } else { La8 })
+                }
+            } else if px.deep() {
                 let v = px.to_u16();
                 let n = if opaque { 3 } else { 4 };
                 let b: Vec<u8> = v.chunks_exact(4).flat_map(|c| c[..n].iter().flat_map(|v| v.to_ne_bytes())).collect();
@@ -359,7 +445,15 @@ pub fn encode(p: &PixelBuf, setup: &ColorSetup, o: &ExportOptions) -> Result<Vec
             }
             .map_err(err)?;
         }
-        Format::Tiff => write_tiff(cur, &px, opaque, o.dpi, icc.as_deref()).map_err(|_| Error::Damaged("TIFF"))?,
+        Format::Tiff => return super::tiff::encode(&px, gray, o.dpi, icc.as_deref(), None),
+        Format::Exr => {
+            let v: Vec<u8> = linear(&px, true).iter().flat_map(|v| v.to_ne_bytes()).collect();
+            image::codecs::openexr::OpenExrEncoder::new(cur).write_image(&v, w, h, Rgba32F).map_err(err)?;
+        }
+        Format::Hdr => {
+            let v: Vec<image::Rgb<f32>> = linear(&px, false).chunks_exact(4).map(|c| image::Rgb([c[0], c[1], c[2]])).collect();
+            image::codecs::hdr::HdrEncoder::new(cur).encode(&v, w as usize, h as usize).map_err(err)?;
+        }
         Format::WebP => {
             let mut e = image::codecs::webp::WebPEncoder::new_lossless(cur);
             if let Some(i) = icc {
@@ -405,35 +499,16 @@ fn inks(p: &PixelBuf) -> Vec<u16> {
     c.chunks_exact(4).zip(k.chunks_exact(4)).flat_map(|(c, k)| [65535 - c[0], 65535 - c[1], 65535 - c[2], 65535 - k[0]]).collect()
 }
 
-fn write_tiff(cur: &mut Cursor<&mut Vec<u8>>, p: &PixelBuf, opaque: bool, dpi: f32, icc: Option<&[u8]>) -> tiff::TiffResult<()> {
-    use tiff::encoder::{Compression, DeflateLevel, Rational, TiffEncoder, colortype::*};
-    use tiff::tags::{ExtraSamples, ResolutionUnit, Tag};
-    let mut t = TiffEncoder::new(cur)?.with_compression(Compression::Deflate(DeflateLevel::Balanced));
-    macro_rules! write {
-        ($c:ty, $extra:expr, $d:expr) => {{
-            let mut i = t.new_image::<$c>(p.w, p.h)?;
-            let r = || Rational { n: (dpi * 100.0).round().max(100.0) as u32, d: 100 };
-            i.resolution(ResolutionUnit::Inch, r());
-            if $extra {
-                i.extra_samples(&[ExtraSamples::UnassociatedAlpha])?;
-            }
-            if let Some(b) = icc {
-                i.encoder().write_tag(Tag::IccProfile, b)?;
-            }
-            i.write_data(&$d)
-        }};
-    }
-    let hi = |v: Vec<u16>| -> Vec<u8> { v.iter().map(|v| (v >> 8) as u8).collect() };
-    let rgb = |v: Vec<u16>| -> Vec<u16> { v.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect() };
-    match (p.k.is_some(), p.deep(), opaque) {
-        (true, true, _) => write!(CMYK16, false, inks(p)),
-        (true, false, _) => write!(CMYK8, false, hi(inks(p))),
-        (_, true, true) => write!(RGB16, false, rgb(p.to_u16())),
-        (_, false, true) => write!(RGB8, false, hi(rgb(p.to_u16()))),
-        // Als RGB mit Zusatzkanal, damit die Deckkraft als nicht vormultipliziert gekennzeichnet ist.
-        (_, true, false) => write!(RGB16, true, p.to_u16()),
-        (_, false, false) => write!(RGB8, true, p.data),
-    }
+/// Lineare Werte mit 1 als Weiß, für OpenEXR vormultipliziert.
+fn linear(p: &PixelBuf, pre: bool) -> Vec<f32> {
+    let mut v = vec![0f32; p.data.len()];
+    v.par_chunks_mut(4).enumerate().for_each(|(i, o)| {
+        let c = p.at(i * 4);
+        let a = c[3] / 255.0;
+        (0..3).for_each(|k| o[k] = color::decode_srgb(c[k] / 255.0) * if pre { a } else { 1.0 });
+        o[3] = a;
+    });
+    v
 }
 
 fn crc(d: &[u8]) -> u32 {

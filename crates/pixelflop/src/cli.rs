@@ -1,0 +1,235 @@
+//! Kommandozeile: Bilder umwandeln, Aktionen anwenden und Auskunft geben, ohne ein Fenster zu öffnen.
+
+use crate::actions::Step;
+use crate::commands::Cmd;
+use crate::files::{encodes, file_name};
+use crate::lang::{self, t};
+use crate::remote::{Remote, Res, SaveOpts};
+use pixelflop_core::io::{self, flat};
+use pixelflop_core::transform::Resample;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+const WORDS: [&str; 5] = ["convert", "info", "actions", "mcp", "help"];
+
+/// Führt einen Befehl aus. `None` heißt: keine Kommandozeile gemeint, das Fenster soll aufgehen.
+pub fn run(args: &[OsString]) -> Option<i32> {
+    let first = args.first()?.to_string_lossy().into_owned();
+    let wanted = match first.as_str() {
+        "--version" | "-V" => "version",
+        "--help" | "-h" => "help",
+        // Eine Datei dieses Namens hat Vorrang.
+        w if WORDS.contains(&w) && !Path::new(w).is_file() => w,
+        _ => return None,
+    };
+    lang::set_german(lang::system_is_german());
+    let rest = &args[1..];
+    let r = match wanted {
+        "version" => {
+            println!("PixelFlop {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        "help" => {
+            println!("{}", help());
+            Ok(0)
+        }
+        "mcp" => {
+            crate::mcp::serve();
+            Ok(0)
+        }
+        "actions" => {
+            for a in &Remote::new().app.actions.list {
+                println!("{}", a.name);
+            }
+            Ok(0)
+        }
+        "info" => info(rest),
+        _ => convert(rest),
+    };
+    Some(r.unwrap_or_else(|e| {
+        eprintln!("{e}");
+        2
+    }))
+}
+
+pub fn help() -> String {
+    let de = "\
+PixelFlop auf der Kommandozeile
+
+  pixelflop [Dateien …]                     Dateien im Programm öffnen
+  pixelflop info <Datei …> [--json]         Größe, Farben und Ebenen anzeigen
+  pixelflop convert <Datei …> --to <Ziel>   Umwandeln und Aktionen anwenden
+  pixelflop actions                         Namen der gespeicherten Aktionen
+  pixelflop mcp                             MCP-Server über Standardein- und -ausgabe
+  pixelflop --version
+
+Angaben für convert
+  --to <Ordner oder Datei>   Bei einer einzelnen Quelle auch ein Dateiname
+  --format <Endung>          Zielformat, wenn das Ziel ein Ordner ist, etwa jpg oder psd
+  --action <Name oder Datei> Aktion ausführen, auch mehrfach möglich
+  --size <Pixel>             Länge der längeren Seite
+  --quality <1-100>          Güte für JPEG
+  --depth <8|16|32>          Höchste Farbtiefe
+  --srgb                     Farben nach sRGB umrechnen
+  --overwrite                Vorhandene Dateien ersetzen
+
+Formate zum Schreiben: ";
+    let en = "\
+PixelFlop on the command line
+
+  pixelflop [files …]                       Open files in the app
+  pixelflop info <file …> [--json]          Show size, colors and layers
+  pixelflop convert <file …> --to <target>  Convert and apply actions
+  pixelflop actions                         Names of the saved actions
+  pixelflop mcp                             MCP server on standard input and output
+  pixelflop --version
+
+Options for convert
+  --to <folder or file>      A file name is allowed for a single source
+  --format <extension>       Target format if the target is a folder, e.g. jpg or psd
+  --action <name or file>    Run an action, may be repeated
+  --size <pixels>            Length of the longer side
+  --quality <1-100>          JPEG quality
+  --depth <8|16|32>          Highest bit depth
+  --srgb                     Convert colors to sRGB
+  --overwrite                Replace existing files
+
+Formats for writing: ";
+    format!("{}{}", t(de, en), encodes().join(", "))
+}
+
+fn info(args: &[OsString]) -> Res<i32> {
+    let json = args.iter().any(|a| a == "--json");
+    let files: Vec<PathBuf> = args.iter().filter(|a| *a != "--json").map(PathBuf::from).collect();
+    if files.is_empty() {
+        return Err(help());
+    }
+    let mut r = Remote::new();
+    let (mut code, mut all) = (0, vec![]);
+    for f in &files {
+        let v = r.open(f).and_then(|(uid, notes)| {
+            let mut v = r.info(uid)?;
+            r.close(uid)?;
+            v["path"] = f.display().to_string().into();
+            v["notes"] = notes.into();
+            for k in ["document", "unsaved_changes", "can_undo", "can_redo"] {
+                v.as_object_mut().map(|o| o.remove(k));
+            }
+            Ok(v)
+        });
+        match v {
+            Ok(v) if json => all.push(v),
+            Ok(v) => {
+                println!("{}: {} × {} px, {} dpi, {} {} bit, {}", f.display(), v["width"], v["height"], v["dpi"], v["mode"].as_str().unwrap_or_default(), v["depth"], v["profile"].as_str().unwrap_or_default());
+                tree(&v["layers"], 1);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                code = 1;
+            }
+        }
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&all).unwrap_or_default());
+    }
+    Ok(code)
+}
+fn tree(v: &serde_json::Value, deep: usize) {
+    for l in v.as_array().into_iter().flatten() {
+        let off = if l["visible"] == false { t(", ausgeblendet", ", hidden") } else { "" };
+        println!("{}{} ({}, {} %{off})", "  ".repeat(deep), l["name"].as_str().unwrap_or_default(), l["type"].as_str().unwrap_or_default(), (l["opacity"].as_f64().unwrap_or(1.0) * 100.0).round());
+        tree(&l["layers"], deep + 1);
+    }
+}
+
+fn convert(args: &[OsString]) -> Res<i32> {
+    let (mut files, mut actions): (Vec<PathBuf>, Vec<String>) = (vec![], vec![]);
+    let (mut to, mut format, mut size) = (None, None, None);
+    let mut o = SaveOpts { flat: flat::ExportOptions::default(), overwrite: false };
+    let mut it = args.iter();
+    let mut literal = false;
+    while let Some(a) = it.next() {
+        let s = a.to_string_lossy();
+        if literal || !s.starts_with("--") {
+            files.push(a.into());
+            continue;
+        }
+        let mut value = || it.next().ok_or_else(|| format!("{} {s}", t("Es fehlt ein Wert für", "Missing value for")));
+        let number = |v: &OsString, max: u32| v.to_string_lossy().parse::<u32>().ok().filter(|v| (1..=max).contains(v)).ok_or_else(|| format!("{} {s}: {}", t("Ungültiger Wert für", "Invalid value for"), v.to_string_lossy()));
+        match &*s {
+            "--" => literal = true,
+            "--to" => to = Some(PathBuf::from(value()?)),
+            "--format" => format = Some(value()?.to_string_lossy().trim_start_matches('.').to_lowercase()),
+            "--action" => actions.push(value()?.to_string_lossy().into_owned()),
+            "--size" => size = Some(number(value()?, 100_000)?),
+            "--quality" => o.flat.quality = number(value()?, 100)? as u8,
+            "--depth" => {
+                let v = value()?;
+                o.flat.depth = number(v, 32).ok().filter(|d| [8, 16, 32].contains(d)).ok_or_else(|| format!("{} {s}", t("Ungültiger Wert für", "Invalid value for")))? as u8;
+            }
+            "--srgb" => o.flat.srgb = true,
+            "--overwrite" => o.overwrite = true,
+            _ => return Err(format!("{} {s}\n\n{}", t("Unbekannte Angabe:", "Unknown option:"), help())),
+        }
+    }
+    let Some(to) = to.filter(|_| !files.is_empty()) else { return Err(help()) };
+    // Ein Ziel mit bekannter Endung, das kein Ordner ist, meint eine Datei.
+    let single = files.len() == 1 && !to.is_dir() && encodes().contains(&io::extension(&to).as_str());
+    let ext = match (&format, single) {
+        (Some(f), _) => f.clone(),
+        (None, true) => io::extension(&to),
+        _ => return Err(t("Bitte mit --format ein Zielformat angeben.", "Please give a target format with --format.").into()),
+    };
+    if !encodes().contains(&ext.as_str()) {
+        return Err(format!("{} {ext}", t("Dieses Format kann PixelFlop nicht schreiben:", "PixelFlop cannot write this format:")));
+    }
+    if !single {
+        std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    let mut r = Remote::new();
+    let mut steps: Vec<Step> = vec![];
+    for a in &actions {
+        steps.extend(r.action(a)?.steps());
+    }
+    if let Some(s) = size {
+        steps.push(Step::ImageSize { w: s, h: s, dpi: 0.0, how: Resample::Lanczos, fit: true });
+    }
+    let mut bad = 0;
+    for f in &files {
+        let target = if single { to.clone() } else { to.join(format!("{}.{ext}", f.file_stem().unwrap_or_default().to_string_lossy())) };
+        let done = r.open(f).and_then(|(uid, mut notes)| {
+            let mut steps = steps.clone();
+            let dpi = r.doc(uid)?.dpi;
+            for s in &mut steps {
+                if let Step::ImageSize { dpi: d, .. } = s {
+                    if *d == 0.0 {
+                        *d = dpi;
+                    }
+                }
+            }
+            let end = r.run(uid, steps).and_then(|()| {
+                let o = SaveOpts { flat: flat::ExportOptions { dpi: r.doc(uid)?.dpi, ..o.flat.clone() }, ..o };
+                r.save(uid, &target, &o)
+            });
+            r.close(uid)?;
+            notes.extend(end?);
+            Ok(notes)
+        });
+        match done {
+            Ok(notes) => {
+                println!("{} → {}", file_name(f), target.display());
+                notes.iter().for_each(|n| eprintln!("  {n}"));
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                bad += 1;
+            }
+        }
+    }
+    Ok(i32::from(bad > 0))
+}
+
+/// Befehle, die ohne weitere Angaben laufen.
+pub fn commands() -> Vec<Cmd> {
+    Cmd::all().into_iter().filter(|c| c.records() || matches!(c, Cmd::Undo | Cmd::Redo)).collect()
+}

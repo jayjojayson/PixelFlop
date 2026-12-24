@@ -4,7 +4,7 @@ use crate::adjust::{Adjustment, GradientStop};
 use crate::blend::BlendMode;
 use crate::buffer::{IRect, Mask, PixelBuf, Rgba};
 use crate::color::{self, ColorSetup, Intent, Mode, Profile};
-use crate::shape::ShapeSpec;
+use crate::shape::{ShapeSpec, SubPath, VectorMask};
 use crate::text::TextSpec;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -89,6 +89,9 @@ pub struct SmartObject {
     pub source: Arc<PixelBuf>,
     /// Ecken in Dokumentkoordinaten: oben links, oben rechts, unten rechts, unten links.
     pub quad: [[f32; 2]; 4],
+    /// Verkrümmung innerhalb des Vierecks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp: Option<Box<crate::warp::Warp>>,
     pub filters: Vec<SmartFilter>,
 }
 
@@ -317,13 +320,52 @@ pub struct Layer {
     pub y: i32,
     pub kind: LayerKind,
     pub mask: Option<LayerMask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector: Option<VectorMask>,
+    /// Ebenen mit derselben Zahl über 0 bewegen sich gemeinsam.
+    #[serde(default, skip_serializing_if = "none")]
+    pub link: u32,
+    /// Macht eine Gruppe zur Zeichenfläche.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<Board>,
     pub style: Option<Box<LayerStyle>>,
     /// Pixel der Rasterebene; bei Text, Form und Smartobjekt das gerenderte Ergebnis.
     #[serde(skip)]
     pub pixels: Arc<PixelBuf>,
 }
 
+fn none(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Zeichenfläche: ein Blatt mit eigenem Rand, auf dem nur seine Ebenen erscheinen.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Board {
+    pub rect: IRect,
+    /// Papierfarbe, ohne Angabe durchsichtig.
+    pub color: Option<Rgba>,
+}
+
+/// Pixel- und Vektormaske einer Ebene zusammen.
+#[derive(Clone, Copy)]
+pub struct Veil<'a>(pub Option<&'a LayerMask>, pub Option<&'a LayerMask>);
+impl Veil<'_> {
+    pub fn is_none(&self) -> bool {
+        self.0.is_none() && self.1.is_none()
+    }
+    /// Sichtbarkeit von 0 bis 1.
+    #[inline]
+    pub fn at(&self, x: i32, y: i32) -> f32 {
+        let a = self.0.map_or(255, |m| m.at(x, y)) as f32;
+        let b = self.1.map_or(255, |m| m.at(x, y)) as f32;
+        a * b / 65025.0
+    }
+}
+
 impl Layer {
+    pub fn veil(&self) -> Veil<'_> {
+        Veil(self.mask.as_ref().filter(|m| m.enabled), self.vector.as_ref().filter(|v| v.enabled).and_then(|v| v.cover.as_ref()))
+    }
     pub fn new(name: impl Into<String>, kind: LayerKind) -> Self {
         let blend = if matches!(kind, LayerKind::Group { .. }) { BlendMode::PassThrough } else { BlendMode::Normal };
         Self {
@@ -342,6 +384,9 @@ impl Layer {
             y: 0,
             kind,
             mask: None,
+            vector: None,
+            link: 0,
+            board: None,
             style: None,
             pixels: Arc::default(),
         }
@@ -388,7 +433,7 @@ impl Layer {
         match &mut self.kind {
             LayerKind::Adjustment(a) => a.map_colors(f),
             LayerKind::Fill(s) => s.map_colors(f),
-            LayerKind::Text(t) => t.color = f(t.color),
+            LayerKind::Text(t) => t.map_colors(f),
             LayerKind::Shape(s) => {
                 if let Some(c) = &mut s.fill {
                     c.map_colors(f);
@@ -423,6 +468,9 @@ impl Layer {
     }
     /// Sichtbare Pixel in Dokumentkoordinaten, bei Gruppen über alle Kinder.
     pub fn content_bounds(&self) -> IRect {
+        if let Some(b) = &self.board {
+            return b.rect;
+        }
         match &self.kind {
             LayerKind::Group { children, .. } => children.iter().fold(IRect::EMPTY, |r, c| r.union(&c.content_bounds())),
             _ if self.has_pixels() => {
@@ -445,6 +493,12 @@ impl Layer {
                 m.x += dx;
                 m.y += dy;
             }
+        }
+        if let Some(v) = self.vector.as_mut().filter(|v| v.linked) {
+            v.shift(dx, dy);
+        }
+        if let Some(b) = &mut self.board {
+            b.rect = b.rect.translate(dx, dy);
         }
         match &mut self.kind {
             LayerKind::Text(t) => {
@@ -499,6 +553,10 @@ impl Layer {
         l.renumber();
         l
     }
+    /// Ist das die gesuchte Ebene oder enthält sie sie?
+    pub fn find(&self, id: LayerId) -> bool {
+        self.id == id || self.children().is_some_and(|c| c.iter().any(|l| l.find(id)))
+    }
     pub fn renumber(&mut self) {
         self.id = new_id();
         if let Some(c) = self.children_mut() {
@@ -522,8 +580,46 @@ impl Layer {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Channel {
     pub name: String,
+    /// Volltonfarbe: `data` nennt dann die Farbmenge statt einer Auswahl.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot: Option<Spot>,
     #[serde(skip)]
     pub data: Arc<Mask>,
+}
+
+/// Druckfarbe, die zusätzlich zum Bild gedruckt wird.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub color: [u8; 3],
+    /// 0 = lasierend, 1 = deckt alles darunter ab.
+    pub solidity: f32,
+}
+
+/// Notiz am Bildrand oder im Bild.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Remark {
+    pub at: [f32; 2],
+    pub text: String,
+    pub color: [u8; 3],
+}
+/// Eine Reihe gezählter Stellen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tally {
+    pub name: String,
+    pub color: [u8; 3],
+    pub points: Vec<[f32; 2]>,
+}
+/// Bereich, der einzeln exportiert wird.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slice {
+    pub name: String,
+    pub rect: IRect,
+}
+/// Gespeicherter Pfad.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedPath {
+    pub name: String,
+    pub subs: Vec<SubPath>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -542,16 +638,61 @@ pub struct Document {
     pub channels: Vec<Channel>,
     pub guides_h: Vec<f32>,
     pub guides_v: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Remark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tallies: Vec<Tally>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slices: Vec<Slice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<SavedPath>,
     pub name_seq: u32,
     /// Farbmodell, Profil und eigene Druckfarben.
     #[serde(default)]
     pub color: ColorSetup,
-    /// Bit je Kanal: 8 oder 16.
+    /// Bit je Kanal: 8, 16 oder 32.
     #[serde(default = "eight")]
     pub depth: u8,
 }
 fn eight() -> u8 {
     8
+}
+
+pub fn clean_depth(d: u8) -> u8 {
+    if matches!(d, 16 | 32) { d } else { 8 }
+}
+
+/// Wie Werte über Weiß beim Verlassen von 32 Bit behandelt werden.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Tonemap {
+    /// Belichtung in Blendenstufen und Gamma; der Rest wird abgeschnitten.
+    Exposure { stops: f32, gamma: f32 },
+    /// Presst die Lichter weich zusammen, Tiefen bleiben fast gleich.
+    Compress { stops: f32 },
+}
+impl Tonemap {
+    pub fn apply(self, p: &mut PixelBuf, peak: f32) {
+        let (stops, gamma) = match self {
+            Tonemap::Exposure { stops, gamma } => (stops, gamma.clamp(0.1, 10.0)),
+            Tonemap::Compress { stops } => (stops, 1.0),
+        };
+        let k = 2f32.powf(stops);
+        let white = (color::decode_srgb(peak) * k).max(1.0);
+        p.rows(|_, r| {
+            for x in 0..r.len() {
+                let c = r.px(x);
+                let mut l = [c[0], c[1], c[2]].map(|v| color::decode_srgb(v / 255.0) * k);
+                match self {
+                    Tonemap::Exposure { .. } => l = l.map(|v| v.powf(1.0 / gamma)),
+                    // Der hellste Wert des Bildes landet genau auf Weiß.
+                    Tonemap::Compress { .. } if white > 1.0 => l = l.map(|v| v * (1.0 + v / (white * white)) / (1.0 + v)),
+                    Tonemap::Compress { .. } => {}
+                }
+                let o = l.map(|v| color::encode_srgb(v) * 255.0);
+                r.put(x, [o[0].min(255.0), o[1].min(255.0), o[2].min(255.0), c[3]]);
+            }
+        });
+    }
 }
 
 /// Größte erlaubte Kantenlänge; schützt vor Speicherüberlauf bei beschädigten Dateien.
@@ -583,6 +724,10 @@ impl Document {
             channels: vec![],
             guides_h: vec![],
             guides_v: vec![],
+            notes: vec![],
+            tallies: vec![],
+            slices: vec![],
+            paths: vec![],
             name_seq: 0,
             color: ColorSetup::default(),
             depth: 8,
@@ -592,12 +737,13 @@ impl Document {
         IRect::from_size(0, 0, self.width, self.height)
     }
     pub fn deep(&self) -> bool {
-        self.depth == 16
+        self.depth > 8
     }
     /// Leeres Bild mit Farbtiefe und Kanälen dieses Dokuments.
     pub fn blank(&self, w: u32, h: u32) -> PixelBuf {
         let mut p = PixelBuf::new(w, h);
-        p.set_deep(self.deep());
+        p.set_depth(self.depth);
+        p.lab = self.color.is_lab();
         if self.color.is_cmyk() {
             p.k = Some(Box::new(p.clone()));
         }
@@ -605,28 +751,36 @@ impl Document {
     }
     /// Bringt Pixel beliebiger Herkunft auf Farbmodell und Farbtiefe dieses Dokuments.
     pub fn adopt(&self, p: &mut Arc<PixelBuf>) {
+        let c = &self.color;
         if p.w == 0 || p.h == 0 {
-            if p.deep() != self.deep() || p.k.is_some() != self.color.is_cmyk() {
+            if p.depth() != self.depth || p.k.is_some() != c.is_cmyk() || p.lab != c.is_lab() {
                 *p = Arc::new(self.blank(p.w, p.h));
             }
             return;
         }
-        if self.color.is_cmyk() != p.k.is_some() {
-            *p = Arc::new(if self.color.is_cmyk() {
-                self.color.import(p)
+        if c.is_cmyk() != p.k.is_some() || c.is_lab() != p.lab || c.is_gray() && !p.is_grey() {
+            // Woher die Pixel kommen, zeigen sie selbst: Schwarzkanal, Lab oder sonst sRGB.
+            let from = if p.k.is_some() {
+                Some(Mode::Cmyk)
+            } else if p.lab {
+                Some(Mode::Lab)
             } else {
-                color::convert(&color::coated(), &self.color.profile(), Intent::Perceptual).buf(p)
+                None
+            };
+            *p = Arc::new(match from {
+                Some(m) => color::convert(&color::default_for(m), &c.profile(), Intent::Perceptual).buf(p),
+                None => c.import(p),
             });
         }
-        if p.deep() != self.deep() {
-            Arc::make_mut(p).set_deep(self.deep());
+        if p.depth() != self.depth {
+            Arc::make_mut(p).set_depth(self.depth);
         }
     }
     /// Rechnet ein fremdes Bild samt seinem Profil in die Farben dieses Dokuments um.
     pub fn take(&self, p: &PixelBuf, from: &Profile) -> PixelBuf {
         if from.is_srgb() {
             // Hier bleiben reines Schwarz und gewählte Druckfarben erhalten.
-            if self.color.is_cmyk() {
+            if self.color.translates() {
                 return self.color.import(p);
             }
         }
@@ -634,18 +788,95 @@ impl Document {
     }
     /// Nach jedem Schritt: Rasterebenen passen danach zu Farbmodell und Farbtiefe.
     pub fn settle(&mut self) {
+        self.color.hdr = self.depth == 32;
         let shell = Document { layers: vec![], selection: None, channels: vec![], ..self.clone() };
         for l in &mut self.layers {
             l.walk_mut(&mut |l| if l.is_raster() { shell.adopt(&mut l.pixels) });
         }
     }
     pub fn set_depth(&mut self, depth: u8) {
-        self.depth = if depth == 16 { 16 } else { 8 };
+        self.depth = clean_depth(depth);
         self.settle();
+    }
+    /// Von 32 Bit auf 8 oder 16: `f` bringt helle Stellen vorher in den darstellbaren Bereich.
+    pub fn tone_down(&mut self, depth: u8, how: Tonemap) {
+        let peak = self.all_layers().iter().filter(|l| l.is_raster()).map(|l| l.pixels.peak()).fold(255.0, f32::max) / 255.0;
+        for l in &mut self.layers {
+            l.walk_mut(&mut |l| {
+                if l.is_raster() && l.pixels.w > 0 && l.pixels.fl.is_some() {
+                    how.apply(Arc::make_mut(&mut l.pixels), peak);
+                }
+            });
+        }
+        self.set_depth(depth);
+    }
+    /// Zerlegt das Bild in einzelne Druckfarben. Ebenen gibt es danach nicht mehr.
+    pub fn to_multichannel(&mut self, comp: &crate::compose::Compositor, names: [&str; 5]) {
+        if self.color.mode == Mode::Multichannel {
+            return;
+        }
+        let p = comp.flatten(self);
+        let (w, h) = (self.width, self.height);
+        let grey = self.color.is_gray();
+        let ink = |ch: usize| -> Arc<Mask> {
+            let v = |i: usize| {
+                let q = p.at(i * 4);
+                let c = if ch == 3 && !grey { p.k.as_ref().map_or(255.0, |k| k.at(i * 4)[0]) } else { q[ch.min(2)] };
+                ((255.0 - c.min(255.0)) * q[3] / 255.0 + 0.5) as u8
+            };
+            Arc::new(Mask { w, h, data: (0..w as usize * h as usize).map(v).collect() })
+        };
+        let plates: Vec<(usize, &str, [f32; 4])> = if grey {
+            vec![(3, names[3], [0.0, 0.0, 0.0, 100.0])]
+        } else {
+            let mut v = vec![(0, names[0], [100.0, 0.0, 0.0, 0.0]), (1, names[1], [0.0, 100.0, 0.0, 0.0]), (2, names[2], [0.0, 0.0, 100.0, 0.0])];
+            if p.k.is_some() {
+                v.push((3, names[3], [0.0, 0.0, 0.0, 100.0]));
+            }
+            v
+        };
+        let show = ColorSetup { mode: Mode::Cmyk, ..Default::default() };
+        let mut new: Vec<Channel> = plates.into_iter().map(|(i, n, c)| Channel { name: n.into(), spot: Some(Spot { color: show.rgb_of(c), solidity: 0.0 }), data: ink(i) }).collect();
+        new.append(&mut self.channels);
+        self.channels = new;
+        self.color = ColorSetup { mode: Mode::Multichannel, ..Default::default() };
+        self.layers = vec![Layer::raster(names[4], PixelBuf::filled(w, h, [255; 4]), 0, 0)];
+        self.select_layer(self.layers[0].id);
+        self.settle();
+    }
+    /// Fügt aus Mehrkanal wieder ein gewöhnliches Bild zusammen. Die Volltonfarben gehen darin auf.
+    pub fn from_multichannel(&mut self, comp: &crate::compose::Compositor, to: Arc<Profile>, name: &str) {
+        let (mut p, _) = comp.output(self);
+        p.set_depth(self.depth);
+        self.channels.retain(|c| c.spot.is_none());
+        self.color = ColorSetup { mode: Mode::Rgb, ..Default::default() };
+        self.layers = vec![Layer::raster(name, p, 0, 0)];
+        self.select_layer(self.layers[0].id);
+        self.convert_profile(to, Intent::Perceptual);
+    }
+    /// Wechselt in das Farbmodell von `to`, egal aus welchem. `name` heißt die Ebene, falls dabei alles zusammengefasst wird.
+    pub fn change_mode(&mut self, to: Arc<Profile>, intent: Intent, comp: &crate::compose::Compositor, name: &str) {
+        match (self.color.mode, to.mode) {
+            (Mode::Multichannel, _) => self.from_multichannel(comp, to, name),
+            // Die Tonwerte sind dieselben, es entfallen nur die Druckfarben.
+            (Mode::Duotone, Mode::Gray) => {
+                self.color.mode = Mode::Gray;
+                self.color.duo.clear();
+            }
+            _ => self.convert_profile(to, intent),
+        }
+    }
+    /// Schaltet auf Duplex um oder ändert dessen Druckfarben.
+    pub fn set_duotone(&mut self, inks: Vec<color::DuoInk>) {
+        if !self.color.is_gray() {
+            self.convert_profile(color::default_for(Mode::Gray), Intent::Perceptual);
+        }
+        self.color.mode = Mode::Duotone;
+        self.color.duo = inks;
     }
     /// Deutet die vorhandenen Zahlen nach einem anderen Profil. Das Bild sieht danach anders aus.
     pub fn assign_profile(&mut self, p: Arc<Profile>) -> bool {
-        let ok = p.mode == self.color.mode;
+        let ok = p.mode == self.color.mode && matches!(p.mode, Mode::Rgb | Mode::Cmyk);
         if ok {
             self.color.profile = Some(p);
         }
@@ -656,8 +887,8 @@ impl Document {
         let from = self.color.profile();
         let c = color::convert(&from, &to, intent);
         let srgb = color::srgb();
-        // Farben in Beschreibungen gelten bei RGB im Dokumentprofil, bei CMYK in sRGB.
-        let space = |p: &Arc<Profile>| if p.mode == Mode::Cmyk { srgb.clone() } else { p.clone() };
+        // Farben in Beschreibungen gelten bei RGB im Dokumentprofil, sonst in sRGB.
+        let space = |p: &Arc<Profile>| if p.mode != Mode::Rgb { srgb.clone() } else { p.clone() };
         let colors = color::convert(&space(&from), &space(&to), Intent::Relative);
         let map = |v: Rgba| {
             let n = colors.one(v.into()).px;
@@ -665,7 +896,9 @@ impl Document {
         };
         let old = self.color.clone();
         self.color.mode = to.mode;
-        self.color.profile = Some(to);
+        self.color.duo.clear();
+        // Lab und Graustufen kennen nur ihr eingebautes Profil.
+        self.color.profile = matches!(to.mode, Mode::Rgb | Mode::Cmyk).then(|| to.clone());
         if !self.color.is_cmyk() {
             self.color.inks.clear();
         }
@@ -673,11 +906,16 @@ impl Document {
         for l in &mut self.layers {
             l.walk_mut(&mut |l| {
                 l.map_colors(&map);
-                let conv = |p: &PixelBuf| match (old.is_cmyk(), p.k.is_some()) {
-                    // Eingebettete RGB-Bilder in CMYK-Dokumenten sind in sRGB.
-                    (true, false) if !color.is_cmyk() => color::convert(&srgb, &color.profile(), intent).buf(p),
-                    (true, false) => p.clone(),
-                    _ => c.buf(p),
+                let conv = |p: &PixelBuf| {
+                    let native = !old.translates() || old.is_gray() || old.is_cmyk() && p.k.is_some() || old.is_lab() && p.lab;
+                    if !native {
+                        // Eingebettete RGB-Bilder in anderen Farbmodellen sind in sRGB.
+                        if color.translates() { p.clone() } else { color::convert(&srgb, &color.profile(), intent).buf(p) }
+                    } else if old.mode == Mode::Duotone {
+                        old.out(p, &to, intent)
+                    } else {
+                        c.buf(p)
+                    }
                 };
                 match &mut l.kind {
                     LayerKind::Raster => l.pixels = Arc::new(conv(&l.pixels)),
@@ -764,6 +1002,13 @@ impl Document {
     /// Fügt direkt über der aktiven Ebene ein und wählt die neue Ebene aus.
     pub fn insert_above_active(&mut self, l: Layer) -> LayerId {
         let id = l.id;
+        // Eine aktive Zeichenfläche nimmt neue Ebenen in sich auf.
+        let onto = l.board.is_none() && self.active_layer().is_some_and(|a| a.board.is_some());
+        if let (true, Some(c)) = (onto, self.active_mut().and_then(Layer::children_mut)) {
+            c.push(l);
+            self.select_layer(id);
+            return id;
+        }
         match self.path_of(self.active) {
             Some(p) => {
                 let (last, parents) = p.split_last().expect("Weg ist nie leer");

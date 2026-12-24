@@ -11,14 +11,17 @@ use crate::icons::{self, Icon};
 use crate::lang::{de, t};
 use crate::settings::dirs;
 use crate::theme::{semibold, tk};
+use crate::tools::PaintSet;
 use crate::widgets::*;
 use eframe::egui::*;
 use pixelflop_core::adjust::Adjustment;
 use pixelflop_core::blend::BlendMode;
 use pixelflop_core::buffer::IRect;
 use pixelflop_core::color::Intent;
-use pixelflop_core::document::{Document, Layer, LayerKind, LayerStyle};
+use pixelflop_core::color::DuoInk;
+use pixelflop_core::document::{Document, Layer, LayerKind, LayerStyle, Tonemap};
 use pixelflop_core::io::{self, flat, project, psd, write_atomic};
+use pixelflop_core::paint::Brush;
 use pixelflop_core::selection::{self, Combine};
 use pixelflop_core::transform::{self, Homography, Resample};
 use serde::{Deserialize, Serialize};
@@ -53,6 +56,28 @@ pub enum Step {
     Move(i32, i32),
     Transform(Homography),
     Profile { assign: bool, name: String, intent: Intent },
+    /// Von 32 Bit auf eine kleinere Farbtiefe.
+    Tone { depth: u8, how: Tonemap },
+    Duotone(Vec<DuoInk>),
+    Spot { name: String, color: [u8; 3], solidity: f32 },
+    Paint(Box<Stroke>),
+}
+/// Ein Pinselstrich mit allem, was sein Aussehen bestimmt. Die Farben stehen im Schritt davor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stroke {
+    pub tool: String,
+    #[serde(default)]
+    pub brush: Brush,
+    #[serde(default)]
+    pub set: PaintSet,
+    /// Auf die Ebenenmaske statt auf die Ebene.
+    #[serde(default)]
+    pub mask: bool,
+    /// Abstand der Quelle beim Stempeln und Reparieren.
+    #[serde(default)]
+    pub offset: Option<[f32; 2]>,
+    /// Lage im Bild und Druck des Stifts.
+    pub points: Vec<[f32; 3]>,
 }
 
 fn kind_name(k: &LayerKind) -> String {
@@ -86,8 +111,12 @@ impl Step {
             Step::Kind(k) => format!("{} {}", t("Werte:", "Values:"), kind_name(k)),
             Step::Add { kind, .. } => format!("{} {}", t("Neu:", "New:"), kind_name(kind)),
             Step::Paste => t("Einfügen", "Paste").into(),
+            Step::Paint(s) => crate::tools::Tool::ALL.iter().find(|t| format!("{t:?}") == s.tool).map_or(s.tool.as_str(), |t| t.name()).into(),
             Step::Move(x, y) => format!("{} {x}, {y} px", t("Verschieben", "Move")),
             Step::Transform(_) => t("Transformieren", "Transform").into(),
+            Step::Tone { depth, .. } => format!("{} {depth} Bit", t("HDR-Tonung:", "HDR Toning:")),
+            Step::Duotone(i) => format!("{} ({})", t("Duplex", "Duotone"), i.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(", ")),
+            Step::Spot { name, .. } => format!("{} {name}", t("Volltonfarbe:", "Spot Color:")),
             Step::Profile { assign, name, .. } => format!("{} {name}", if *assign { t("Profil zuweisen:", "Assign Profile:") } else { t("In Profil umwandeln:", "Convert to Profile:") }),
         }
     }
@@ -108,10 +137,10 @@ pub struct Action {
     pub items: Vec<Item>,
 }
 impl Action {
-    fn new(name: &str, steps: Vec<Step>) -> Self {
+    pub fn new(name: &str, steps: Vec<Step>) -> Self {
         Self { name: name.into(), items: steps.into_iter().map(|step| Item { step, on: true }).collect() }
     }
-    fn steps(&self) -> Vec<Step> {
+    pub fn steps(&self) -> Vec<Step> {
         self.items.iter().filter(|i| i.on).map(|i| i.step.clone()).collect()
     }
 }
@@ -345,7 +374,7 @@ impl App {
             self.start_play(name, steps, uid);
         }
     }
-    fn start_play(&mut self, name: String, steps: Vec<Step>, uid: u64) {
+    pub fn start_play(&mut self, name: String, steps: Vec<Step>, uid: u64) {
         self.actions.said = None;
         self.actions.play = Some(Player { name, steps, i: 0, uid, before: u64::MAX, colors: (self.fg, self.bg) });
         self.ctx.request_repaint();
@@ -416,7 +445,10 @@ impl App {
         let name = s.name();
         match s {
             Step::Cmd(k) => match Cmd::from_key(&k) {
-                Some(c) => self.run(c),
+                Some(c) => {
+                    self.leave_float(c);
+                    self.run(c);
+                }
                 None => self.toast(t("Diesen Befehl gibt es hier nicht.", "This command does not exist here.")),
             },
             Step::Op(o) => self.apply_live(o, name),
@@ -507,6 +539,7 @@ impl App {
                 });
             }
             Step::Paste => self.paste(None),
+            Step::Paint(s) => self.replay(*s),
             Step::Move(x, y) => {
                 self.edit(&name, |d, _| {
                     for i in d.selected_roots() {
@@ -527,6 +560,9 @@ impl App {
                     true
                 });
             }
+            Step::Tone { depth, how } => self.apply_tone(depth, how, None),
+            Step::Duotone(inks) => self.apply_duotone(inks),
+            Step::Spot { name, color, solidity } => self.apply_spot(None, name, color, solidity),
             Step::Profile { assign, name, intent } => match self.profile_named(&name) {
                 Some(p) => {
                     if !self.d().is_some_and(|d| d.doc.color.profile() == p) {
@@ -598,9 +634,12 @@ impl App {
                 let Some((doc, comp)) = self.by_uid(uid).map(|d| (d.doc.clone(), d.comp.clone())) else { return };
                 self.spawn(t("Speichere", "Saving"), move || {
                     let data = match format {
-                        BatchFormat::Psd => psd::encode(&doc, &comp).map(|r| r.0),
+                        BatchFormat::Psd => psd::encode(&doc, &comp, false).map(|r| r.0),
                         BatchFormat::Project => project::encode(&doc),
-                        BatchFormat::Flat(f) => flat::encode(&comp.flatten(&doc), &doc.color, &flat::ExportOptions { format: f, quality, dpi: doc.dpi, ..Default::default() }),
+                        BatchFormat::Flat(f) => {
+                            let (p, color) = comp.output(&doc);
+                            flat::encode(&p, &color, &flat::ExportOptions { format: f, quality, dpi: doc.dpi, ..Default::default() })
+                        }
                     };
                     let r = data.and_then(|d| write_atomic(&free_name(&to, &stem, format.ext()), &d));
                     Box::new(move |a: &mut App| {

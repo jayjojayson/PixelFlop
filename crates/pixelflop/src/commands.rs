@@ -4,7 +4,8 @@ use crate::actions::{Step, note};
 use crate::app::App;
 use crate::canvas::Act;
 use crate::dialogs::{Dialog, LiveOp, Op, ProfileUse};
-use crate::doc::{Doc, Show, Target, full_mask};
+use crate::doc::{Doc, Grey, Show, Target, full_mask};
+use crate::files::Layered;
 use crate::lang::{de, t};
 use crate::theme::{Theme, tk};
 use crate::tools::{GROUPS, Tool};
@@ -12,9 +13,10 @@ use eframe::egui::*;
 use pixelflop_core::adjust::{Adjustment, Auto, auto_levels, equalize};
 use pixelflop_core::blend::BlendMode;
 use pixelflop_core::buffer::{IRect, Mask};
-use pixelflop_core::color::{Intent, Mode};
+
 use pixelflop_core::document::{Channel, FillSpec, Layer, LayerKind, LayerMask};
 use pixelflop_core::ops::AlignTo;
+use pixelflop_core::shape::BoolOp;
 use pixelflop_core::{filters, paint, selection, transform};
 use std::sync::Arc;
 
@@ -35,11 +37,12 @@ pub enum FillKind {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Cmd {
-    New, Open, Place, Save, SaveAs, SavePsd, Export, Batch, Record, PlayAction, Close, CloseAll, Quit, Recent(usize),
-    Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform,
+    New, Open, Place, Save, SaveAs, SaveLayered(Layered), Export, Print, Batch, Record, PlayAction, Close, CloseAll, Quit, Recent(usize),
+    Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform, Warp, DefinePattern, DefineTip,
+    VecReveal, VecFromPath, VecRaster, VecToggle, VecDelete, LinkLayers, Combine(BoolOp),
     LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs,
     Adjust(usize), AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights,
-    ModeRgb, ModeCmyk, Depth8, Depth16, AssignProfile, ConvertProfile, ProofColors, GamutWarning, ProofSetup,
+    ModeGray, ModeDuotone, ModeRgb, ModeCmyk, ModeLab, ModeMulti, Depth8, Depth16, Depth32, NewSpot, AssignProfile, ConvertProfile, ProofColors, GamutWarning, ProofSetup,
     ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny, FlipH, FlipV, CropSel, Trim, DuplicateDoc,
     NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, NewGroup, GroupSel, Ungroup, AdjLayer(usize), FillLayer(FillKind),
     Styles, CopyStyle, PasteStyle, ClearStyle, MaskReveal, MaskHide, MaskDelete, MaskApply, MaskInvert, MaskToggle,
@@ -74,8 +77,9 @@ impl Cmd {
             Place => t("Platzieren …", "Place…"),
             Save => t("Speichern", "Save"),
             SaveAs => t("Speichern unter …", "Save As…"),
-            SavePsd => t("Kopie als PSD speichern …", "Save a Copy as PSD…"),
+            SaveLayered(l) => return l.title(),
             Export => t("Exportieren als …", "Export As…"),
+            Print => t("Drucken …", "Print…"),
             Batch => t("Stapelverarbeitung …", "Batch…"),
             Record => t("Aktion aufzeichnen/beenden", "Record/Stop Action"),
             PlayAction => t("Gewählte Aktion abspielen", "Play Selected Action"),
@@ -96,6 +100,19 @@ impl Cmd {
             StrokeSel => t("Kontur füllen …", "Stroke…"),
             ContentFill => t("Inhaltsbasiert füllen", "Content-Aware Fill"),
             Transform => t("Frei transformieren", "Free Transform"),
+            Warp => t("Verkrümmen", "Warp"),
+            DefinePattern => t("Muster festlegen", "Define Pattern"),
+            DefineTip => t("Pinselspitze festlegen", "Define Brush Tip"),
+            VecReveal => t("Vektormaske hinzufügen", "Add Vector Mask"),
+            VecFromPath => t("Vektormaske aus Pfad", "Vector Mask from Path"),
+            VecRaster => t("Vektormaske rastern", "Rasterize Vector Mask"),
+            VecToggle => t("Vektormaske aktivieren/deaktivieren", "Enable/Disable Vector Mask"),
+            VecDelete => t("Vektormaske löschen", "Delete Vector Mask"),
+            LinkLayers => t("Ebenen verknüpfen/lösen", "Link/Unlink Layers"),
+            Combine(BoolOp::Add) => t("Formen vereinen", "Unite Shapes"),
+            Combine(BoolOp::Subtract) => t("Vordere Form abziehen", "Subtract Front Shape"),
+            Combine(BoolOp::Intersect) => t("Schnittmenge der Formen", "Intersect Shapes"),
+            Combine(BoolOp::Exclude) => t("Überlappung der Formen ausschließen", "Exclude Overlapping Shapes"),
             LayerFlipH => t("Ebene horizontal spiegeln", "Flip Layer Horizontal"),
             LayerFlipV => t("Ebene vertikal spiegeln", "Flip Layer Vertical"),
             LayerCw => t("Ebene um 90° im Uhrzeigersinn drehen", "Rotate Layer 90° CW"),
@@ -115,6 +132,12 @@ impl Cmd {
             ModeCmyk => t("CMYK-Farbe", "CMYK Color"),
             Depth8 => t("8 Bit/Kanal", "8 Bits/Channel"),
             Depth16 => t("16 Bit/Kanal", "16 Bits/Channel"),
+            Depth32 => t("32 Bit/Kanal", "32 Bits/Channel"),
+            ModeGray => t("Graustufen", "Grayscale"),
+            ModeDuotone => t("Duplex …", "Duotone…"),
+            ModeLab => t("Lab-Farbe", "Lab Color"),
+            ModeMulti => t("Mehrkanal", "Multichannel"),
+            NewSpot => t("Neuer Volltonfarbkanal …", "New Spot Channel…"),
             AssignProfile => t("Profil zuweisen …", "Assign Profile…"),
             ConvertProfile => t("In Profil umwandeln …", "Convert to Profile…"),
             ProofColors => t("Farbproof", "Proof Colors"),
@@ -156,8 +179,8 @@ impl Cmd {
             Clip => t("Schnittmaske erstellen/aufheben", "Create/Release Clipping Mask"),
             Rasterize => t("Rastern", "Rasterize"),
             ToSmart => t("In Smartobjekt konvertieren", "Convert to Smart Object"),
-            Merge => t("Nach unten zusammenfügen", "Merge Down"),
-            MergeVisible => t("Sichtbare zusammenfügen", "Merge Visible"),
+            Merge => t("Nach unten zusammenführen", "Merge Down"),
+            MergeVisible => t("Sichtbare zusammenführen", "Merge Visible"),
             Flatten => t("Auf Hintergrundebene reduzieren", "Flatten Image"),
             Stamp => t("Sichtbare auf neue Ebene stempeln", "Stamp Visible"),
             LayerUp => t("Schrittweise nach vorne", "Bring Forward"),
@@ -225,6 +248,7 @@ impl Cmd {
             Save => (C, Key::S),
             SaveAs => (cs(), Key::S),
             Export => (csa(), Key::S),
+            Print => (C, Key::P),
             Close => (C, Key::W),
             CloseAll => (ca(), Key::W),
             Quit => (C, Key::Q),
@@ -298,8 +322,9 @@ impl Cmd {
     pub fn all() -> Vec<Cmd> {
         use Cmd::*;
         let mut v = vec![
-            New, Open, Place, Save, SaveAs, SavePsd, Export, Batch, Record, PlayAction, Close, CloseAll, Quit, Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform,
-            LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs, AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights, ModeRgb, ModeCmyk, Depth8, Depth16, AssignProfile, ConvertProfile, ProofColors, GamutWarning, ProofSetup, ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny,
+            New, Open, Place, Save, SaveAs, SaveLayered(Layered::Psd), SaveLayered(Layered::Psb), SaveLayered(Layered::Tiff), SaveLayered(Layered::Ora), SaveLayered(Layered::Kra), SaveLayered(Layered::Xcf), Export, Print, Batch, Record, PlayAction, Close, CloseAll, Quit, Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform, Warp, DefinePattern, DefineTip,
+            VecReveal, VecFromPath, VecRaster, VecToggle, VecDelete, LinkLayers, Combine(BoolOp::Add), Combine(BoolOp::Subtract), Combine(BoolOp::Intersect), Combine(BoolOp::Exclude),
+            LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs, AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights, ModeGray, ModeDuotone, ModeRgb, ModeCmyk, ModeLab, ModeMulti, Depth8, Depth16, Depth32, NewSpot, AssignProfile, ConvertProfile, ProofColors, GamutWarning, ProofSetup, ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny,
             FlipH, FlipV, CropSel, Trim, DuplicateDoc, NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, NewGroup, GroupSel, Ungroup, FillLayer(FillKind::Solid), FillLayer(FillKind::Gradient),
             FillLayer(FillKind::Pattern), Styles, CopyStyle, PasteStyle, ClearStyle, MaskReveal, MaskHide, MaskDelete, MaskApply, MaskInvert, MaskToggle, Clip, Rasterize, ToSmart, Merge,
             MergeVisible, Flatten, Stamp, LayerUp, LayerDown, LayerFront, LayerBack, AlignL, AlignCH, AlignR, AlignT, AlignCV, AlignB, DistH, DistV, RenameLayer, SelAll, Deselect, Reselect,
@@ -318,11 +343,11 @@ impl Cmd {
         match self {
             Adjust(i) => i == INVERT,
             Filter(id) => filters::find(id).is_some_and(|f| f.params.is_empty()),
-            Cut | Copy | CopyMerged | Clear | FillFg | FillBg | ContentFill | LayerFlipH | LayerFlipV | LayerCw | LayerCcw | Layer180 | AutoTone | AutoContrast | AutoColor | Equalize | ModeRgb | ModeCmyk
-            | Depth8 | Depth16 | RotCw | RotCcw | Rot180 | FlipH | FlipV | CropSel | Trim | NewLayer | ViaCopy | ViaCut | DupLayer | DelLayer | NewGroup | GroupSel | Ungroup | AdjLayer(_) | FillLayer(_)
+            Cut | Copy | CopyMerged | Clear | FillFg | FillBg | ContentFill | LayerFlipH | LayerFlipV | LayerCw | LayerCcw | Layer180 | AutoTone | AutoContrast | AutoColor | Equalize | ModeGray | ModeRgb | ModeCmyk | ModeLab | ModeMulti
+            | Depth8 | Depth16 | Depth32 | RotCw | RotCcw | Rot180 | FlipH | FlipV | CropSel | Trim | NewLayer | ViaCopy | ViaCut | DupLayer | DelLayer | NewGroup | GroupSel | Ungroup | AdjLayer(_) | FillLayer(_)
             | PasteStyle | ClearStyle | MaskReveal | MaskHide | MaskDelete | MaskApply | MaskInvert | MaskToggle | Clip | Rasterize | ToSmart | Merge | MergeVisible | Flatten | Stamp | LayerUp | LayerDown
             | LayerFront | LayerBack | AlignL | AlignCH | AlignR | AlignT | AlignCV | AlignB | DistH | DistV | SelAll | Deselect | Reselect | Inverse | SelFromLayer | SelFromMask | SaveSel | LoadSel(_)
-            | ClearGuides => true,
+            | ClearGuides | VecReveal | VecFromPath | VecRaster | VecToggle | VecDelete | LinkLayers | Combine(_) => true,
             _ => false,
         }
     }
@@ -380,6 +405,19 @@ pub fn keys_text(m: Modifiers, k: Key) -> String {
 }
 
 impl App {
+    /// Name eines Befehls, passend zu dem, was er gerade bewirkt.
+    pub fn label(&self, c: Cmd) -> String {
+        if let (Cmd::Merge, Some(d)) = (c, self.d()) {
+            let ids = d.doc.selected_roots();
+            if ids.len() > 1 {
+                return t("Ebenen zusammenführen", "Merge Layers").into();
+            }
+            if ids.first().and_then(|i| d.doc.layer(*i)).is_some_and(Layer::is_group) {
+                return t("Gruppe zusammenführen", "Merge Group").into();
+            }
+        }
+        c.name()
+    }
     /// Tastenkürzel, sofern kein Dialog offen ist.
     pub fn shortcuts(&mut self, ctx: &Context) {
         if self.dialog.is_some() || ctx.any_popup_open() {
@@ -490,7 +528,7 @@ impl App {
         self.nested += 1;
         self.execute(c);
         self.nested -= 1;
-        if self.nested == 0 && c.records() && self.d().is_some() {
+        if self.nested == 0 && c.records() && self.d().is_some() && !matches!(self.dialog, Some(Dialog::Tone(_))) {
             if matches!(c, Cmd::FillFg | Cmd::FillBg | Cmd::FillLayer(_)) {
                 self.note_colors();
             }
@@ -512,7 +550,7 @@ impl App {
             self.finish_modes();
             self.act = Act::None;
         }
-        let name = c.name();
+        let name = self.label(c);
         let name = name.trim_end_matches(['…', ' ']).to_string();
         let (fg, bg) = (self.fg, self.bg);
         match c {
@@ -525,8 +563,9 @@ impl App {
             SaveAs => {
                 self.save(self.cur, true);
             }
-            SavePsd => self.save_psd_copy(),
+            SaveLayered(l) => self.save_layered(l),
             Export => self.dialog = Some(Dialog::export(self)),
+            Print => self.print_dialog(),
             Batch => {
                 if self.actions.recording.is_none() && !self.actions.playing() && !self.actions.batching() {
                     self.dialog = Some(crate::actions::batch_dialog(self));
@@ -608,20 +647,11 @@ impl App {
                 });
             }
             ShadowsHighlights => self.open_live(Op::ShadowsHighlights([35.0, 0.0, 30.0])),
-            ModeRgb | ModeCmyk => {
-                let mode = if c == ModeRgb { Mode::Rgb } else { Mode::Cmyk };
-                if self.d().is_some_and(|d| d.doc.color.mode != mode) {
-                    self.use_profile(ProfileUse::Convert, pixelflop_core::color::default_for(mode), Intent::Perceptual);
-                }
-            }
-            Depth8 | Depth16 => {
-                let n = if c == Depth16 { 16 } else { 8 };
-                self.edit(&name, |d, _| {
-                    let ok = d.depth != n;
-                    d.set_depth(n);
-                    ok
-                });
-            }
+            ModeGray | ModeDuotone | ModeRgb | ModeCmyk | ModeLab | ModeMulti => self.change_mode(c),
+            Depth8 => self.change_depth(8),
+            Depth16 => self.change_depth(16),
+            Depth32 => self.change_depth(32),
+            NewSpot => self.open_spot(None),
             AssignProfile => self.open_profile(ProfileUse::Assign),
             ConvertProfile => self.open_profile(ProfileUse::Convert),
             ProofSetup => self.open_profile(ProfileUse::Proof),
@@ -679,7 +709,8 @@ impl App {
             DuplicateDoc => {
                 if let Some(d) = self.d() {
                     let title = format!("{} {}", d.title.trim_end_matches(".pixelflop"), t("Kopie", "copy"));
-                    let n = Doc::new(d.doc.clone(), title, None, &name, self.set.history_steps);
+                    let mut n = Doc::new(d.doc.clone(), title, None, &name, self.set.history_steps);
+                    n.comp = self.compositor();
                     self.docs.push(n);
                     self.cur = self.docs.len() - 1;
                 }
@@ -807,6 +838,10 @@ impl App {
                     true
                 });
             }
+            VecReveal | VecFromPath | VecRaster | VecToggle | VecDelete | LinkLayers | Combine(_) => self.form_cmd(c),
+            Warp => self.start_warp(),
+            DefinePattern => self.define_pattern(),
+            DefineTip => self.define_tip(),
             MaskApply => {
                 self.edit(&name, |d, _| d.apply_mask());
             }
@@ -834,6 +869,7 @@ impl App {
                         // Füllebenen haben keine eigenen Pixel, sie werden einmal ausgerechnet.
                         let mut one = l.clone();
                         (one.opacity, one.fill, one.visible, one.clip, one.mask, one.style, one.blend) = (1.0, 1.0, true, false, None, None, BlendMode::Normal);
+                        one.vector = None;
                         let p = cp.render_layers(d, &[one], d.rect());
                         let Some(l) = d.active_mut() else { return false };
                         l.kind = LayerKind::Raster;
@@ -855,7 +891,7 @@ impl App {
             }
             MergeVisible => {
                 self.edit(&name, |d, cp| {
-                    d.merge_visible(cp, t("Zusammengefügt", "Merged"));
+                    d.merge_visible(cp, t("Zusammengeführt", "Merged"));
                     true
                 });
             }
@@ -957,7 +993,7 @@ impl App {
                     self.edit(&name, |d, _| {
                         let Some(s) = d.selection.clone() else { return false };
                         let n = format!("Alpha {}", d.channels.len() + 1);
-                        d.channels.push(Channel { name: n, data: s });
+                        d.channels.push(Channel { name: n, spot: None, data: s });
                         true
                     });
                 }
@@ -1072,8 +1108,7 @@ impl App {
     }
 
     pub fn open_live(&mut self, op: Op) {
-        let mask = self.d().is_some_and(|d| d.target == Target::Mask && d.doc.active_layer().is_some_and(|l| l.mask.is_some()));
-        let ok = mask || self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| !l.lock_pixels && (l.is_raster() && l.pixels.w > 0 || matches!((&op, &l.kind), (Op::Filter { .. }, LayerKind::Smart(_)))));
+        let ok = self.masking() || self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| !l.lock_pixels && (l.is_raster() && l.pixels.w > 0 || matches!((&op, &l.kind), (Op::Filter { .. }, LayerKind::Smart(_)))));
         // Renderfilter wie Wolken funktionieren auch auf leeren Ebenen.
         let render = matches!(&op, Op::Filter { id, .. } if filters::find(id).is_some_and(|f| f.group == filters::Group::Render)) && self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| l.is_raster());
         if !ok && !render {
@@ -1093,32 +1128,24 @@ impl App {
     }
     /// Wird gerade eine Maske bemalt (Ebenenmaske oder Maskierungsmodus)?
     pub fn masking(&self) -> bool {
-        self.d().is_some_and(|d| d.quick || d.target == Target::Mask && d.doc.active_layer().is_some_and(|l| l.mask.is_some()))
+        self.d().is_some_and(|d| d.grey().is_some())
     }
     fn edit_mask(&mut self, name: &str, f: impl FnOnce(&mut Mask)) {
-        let quick = self.d().is_some_and(|d| d.quick);
+        let Some(g) = self.d().and_then(|d| d.grey()) else { return };
         self.edit(name, |d, _| {
-            if quick {
-                let mut m = full_mask(d);
-                f(&mut m);
-                d.selection = Some(Arc::new(m));
-                return true;
-            }
-            let Some(m) = d.active_mut().and_then(|l| l.mask.as_mut()) else { return false };
-            f(Arc::make_mut(&mut m.data));
-            true
+            let Some((mut m, ..)) = g.get(d) else { return false };
+            f(Arc::make_mut(&mut m));
+            g.set(d, Arc::unwrap_or_clone(m))
         });
     }
     pub fn fill_target(&mut self, name: &str, color: [u8; 4], opacity: f32) {
-        if self.masking() {
+        if let Some((g, (_, x, y))) = self.d().and_then(|d| d.grey().and_then(|g| Some((g, g.get(&d.doc)?)))) {
             let v = pixelflop_core::buffer::luma(color[0], color[1], color[2]);
-            let quick = self.d().is_some_and(|d| d.quick);
-            let sel = self.d().and_then(|d| if quick { None } else { d.doc.selection.clone() });
-            let off = self.d().and_then(|d| d.doc.active_layer()?.mask.as_ref().map(|m| (m.x, m.y))).unwrap_or((0, 0));
+            let sel = self.d().and_then(|d| if g == Grey::Quick { None } else { d.doc.selection.clone() });
             self.edit_mask(name, |m| {
                 let w = m.w.max(1) as usize;
                 for (i, p) in m.data.iter_mut().enumerate() {
-                    let a = sel.as_ref().map_or(1.0, |s| s.get((i % w) as i32 + off.0, (i / w) as i32 + off.1) as f32 / 255.0) * opacity;
+                    let a = sel.as_ref().map_or(1.0, |s| s.get((i % w) as i32 + x, (i / w) as i32 + y) as f32 / 255.0) * opacity;
                     *p = (*p as f32 + (v as f32 - *p as f32) * a + 0.5) as u8;
                 }
             });
@@ -1130,7 +1157,10 @@ impl App {
             self.edit(name, |d, _| {
                 let Some(l) = d.active_mut() else { return false };
                 match &mut l.kind {
-                    LayerKind::Text(s) => s.color = color,
+                    LayerKind::Text(s) => {
+                        s.color = color;
+                        s.spans.iter_mut().for_each(|s| s.look.color = color);
+                    }
                     LayerKind::Shape(s) => s.fill = Some(FillSpec::Solid(color)),
                     LayerKind::Fill(f) => *f = FillSpec::Solid(color),
                     _ => return false,
@@ -1223,8 +1253,10 @@ impl App {
             PixelGrid => Some(s.set.pixel_grid),
             QuickMask => Some(s.d().is_some_and(|d| d.quick)),
             Record => Some(s.actions.recording.is_some()),
-            ModeRgb | ModeCmyk => Some(s.d().is_some_and(|d| d.doc.color.is_cmyk() == (c == ModeCmyk))),
-            Depth8 | Depth16 => Some(s.d().is_some_and(|d| d.doc.deep() == (c == Depth16))),
+            ModeGray | ModeDuotone | ModeRgb | ModeCmyk | ModeLab | ModeMulti => Some(s.d().is_some_and(|d| crate::modes::mode_of(c) == d.doc.color.mode)),
+            Depth8 => Some(s.d().is_some_and(|d| d.doc.depth == 8)),
+            Depth16 => Some(s.d().is_some_and(|d| d.doc.depth == 16)),
+            Depth32 => Some(s.d().is_some_and(|d| d.doc.depth == 32)),
             ProofColors => Some(s.d().is_some_and(|d| d.proofing)),
             GamutWarning => Some(s.d().is_some_and(|d| d.gamut)),
             SetTheme(x) => Some(s.set.theme == x),
@@ -1237,8 +1269,8 @@ impl App {
         MenuBar::new().ui(ui, |ui| {
             ui.menu_button(t("Datei", "File"), |ui| {
                 wide(ui);
-                menu_item(ui, New, has, None, &mut go);
-                menu_item(ui, Open, has, None, &mut go);
+                menu_item(ui, New, New.name(), has, None, &mut go);
+                menu_item(ui, Open, Open.name(), has, None, &mut go);
                 let names: Vec<String> = self.set.recent.iter().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())).collect();
                 ui.add_enabled_ui(!names.is_empty(), |ui| {
                     ui.menu_button(t("Zuletzt verwendet", "Open Recent"), |ui| {
@@ -1250,12 +1282,22 @@ impl App {
                         }
                     });
                 });
-                let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, has, None, &mut go);
+                let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, c.name(), has, None, &mut go);
                 item(ui, Place);
                 ui.separator();
-                for c in [Save, SaveAs, SavePsd, Export] {
+                let layered = Layered::ALL.map(SaveLayered);
+                for c in [Save, SaveAs, Export] {
                     item(ui, c);
                 }
+                ui.add_enabled_ui(has, |ui| {
+                    ui.menu_button(t("Kopie mit Ebenen speichern", "Save Layered Copy"), |ui| {
+                        for l in layered {
+                            item(ui, l);
+                        }
+                    });
+                });
+                ui.separator();
+                item(ui, Print);
                 ui.separator();
                 for c in [Batch, Record, PlayAction] {
                     item(ui, c);
@@ -1268,7 +1310,7 @@ impl App {
                 item(ui, Quit);
             });
             let me = &*self;
-            let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, has, toggled(c, me), &mut go);
+            let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, me.label(c), has, toggled(c, me), &mut go);
             macro_rules! items {
                 ($ui:expr, $($c:expr),* $(,)?) => {{ $(item($ui, $c);)* }};
             }
@@ -1280,17 +1322,19 @@ impl App {
                 ui.separator();
                 items!(ui, Fill, FillFg, FillBg, ContentFill, StrokeSel);
                 ui.separator();
-                items!(ui, Transform);
+                items!(ui, Transform, Warp);
                 ui.menu_button(t("Transformieren", "Transform"), |ui| items!(ui, LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180));
+                ui.separator();
+                items!(ui, DefineTip, DefinePattern);
                 ui.separator();
                 items!(ui, Palette, Prefs);
             });
             ui.menu_button(t("Bild", "Image"), |ui| {
                 wide(ui);
                 ui.menu_button(t("Modus", "Mode"), |ui| {
-                    items!(ui, ModeRgb, ModeCmyk);
+                    items!(ui, ModeGray, ModeDuotone, ModeRgb, ModeCmyk, ModeLab, ModeMulti);
                     ui.separator();
-                    items!(ui, Depth8, Depth16);
+                    items!(ui, Depth8, Depth16, Depth32);
                     ui.separator();
                     items!(ui, AssignProfile, ConvertProfile);
                 });
@@ -1325,9 +1369,11 @@ impl App {
                 ui.menu_button(t("Neue Füllebene", "New Fill Layer"), |ui| items!(ui, FillLayer(FillKind::Solid), FillLayer(FillKind::Gradient), FillLayer(FillKind::Pattern)));
                 ui.menu_button(t("Ebenenstil", "Layer Style"), |ui| items!(ui, Styles, CopyStyle, PasteStyle, ClearStyle));
                 ui.menu_button(t("Ebenenmaske", "Layer Mask"), |ui| items!(ui, MaskReveal, MaskHide, MaskApply, MaskInvert, MaskToggle, MaskDelete));
-                items!(ui, Clip);
+                ui.menu_button(t("Vektormaske", "Vector Mask"), |ui| items!(ui, VecReveal, VecFromPath, VecRaster, VecToggle, VecDelete));
+                items!(ui, Clip, LinkLayers);
                 ui.separator();
                 items!(ui, ToSmart, Rasterize);
+                ui.menu_button(t("Formen verrechnen", "Combine Shapes"), |ui| items!(ui, Combine(BoolOp::Add), Combine(BoolOp::Subtract), Combine(BoolOp::Intersect), Combine(BoolOp::Exclude)));
                 ui.separator();
                 items!(ui, NewGroup, GroupSel, Ungroup);
                 ui.menu_button(t("Anordnen", "Arrange"), |ui| items!(ui, LayerFront, LayerUp, LayerDown, LayerBack));
@@ -1390,13 +1436,18 @@ impl App {
     pub fn show(&mut self, s: Show) {
         if let Some(d) = self.dm() {
             d.show = if d.show == s { Show::Image } else { s };
+            match d.show {
+                Show::Alpha(i) => d.target = Target::Channel(i),
+                _ if matches!(d.target, Target::Channel(_)) => d.target = Target::Pixels,
+                _ => {}
+            }
             d.touch_all();
         }
     }
 }
 
-fn menu_item(ui: &mut Ui, c: Cmd, has: bool, mark: Option<bool>, go: &mut Option<Cmd>) {
-    let mut b = Button::new(c.name()).wrap_mode(TextWrapMode::Extend);
+fn menu_item(ui: &mut Ui, c: Cmd, name: String, has: bool, mark: Option<bool>, go: &mut Option<Cmd>) {
+    let mut b = Button::new(name).wrap_mode(TextWrapMode::Extend);
     let k = c.shortcut_text();
     if mark == Some(true) {
         b = b.selected(true);

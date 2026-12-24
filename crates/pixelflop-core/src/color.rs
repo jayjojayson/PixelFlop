@@ -7,7 +7,7 @@
 use crate::adjust::GradientStop;
 use crate::buffer::{PixelBuf, Rgba, Tint};
 use crate::document::FillSpec;
-use moxcms::{ColorProfile, DataColorSpace, Layout, RenderingIntent, Transform16BitExecutor, TransformOptions};
+use moxcms::{ColorProfile, DataColorSpace, Layout, ProfileText, RenderingIntent, Transform16BitExecutor, TransformOptions};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,12 +19,38 @@ pub enum Mode {
     #[default]
     Rgb,
     Cmyk,
+    Lab,
+    Gray,
+    /// Graustufen, gedruckt mit einer bis vier frei gewählten Farben.
+    Duotone,
+    /// Nur noch einzelne Farbkanäle, keine Ebenen.
+    Multichannel,
 }
 impl Mode {
+    pub const ALL: [Mode; 6] = [Mode::Gray, Mode::Duotone, Mode::Rgb, Mode::Cmyk, Mode::Lab, Mode::Multichannel];
+    /// Modi, die intern mit einem einzigen Grauwert je Pixel rechnen.
+    pub fn is_gray(self) -> bool {
+        matches!(self, Mode::Gray | Mode::Duotone | Mode::Multichannel)
+    }
+    pub fn title(self, de: bool) -> &'static str {
+        match (self, de) {
+            (Mode::Gray, true) => "Graustufen",
+            (Mode::Gray, false) => "Grayscale",
+            (Mode::Duotone, true) => "Duplex",
+            (Mode::Duotone, false) => "Duotone",
+            (Mode::Multichannel, true) => "Mehrkanal",
+            (Mode::Multichannel, false) => "Multichannel",
+            _ => self.name(),
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Mode::Rgb => "RGB",
             Mode::Cmyk => "CMYK",
+            Mode::Lab => "Lab",
+            Mode::Gray => "Gray",
+            Mode::Duotone => "Duotone",
+            Mode::Multichannel => "Multichannel",
         }
     }
 }
@@ -53,7 +79,7 @@ impl Intent {
     }
 }
 
-/// Ein geprüftes ICC-Profil für RGB oder CMYK.
+/// Ein geprüftes ICC-Profil für RGB oder CMYK. Lab und Graustufen haben je ein fest eingebautes.
 pub struct Profile {
     pub name: String,
     pub mode: Mode,
@@ -106,7 +132,10 @@ impl Profile {
     }
 }
 
-fn builtin(name: &str, cms: ColorProfile) -> Arc<Profile> {
+fn builtin(name: &str, mut cms: ColorProfile) -> Arc<Profile> {
+    if let Some(ProfileText::Localizable(t)) = &mut cms.description {
+        t.iter_mut().for_each(|t| t.value = name.into());
+    }
     let icc = cms.encode().unwrap_or_default();
     let mut h = std::hash::DefaultHasher::new();
     icc.hash(&mut h);
@@ -116,9 +145,42 @@ fn builtin(name: &str, cms: ColorProfile) -> Arc<Profile> {
 }
 
 static SRGB: LazyLock<Arc<Profile>> = LazyLock::new(|| builtin("sRGB", ColorProfile::new_srgb()));
+/// sRGB ohne Tonkurve, für Dateien mit linearen Werten.
+static LINEAR: LazyLock<Arc<Profile>> = LazyLock::new(|| {
+    let mut p = ColorProfile::new_srgb();
+    let g = Some(moxcms::ToneReprCurve::Lut(vec![]));
+    (p.red_trc, p.green_trc, p.blue_trc) = (g.clone(), g.clone(), g);
+    p.cicp = None;
+    builtin("sRGB (linear)", p)
+});
+pub fn linear_srgb() -> Arc<Profile> {
+    LINEAR.clone()
+}
+/// ICC-Daten für lineare Graustufen; ohne sie halten andere Programme die Werte für sRGB-Tonwerte.
+pub fn linear_gray_icc() -> &'static [u8] {
+    static ICC: LazyLock<Vec<u8>> = LazyLock::new(|| ColorProfile::new_gray_with_gamma(1.0).encode().unwrap_or_default());
+    &ICC
+}
+/// Profil für Werte, die aus einer linearen Datei stammen und jetzt die Tonkurve von sRGB tragen.
+/// `None`, wenn das schlicht sRGB ist.
+pub fn from_linear(icc: &[u8]) -> Option<Arc<Profile>> {
+    let p = Profile::parse(icc).filter(|p| p.mode == Mode::Rgb)?;
+    let (a, b) = (&p.cms, &SRGB.cms);
+    let near = [(a.red_colorant, b.red_colorant), (a.green_colorant, b.green_colorant), (a.blue_colorant, b.blue_colorant)]
+        .iter()
+        .all(|(a, b)| (a.x - b.x).abs().max((a.y - b.y).abs()).max((a.z - b.z).abs()) < 0.002);
+    // Tabellenprofile haben keine Grundfarben, an denen sich die Kurve tauschen ließe.
+    if near || a.red_trc.is_none() || a.red_colorant.x == 0.0 {
+        return None;
+    }
+    let mut c = ColorProfile::new_srgb();
+    (c.red_colorant, c.green_colorant, c.blue_colorant) = (a.red_colorant, a.green_colorant, a.blue_colorant);
+    c.cicp = None;
+    Some(builtin(&p.name, c))
+}
 static OTHERS: LazyLock<Vec<Arc<Profile>>> = LazyLock::new(|| {
     vec![
-        builtin("A98 RGB (großer Farbraum)", ColorProfile::new_adobe_rgb()),
+        builtin("A98 RGB (großer Farbraum)", a98()),
         builtin("Display P3", ColorProfile::new_display_p3()),
         builtin("ProPhoto RGB", ColorProfile::new_pro_photo_rgb()),
         builtin("Rec. 2020", ColorProfile::new_bt2020()),
@@ -126,6 +188,108 @@ static OTHERS: LazyLock<Vec<Arc<Profile>>> = LazyLock::new(|| {
 });
 static COATED: LazyLock<Arc<Profile>> =
     LazyLock::new(|| Profile::parse(include_bytes!("../assets/PixelFlop-Coated.icc")).expect("mitgeliefertes Profil ist gültig"));
+
+/// Farbraum mit den Grundfarben von 1998 und Gamma 2,2, üblich in Fotografie und Druckvorstufe.
+fn a98() -> ColorProfile {
+    let mut p = ColorProfile::new_srgb();
+    let xyz = |x, y, z| moxcms::Xyzd { x, y, z };
+    p.red_colorant = xyz(0.60974, 0.31111, 0.01947);
+    p.green_colorant = xyz(0.20528, 0.62567, 0.06087);
+    p.blue_colorant = xyz(0.14919, 0.06322, 0.74457);
+    let g = Some(moxcms::curve_from_gamma(563.0 / 256.0));
+    (p.red_trc, p.green_trc, p.blue_trc) = (g.clone(), g.clone(), g);
+    p.cicp = None;
+    p
+}
+
+/// Arbeitsraum hinter Lab: sehr groß, Weiß bei D50, reines Gamma 461/256.
+static WIDE: LazyLock<Arc<Profile>> = LazyLock::new(|| {
+    let mut p = ColorProfile::new_pro_photo_rgb();
+    let g = Some(moxcms::curve_from_gamma(WIDE_GAMMA));
+    (p.red_trc, p.green_trc, p.blue_trc) = (g.clone(), g.clone(), g);
+    builtin("Wide", p)
+});
+const WIDE_GAMMA: f32 = 461.0 / 256.0;
+const D50: [f32; 3] = [0.9642, 1.0, 0.8249];
+/// Matrix des Arbeitsraums nach XYZ und zurück.
+static WIDE_XYZ: LazyLock<([[f32; 3]; 3], [[f32; 3]; 3])> = LazyLock::new(|| {
+    let (r, g, b) = (WIDE.cms.red_colorant, WIDE.cms.green_colorant, WIDE.cms.blue_colorant);
+    let mut m = [[r.x, g.x, b.x], [r.y, g.y, b.y], [r.z, g.z, b.z]];
+    // Weiß soll genau auf L = 100, a = b = 0 fallen.
+    for (row, w) in m.iter_mut().zip(D50) {
+        let k = w as f64 / row.iter().sum::<f64>();
+        row.iter_mut().for_each(|v| *v *= k);
+    }
+    let c = |a: usize, b: usize, c: usize, d: usize| m[a][b] * m[c][d] - m[a][d] * m[c][b];
+    let det = m[0][0] * c(1, 1, 2, 2) - m[0][1] * c(1, 0, 2, 2) + m[0][2] * c(1, 0, 2, 1);
+    let i = [
+        [c(1, 1, 2, 2), -c(0, 1, 2, 2), c(0, 1, 1, 2)],
+        [-c(1, 0, 2, 2), c(0, 0, 2, 2), -c(0, 0, 1, 2)],
+        [c(1, 0, 2, 1), -c(0, 0, 2, 1), c(0, 0, 1, 1)],
+    ];
+    (m.map(|r| r.map(|v| v as f32)), i.map(|r| r.map(|v| (v / det) as f32)))
+});
+#[inline]
+fn mat(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
+}
+/// Beide Matrizen des Arbeitsraums hinter Lab, zeilenweise, für die Grafikkarte.
+pub fn wide_matrices() -> Vec<f32> {
+    let (a, b) = &*WIDE_XYZ;
+    a.iter().chain(b).flatten().copied().collect()
+}
+/// Lab in Kanalwerten (0 bis 1) nach RGB im Arbeitsraum (0 bis 1).
+#[inline]
+pub fn lab_to_wide(c: [f32; 3]) -> [f32; 3] {
+    let y = (c[0] * 100.0 + 16.0) / 116.0;
+    let f = [y + (c[1] * 255.0 - 128.0) / 500.0, y, y - (c[2] * 255.0 - 128.0) / 200.0];
+    let x = [0, 1, 2].map(|i| D50[i] * if f[i] > 6.0 / 29.0 { f[i] * f[i] * f[i] } else { (f[i] - 4.0 / 29.0) * 0.128_418_55 });
+    mat(&WIDE_XYZ.1, x).map(|v| v.clamp(0.0, 1.0).powf(1.0 / WIDE_GAMMA))
+}
+/// Umkehrung von `lab_to_wide`.
+#[inline]
+pub fn wide_to_lab(c: [f32; 3]) -> [f32; 3] {
+    let x = mat(&WIDE_XYZ.0, c.map(|v| v.max(0.0).powf(WIDE_GAMMA)));
+    let f = [0, 1, 2].map(|i| {
+        let t = x[i] / D50[i];
+        if t > 0.008_856_452 { t.cbrt() } else { t * 7.787_037 + 4.0 / 29.0 }
+    });
+    [(116.0 * f[1] - 16.0) / 100.0, (500.0 * (f[0] - f[1]) + 128.0) / 255.0, (200.0 * (f[1] - f[2]) + 128.0) / 255.0].map(|v| v.clamp(0.0, 1.0))
+}
+/// Ganze Bilder zwischen Lab und dem Arbeitsraum umrechnen, damit RGB-Filter auch in Lab stimmen.
+pub fn lab_as_wide(b: &PixelBuf) -> PixelBuf {
+    swap_lab(b, false, &lab_to_wide)
+}
+pub fn wide_as_lab(b: &PixelBuf) -> PixelBuf {
+    swap_lab(b, true, &wide_to_lab)
+}
+fn swap_lab(b: &PixelBuf, lab: bool, f: &(dyn Fn([f32; 3]) -> [f32; 3] + Sync)) -> PixelBuf {
+    let mut o = b.clone();
+    if !lab && !b.deep() {
+        // Der Zwischenschritt braucht mehr Stufen als 8 Bit.
+        o.set_depth(16);
+    }
+    o.lab = lab;
+    o.rows(|_, r| {
+        for x in 0..r.len() {
+            let p = r.px(x);
+            let c = f([p[0] / 255.0, p[1] / 255.0, p[2] / 255.0]).map(|v| v * 255.0);
+            r.put(x, [c[0], c[1], c[2], p[3]]);
+        }
+    });
+    o
+}
+/// Eine Farbe aus Lab-Werten in den Arbeitsraum, 0 bis 255.
+pub fn tint_to_wide(t: Tint) -> Tint {
+    let c = lab_to_wide([t.px[0] / 255.0, t.px[1] / 255.0, t.px[2] / 255.0]).map(|v| v * 255.0);
+    Tint { px: [c[0], c[1], c[2], t.px[3]], k: 255.0 }
+}
+
+fn special(name: &str, mode: Mode, of: &Profile) -> Arc<Profile> {
+    Arc::new(Profile { name: name.into(), mode, icc: vec![], id: of.id ^ (0x9E37_79B9 + mode as u64), cms: of.cms.clone() })
+}
+static LAB: LazyLock<Arc<Profile>> = LazyLock::new(|| special("Lab (D50)", Mode::Lab, &WIDE));
+static GRAY: LazyLock<Arc<Profile>> = LazyLock::new(|| special("Graustufen (sRGB-Tonwerte)", Mode::Gray, &SRGB));
 
 pub fn srgb() -> Arc<Profile> {
     SRGB.clone()
@@ -138,12 +302,26 @@ pub fn default_for(m: Mode) -> Arc<Profile> {
     match m {
         Mode::Rgb => srgb(),
         Mode::Cmyk => coated(),
+        Mode::Lab => LAB.clone(),
+        Mode::Gray | Mode::Duotone | Mode::Multichannel => GRAY.clone(),
     }
+}
+
+/// Tonkurve von sRGB, auch für Werte über Weiß.
+#[inline]
+pub fn encode_srgb(v: f32) -> f32 {
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+#[inline]
+pub fn decode_srgb(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 pub fn builtins() -> Vec<Arc<Profile>> {
     let mut v = vec![srgb()];
     v.extend(OTHERS.iter().cloned());
     v.push(coated());
+    v.push(LAB.clone());
+    v.push(GRAY.clone());
     v
 }
 
@@ -185,6 +363,8 @@ fn transform(a: &Profile, b: &Profile, i: Intent) -> Option<Arc<Transform16BitEx
             Intent::Absolute => RenderingIntent::AbsoluteColorimetric,
         },
         allow_use_cicp_transfer: false,
+        // Mit Festkommazahlen verfälscht die Bibliothek sehr große Farbräume.
+        prefer_fixed_point: false,
         ..Default::default()
     };
     a.cms.create_transform_16bit(lay(a.mode), &b.cms, lay(b.mode), o).ok()
@@ -193,6 +373,7 @@ fn transform(a: &Profile, b: &Profile, i: Intent) -> Option<Arc<Transform16BitEx
 /// Umrechnung zwischen zwei Profilen. `None` als Rechenweg heißt: gleiche Zahlen.
 pub struct Convert {
     ex: Option<Arc<Transform16BitExecutor>>,
+    same: bool,
     from: Mode,
     to: Mode,
 }
@@ -210,18 +391,62 @@ pub fn convert(a: &Profile, b: &Profile, i: Intent) -> Arc<Convert> {
     if c.len() > 24 {
         c.clear();
     }
-    let ex = if a.id == b.id { None } else { transform(a, b, i) };
-    let x = Arc::new(Convert { ex, from: a.mode, to: b.mode });
+    // Hinter Lab und Graustufen stehen eigene Rechenwege; dazwischen übersetzen die Profile wie sonst.
+    let base = |p: &Profile| match p.mode {
+        Mode::Lab => WIDE.id,
+        Mode::Cmyk | Mode::Rgb => p.id,
+        _ => SRGB.id,
+    };
+    let ex = if a.id == b.id || base(a) == base(b) { None } else { transform(a, b, i) };
+    let x = Arc::new(Convert { ex, same: a.id == b.id, from: a.mode, to: b.mode });
     c.insert(key, x.clone());
     x
 }
 
 impl Convert {
     pub fn is_identity(&self) -> bool {
-        self.ex.is_none()
+        self.same || self.ex.is_none() && self.from == self.to
     }
     /// Rechnet eine Zeile um: je Pixel Farbe, Deckkraft und Schwarz, 0 bis 255.
     fn line(&self, px: &mut [[f32; 5]], src: &mut Vec<u16>, dst: &mut Vec<u16>) {
+        if self.is_identity() {
+            return;
+        }
+        if self.from == Mode::Lab {
+            for p in px.iter_mut() {
+                let c = lab_to_wide([p[0] / 255.0, p[1] / 255.0, p[2] / 255.0]);
+                (0..3).for_each(|i| p[i] = c[i] * 255.0);
+            }
+        }
+        // Werte über Weiß (nur 32 Bit) laufen verkleinert durch das Profil und werden danach wieder angehoben.
+        let hot: Vec<(usize, f32)> = if self.from != Mode::Cmyk && self.to != Mode::Cmyk && self.to != Mode::Lab {
+            px.iter().enumerate().filter_map(|(i, p)| Some((i, p[0].max(p[1]).max(p[2]))).filter(|m| m.1 > 255.0)).collect()
+        } else {
+            vec![]
+        };
+        let scale = |p: &mut [f32; 5], k: f32| (0..3).for_each(|i| p[i] = encode_srgb(decode_srgb(p[i] / 255.0) * k) * 255.0);
+        let peak = |m: f32| decode_srgb(m / 255.0);
+        hot.iter().for_each(|(i, m)| scale(&mut px[*i], 1.0 / peak(*m)));
+        self.through(px, src, dst);
+        match self.to {
+            Mode::Lab => px.iter_mut().for_each(|p| {
+                let c = wide_to_lab([p[0] / 255.0, p[1] / 255.0, p[2] / 255.0]);
+                (0..3).for_each(|i| p[i] = c[i] * 255.0);
+            }),
+            // Grau aus der Leuchtdichte, nicht aus dem Mittel der Tonwerte.
+            m if m.is_gray() => px.iter_mut().for_each(|p| {
+                if p[0] != p[1] || p[1] != p[2] {
+                    let l = [p[0], p[1], p[2]].map(|v| decode_srgb(v / 255.0));
+                    let g = encode_srgb(0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]) * 255.0;
+                    (p[0], p[1], p[2]) = (g, g, g);
+                }
+            }),
+            _ => {}
+        }
+        hot.iter().for_each(|(i, m)| scale(&mut px[*i], peak(*m)));
+    }
+    /// Der Schritt durch die ICC-Profile.
+    fn through(&self, px: &mut [[f32; 5]], src: &mut Vec<u16>, dst: &mut Vec<u16>) {
         let Some(ex) = &self.ex else { return };
         let e = |v: f32| (v * 257.0 + 0.5) as u16;
         src.clear();
@@ -256,10 +481,11 @@ impl Convert {
     }
     /// Rechnet ein ganzes Bild um; die Farbtiefe bleibt.
     pub fn buf(&self, b: &PixelBuf) -> PixelBuf {
-        if self.ex.is_none() || b.w == 0 {
+        if self.is_identity() || b.w == 0 {
             return b.clone();
         }
         let mut o = b.plane_like(b.w, b.h);
+        o.lab = self.to == Mode::Lab;
         if self.to == Mode::Cmyk {
             o.k = Some(Box::new(o.clone()));
         }
@@ -297,8 +523,72 @@ pub struct ColorSetup {
     pub profile: Option<Arc<Profile>>,
     /// Über CMYK-Regler gewählte Farben: sRGB-Farbe und ihre genauen Druckanteile (0 bis 100 %).
     pub inks: Vec<([u8; 3], [f32; 4])>,
+    /// Druckfarben im Duplexmodus.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duo: Vec<DuoInk>,
+    /// 32 Bit: Werte über Weiß bleiben erhalten.
+    #[serde(skip)]
+    pub hdr: bool,
 }
+
+/// Eine Druckfarbe im Duplexmodus. Die Kurve ordnet jedem Tonwert (0 bis 255) die gedruckte Farbmenge zu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DuoInk {
+    pub name: String,
+    pub color: [u8; 3],
+    pub curve: crate::adjust::CurvePoints,
+}
+impl DuoInk {
+    pub fn new(name: &str, color: [u8; 3]) -> Self {
+        Self { name: name.into(), color, curve: crate::adjust::identity_curve() }
+    }
+}
+/// Deckt eine Farbe mit Druckfarbe ab: `a` ist die Menge, `solidity` die Deckkraft der Farbe selbst.
+#[inline]
+pub fn print_ink(under: [f32; 3], ink: [f32; 3], a: f32, solidity: f32) -> [f32; 3] {
+    [0, 1, 2].map(|i| {
+        let full = under[i] * ink[i] / 255.0;
+        under[i] + (full + (ink[i] - full) * solidity - under[i]) * a
+    })
+}
+
 impl ColorSetup {
+    pub fn is_lab(&self) -> bool {
+        self.mode == Mode::Lab
+    }
+    pub fn is_gray(&self) -> bool {
+        self.mode.is_gray()
+    }
+    /// Müssen Farben aus Text, Formen und Stilen übersetzt werden?
+    pub fn translates(&self) -> bool {
+        self.mode != Mode::Rgb
+    }
+    /// Bildschirmfarbe (0 bis 255) zu jedem Grauwert im Duplexmodus.
+    pub fn duo_table(&self) -> Vec<[f32; 3]> {
+        let inks: Vec<_> = self.duo.iter().map(|i| (i.color.map(f32::from), crate::adjust::curve_lut(&i.curve))).collect();
+        (0..256)
+            .map(|g| inks.iter().fold([255.0; 3], |c, (ink, curve)| print_ink(c, *ink, curve[255 - g].clamp(0.0, 1.0), 0.0)))
+            .collect()
+    }
+    /// Rechnet Dokumentwerte in ein anderes Profil um; bei Duplex mit den Druckfarben.
+    pub fn out(&self, b: &PixelBuf, to: &Profile, intent: Intent) -> PixelBuf {
+        if self.mode != Mode::Duotone || self.duo.is_empty() {
+            return convert(&self.profile(), to, intent).buf(b);
+        }
+        let t = self.duo_table();
+        let mut o = b.clone();
+        o.rows(|_, r| {
+            for x in 0..r.len() {
+                let p = r.px(x);
+                let v = p[0].clamp(0.0, 255.0);
+                let i = (v as usize).min(254);
+                let f = v - i as f32;
+                let c = [0, 1, 2].map(|k| t[i][k] + (t[i + 1][k] - t[i][k]) * f);
+                r.put(x, [c[0], c[1], c[2], p[3]]);
+            }
+        });
+        convert(&SRGB, to, intent).buf(&o)
+    }
     pub fn profile(&self) -> Arc<Profile> {
         self.profile.clone().unwrap_or_else(|| default_for(self.mode))
     }
@@ -312,6 +602,7 @@ impl ColorSetup {
         for (c, i) in &self.inks {
             (c, i.map(f32::to_bits)).hash(&mut h);
         }
+        self.hdr.hash(&mut h);
         h.finish()
     }
     fn fixed(&self, c: [u8; 3]) -> Option<[f32; 4]> {
@@ -327,8 +618,11 @@ impl ColorSetup {
     }
     /// Übersetzt eine gewählte Farbe in die Werte des Dokuments.
     pub fn tint(&self, c: Rgba) -> Tint {
-        if !self.is_cmyk() {
+        if !self.translates() {
             return c.into();
+        }
+        if !self.is_cmyk() {
+            return convert(&SRGB, &self.profile(), Intent::Perceptual).one(c.into());
         }
         match self.fixed([c[0], c[1], c[2]]) {
             Some(i) => Tint { px: [i[0], i[1], i[2], c[3] as f32], k: i[3] },
@@ -348,7 +642,7 @@ impl ColorSetup {
     }
     /// Füllung in Dokumentwerten; der zweite Teil gehört in den Schwarzkanal und fehlt bei RGB.
     pub fn split_fill(&self, f: &FillSpec) -> (FillSpec, Option<FillSpec>) {
-        if !self.is_cmyk() {
+        if !self.translates() {
             return (f.clone(), None);
         }
         let part = |black: bool| {
@@ -359,7 +653,7 @@ impl ColorSetup {
             });
             n
         };
-        (part(false), Some(part(true)))
+        (part(false), self.is_cmyk().then(|| part(true)))
     }
     /// Druckanteile einer Farbe in Prozent, für die CMYK-Regler.
     pub fn cmyk_of(&self, c: [u8; 3]) -> [f32; 4] {
@@ -395,8 +689,11 @@ impl ColorSetup {
     ///
     /// Bilder mit wenigen Farben gelten als Grafik: Dort bleiben gewählte Druckfarben und reines Schwarz genau.
     pub fn import(&self, b: &PixelBuf) -> PixelBuf {
-        if !self.is_cmyk() || b.k.is_some() {
+        if !self.translates() || b.k.is_some() || b.lab {
             return b.clone();
+        }
+        if !self.is_cmyk() {
+            return convert(&SRGB, &self.profile(), Intent::Perceptual).buf(b);
         }
         let mut o = convert(&SRGB, &self.profile(), Intent::Perceptual).buf(b);
         if o.k.is_none() {
@@ -449,13 +746,13 @@ pub struct Proof {
     pub intent: Intent,
     /// Farben markieren, die das Ausgabeprofil nicht trifft.
     pub gamut: bool,
+    /// Helligkeit der Anzeige bei 32 Bit, in Blendenstufen.
+    pub exposure: f32,
 }
 
+/// Lab-Werte einer sRGB-Farbe, um Abweichungen zu messen.
 fn lab(c: [f32; 3]) -> [f32; 3] {
-    let l = c.map(|v| {
-        let v = v / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    });
+    let l = c.map(|v| decode_srgb(v / 255.0));
     let x = [
         (0.4124 * l[0] + 0.3576 * l[1] + 0.1805 * l[2]) / 0.9505,
         0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2],
@@ -465,24 +762,41 @@ fn lab(c: [f32; 3]) -> [f32; 3] {
     [116.0 * x[1] - 16.0, 500.0 * (x[0] - x[1]), 200.0 * (x[1] - x[2])]
 }
 
+/// Übersetzt Dokumentwerte in sRGB, die Farbtiefe bleibt.
+pub fn to_srgb(b: PixelBuf, setup: &ColorSetup) -> PixelBuf {
+    if !setup.translates() && setup.profile().is_srgb() {
+        return b;
+    }
+    let mut o = setup.out(&b, &SRGB, Intent::Perceptual);
+    o.k = None;
+    o
+}
+
 /// Übersetzt Dokumentwerte in 8-Bit-sRGB für den Bildschirm.
 pub fn to_screen(b: PixelBuf, setup: &ColorSetup, proof: &Proof) -> PixelBuf {
-    let p = setup.profile();
     let direct = |b: PixelBuf| {
-        let c = convert(&p, &SRGB, Intent::Perceptual);
-        let mut o = if c.is_identity() { b } else { c.buf(&b) };
-        o.k = None;
-        o.set_deep(false);
+        let mut o = to_srgb(b, setup);
+        if o.fl.is_some() && proof.exposure != 0.0 {
+            let k = 2f32.powf(proof.exposure);
+            o.rows(|_, r| {
+                for x in 0..r.len() {
+                    let p = r.px(x);
+                    let f = |v: f32| encode_srgb(decode_srgb(v / 255.0) * k) * 255.0;
+                    r.put(x, [f(p[0]), f(p[1]), f(p[2]), p[3]]);
+                }
+            });
+        }
+        o.set_depth(8);
         o
     };
     let Some(t) = &proof.target else { return direct(b) };
-    let there = convert(&p, t, proof.intent).buf(&b);
+    let there = setup.out(&b, t, proof.intent);
     let mut o = convert(t, &SRGB, Intent::Perceptual).buf(&there);
     o.k = None;
-    o.set_deep(false);
+    o.set_depth(8);
     if proof.gamut {
         // Hin und zurück farbmetrisch: Was dabei sichtbar abweicht, liegt außerhalb.
-        let rel = convert(t, &SRGB, Intent::Relative).buf(&convert(&p, t, Intent::Relative).buf(&b));
+        let rel = convert(t, &SRGB, Intent::Relative).buf(&setup.out(&b, t, Intent::Relative));
         let src = direct(b);
         o.rows(|y, r| {
             for x in 0..r.len() {

@@ -55,8 +55,8 @@ Schritt, der nächste wartet auf dessen Hintergrundarbeit. Aktionen nutzen diese
 
 - **egui/eframe mit wgpu**: Metal auf macOS, DirectX 12 oder Vulkan auf Windows, Vulkan oder OpenGL unter Linux.
   Die Themes sind damit vollständig selbst gestaltet und auf allen Systemen gleich.
-- Das Zusammenrechnen geschieht auf dem Prozessor, die Anzeige mit Zoom und Verschieben auf der Grafikkarte.
-  **[ANNAHME]** Das genügt für übliche Fotogrößen. Ein GPU-Compositor kann später hinter derselben Schnittstelle folgen.
+- Für die Anzeige rechnet die Grafikkarte die Ebenen zusammen (`gpu`), beim Speichern immer der Prozessor (`compose`).
+  Ohne geeignete Grafikkarte oder nach einem Fehler übernimmt der Prozessor auch die Anzeige.
 - Vertrauter Aufbau: Menü, Optionsleiste, Werkzeugleiste links, Dokument-Tabs, Paneele rechts, Statusleiste.
   Die Tastenkürzel entsprechen den gewohnten (V, M, L, W, B, S, E, G, T, U, Strg/Cmd+J, Strg/Cmd+T und so weiter).
 - Die Sprache ist zwischen Deutsch und Englisch umschaltbar.

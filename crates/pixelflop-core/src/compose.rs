@@ -5,8 +5,9 @@
 use crate::adjust::{Compiled, gradient_at};
 use crate::blend::{BlendMode, blend, blend_black};
 use crate::buffer::{IRect, PixelBuf};
-use crate::color::{ColorSetup, Proof, to_screen};
+use crate::color::{ColorSetup, Proof, lab_to_wide, print_ink, to_screen, to_srgb, wide_to_lab};
 use crate::document::*;
+use crate::shape::VectorMask;
 use crate::style::{Piece, StyleRender, render_style};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ struct CacheEntry {
     x: i32,
     y: i32,
     mask: Option<LayerMask>,
+    vector: Option<VectorMask>,
     style: Box<LayerStyle>,
     doc: IRect,
     /// Kennzahl der Farbeinstellungen, siehe `ColorSetup::key`.
@@ -29,9 +31,26 @@ struct CacheEntry {
     render: Arc<StyleRender>,
 }
 
+/// Alles, was zum Zusammenrechnen eines Ausschnitts nötig ist.
+pub struct Scene<'a> {
+    pub doc: &'a Document,
+    pub layers: &'a [Layer],
+    pub region: IRect,
+    pub styles: &'a HashMap<LayerId, Arc<StyleRender>>,
+    pub adj: &'a HashMap<LayerId, Compiled>,
+    /// Übersetzte Pixel, die statt der eigenen gelten.
+    pub inks: &'a HashMap<LayerId, Arc<PixelBuf>>,
+}
+/// Kann Ausschnitte für den Bildschirm schneller rechnen als der Prozessor.
+pub trait Accelerator: Send + Sync {
+    /// `None`, wenn es hier nicht geht oder sich nicht lohnt.
+    fn render(&self, s: &Scene) -> Option<PixelBuf>;
+}
+
 /// Hält gerenderte Ebenenstile vor, bis sich Ebene oder Stil ändern.
 #[derive(Default)]
 pub struct Compositor {
+    pub fast: Option<Arc<dyn Accelerator>>,
     cache: Mutex<HashMap<LayerId, CacheEntry>>,
     /// Für CMYK übersetzte Pixel von Text, Formen und Smartobjekten.
     inks: Mutex<HashMap<LayerId, (Arc<PixelBuf>, u64, Arc<PixelBuf>)>>,
@@ -71,9 +90,15 @@ fn noise(x: i32, y: i32) -> f32 {
     (h & 0xffff) as f32 / 65536.0
 }
 
+/// Mischmodus; Lab-Werte werden dafür in RGB übersetzt.
+#[inline]
+fn mix(mode: BlendMode, b: [f32; 3], s: [f32; 3], lab: bool) -> [f32; 3] {
+    if lab { wide_to_lab(blend(mode, lab_to_wide(b), lab_to_wide(s))) } else { blend(mode, b, s) }
+}
+
 /// Mischt eine vormultiplizierte Quelle auf den vormultiplizierten Hintergrund.
 #[inline]
-fn over(b: &mut Px, s: Px, k: f32, mode: BlendMode, x: i32, y: i32) {
+fn over(b: &mut Px, s: Px, k: f32, mode: BlendMode, x: i32, y: i32, lab: bool) {
     let mut sa = s[3] * k;
     if sa <= 0.0 {
         return;
@@ -94,7 +119,7 @@ fn over(b: &mut Px, s: Px, k: f32, mode: BlendMode, x: i32, y: i32) {
     } else {
         let cb = [b[0] / ba, b[1] / ba, b[2] / ba];
         let cs = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
-        let m = blend(mode, cb, cs);
+        let m = mix(mode, cb, cs, lab);
         for i in 0..3 {
             b[i] = cs[i] * sa * (1.0 - ba) + b[i] * (1.0 - sa) + sa * ba * m[i];
         }
@@ -191,9 +216,9 @@ impl Ctx<'_> {
         }
         match &l.kind {
             LayerKind::Adjustment(_) => self.adjust(l, acc),
-            LayerKind::Group { children, .. } if l.blend == BlendMode::PassThrough && clipped.is_empty() => {
-                let masked = l.mask.as_ref().filter(|m| m.enabled);
-                if l.opacity >= 1.0 && masked.is_none() {
+            LayerKind::Group { children, .. } if l.blend == BlendMode::PassThrough && clipped.is_empty() && l.board.is_none() => {
+                let veil = l.veil();
+                if l.opacity >= 1.0 && veil.is_none() {
                     return self.list(children, acc);
                 }
                 let mut t = Band { r: acc.r, px: acc.px.clone() };
@@ -201,7 +226,7 @@ impl Ctx<'_> {
                 for y in acc.r.y0..acc.r.y1 {
                     let x0 = acc.r.x0;
                     for (k, (a, b)) in acc.row(y).iter_mut().zip(t.row(y).iter()).enumerate() {
-                        let m = masked.map_or(1.0, |m| m.at(x0 + k as i32, y) as f32 / 255.0) * l.opacity;
+                        let m = veil.at(x0 + k as i32, y) * l.opacity;
                         for c in 0..5 {
                             a[c] += (b[c] - a[c]) * m;
                         }
@@ -225,7 +250,7 @@ impl Ctx<'_> {
                     for y in acc.r.y0..acc.r.y1 {
                         let x0 = acc.r.x0;
                         for (i, (b, s)) in acc.row(y).iter_mut().zip(t.row(y).iter()).enumerate() {
-                            over(b, *s, k, l.blend, x0 + i as i32, y);
+                            over(b, *s, k, l.blend, x0 + i as i32, y, self.setup.is_lab());
                         }
                     }
                 }
@@ -240,12 +265,37 @@ impl Ctx<'_> {
     fn source(&self, l: &Layer, t: &mut Band) {
         match &l.kind {
             LayerKind::Group { children, .. } => {
+                if let Some(b) = &l.board {
+                    let r = b.rect.intersect(&t.r);
+                    if r.is_empty() {
+                        return;
+                    }
+                    if let Some(c) = b.color {
+                        let c = self.setup.tint(c);
+                        let p = premul(c.px, c.k);
+                        for y in r.y0..r.y1 {
+                            let x0 = t.r.x0;
+                            t.row(y)[(r.x0 - x0) as usize..(r.x1 - x0) as usize].fill(p);
+                        }
+                    }
+                }
                 self.list(children, t);
-                if let Some(m) = l.mask.as_ref().filter(|m| m.enabled) {
+                if let Some(b) = &l.board {
                     for y in t.r.y0..t.r.y1 {
                         let x0 = t.r.x0;
                         for (i, p) in t.row(y).iter_mut().enumerate() {
-                            let k = m.at(x0 + i as i32, y) as f32 / 255.0;
+                            if !b.rect.contains(x0 + i as i32, y) {
+                                *p = [0.0; 5];
+                            }
+                        }
+                    }
+                }
+                let veil = l.veil();
+                if !veil.is_none() {
+                    for y in t.r.y0..t.r.y1 {
+                        let x0 = t.r.x0;
+                        for (i, p) in t.row(y).iter_mut().enumerate() {
+                            let k = veil.at(x0 + i as i32, y);
                             *p = p.map(|v| v * k);
                         }
                     }
@@ -253,12 +303,12 @@ impl Ctx<'_> {
             }
             LayerKind::Fill(f) => {
                 let (f, black) = self.setup.split_fill(f);
-                let mask = l.mask.as_ref().filter(|m| m.enabled);
+                let veil = l.veil();
                 for y in t.r.y0..t.r.y1 {
                     let x0 = t.r.x0;
                     for (i, p) in t.row(y).iter_mut().enumerate() {
                         let x = x0 + i as i32;
-                        let k = mask.map_or(1.0, |m| m.at(x, y) as f32 / 255.0);
+                        let k = veil.at(x, y);
                         if k > 0.0 {
                             let c = fill_color(&f, x, y, self.doc);
                             let a = c[3] * k;
@@ -276,7 +326,7 @@ impl Ctx<'_> {
     fn pixels(&self, l: &Layer, k: f32, mode: BlendMode, acc: &mut Band) {
         let r = l.rect().intersect(&acc.r);
         let src = self.inks.get(&l.id).unwrap_or(&l.pixels);
-        let mask = l.mask.as_ref().filter(|m| m.enabled);
+        let veil = Some(l.veil()).filter(|v| !v.is_none());
         if r.is_empty() {
             return;
         }
@@ -291,8 +341,8 @@ impl Ctx<'_> {
                     continue;
                 }
                 let x = r.x0 + i as i32;
-                let k = mask.map_or(k, |m| k * m.at(x, y) as f32 / 255.0);
-                over(b, premul(src.at(at), src.k.as_ref().map_or(255.0, |k| k.at(at)[0])), k, mode, x, y);
+                let k = veil.map_or(k, |v| k * v.at(x, y));
+                over(b, premul(src.at(at), src.k.as_ref().map_or(255.0, |k| k.at(at)[0])), k, mode, x, y, self.setup.is_lab());
             }
         }
     }
@@ -305,7 +355,7 @@ impl Ctx<'_> {
             for x in r.x0..r.x1 {
                 let s = p.buf.px(x - p.x, y - p.y);
                 if s[3] > 0.0 {
-                    over(&mut row[(x - bx) as usize], premul(s, p.buf.black(x - p.x, y - p.y)), k * p.opacity, p.blend, x, y);
+                    over(&mut row[(x - bx) as usize], premul(s, p.buf.black(x - p.x, y - p.y)), k * p.opacity, p.blend, x, y, self.setup.is_lab());
                 }
             }
         }
@@ -313,7 +363,7 @@ impl Ctx<'_> {
 
     fn adjust(&self, l: &Layer, acc: &mut Band) {
         let Some(c) = self.adj.get(&l.id) else { return };
-        let mask = l.mask.as_ref().filter(|m| m.enabled);
+        let veil = l.veil();
         let k0 = l.opacity * l.fill;
         for y in acc.r.y0..acc.r.y1 {
             let x0 = acc.r.x0;
@@ -322,7 +372,7 @@ impl Ctx<'_> {
                 if a <= 0.0 {
                     continue;
                 }
-                let k = mask.map_or(k0, |m| k0 * m.at(x0 + i as i32, y) as f32 / 255.0);
+                let k = k0 * veil.at(x0 + i as i32, y);
                 if k <= 0.0 {
                     continue;
                 }
@@ -340,7 +390,7 @@ impl Ctx<'_> {
                     c.apply(cb)
                 };
                 if !normal {
-                    n = blend(l.blend, cb, n);
+                    n = mix(l.blend, cb, n, self.setup.is_lab());
                 }
                 for q in 0..3 {
                     b[q] = (cb[q] + (n[q] - cb[q]) * k) * a;
@@ -372,7 +422,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 let mut o = [b[0] / a, b[1] / a, b[2] / a, 1.0, b[4] / a];
-                over(&mut o, *s, k, l.blend, x0 + i as i32, y);
+                over(&mut o, *s, k, l.blend, x0 + i as i32, y, self.setup.is_lab());
                 for q in [0, 1, 2, 4] {
                     b[q] = o[q] * a;
                 }
@@ -381,7 +431,34 @@ impl Ctx<'_> {
     }
 }
 
+/// Druckt die Volltonfarben über das fertige Bild (sRGB).
+fn spots(o: &mut PixelBuf, doc: &Document, region: IRect) {
+    let inks: Vec<_> = doc.channels.iter().filter_map(|c| Some((&c.data, c.spot.as_ref()?))).collect();
+    if inks.is_empty() {
+        return;
+    }
+    o.rows(|y, r| {
+        for x in 0..r.len() {
+            let mut p = r.px(x);
+            for (m, s) in &inks {
+                let a = m.get(region.x0 + x as i32, region.y0 + y as i32) as f32 / 255.0;
+                if a > 0.0 {
+                    // Auf durchsichtigem Grund liegt die Farbe wie auf weißem Papier.
+                    let k = p[3] / 255.0;
+                    let c = print_ink([0, 1, 2].map(|i| 255.0 + (p[i] - 255.0) * k), s.color.map(f32::from), a, s.solidity);
+                    p = [c[0], c[1], c[2], p[3].max(a * 255.0)];
+                }
+            }
+            r.put(x, p);
+        }
+    });
+}
+
 impl Compositor {
+    /// Mit Beschleuniger für die Anzeige.
+    pub fn with(fast: Option<Arc<dyn Accelerator>>) -> Self {
+        Self { fast, ..Default::default() }
+    }
     fn styles(&self, doc: &Document) -> HashMap<LayerId, Arc<StyleRender>> {
         let (rect, color) = (doc.rect(), doc.color.key());
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -396,13 +473,13 @@ impl Compositor {
                 _ => false,
             };
             let hit = cache.get(&l.id).filter(|e| {
-                Arc::ptr_eq(&e.pixels, &l.pixels) && e.x == l.x && e.y == l.y && e.doc == rect && e.color == color && same_mask(&e.mask) && e.style == *st
+                Arc::ptr_eq(&e.pixels, &l.pixels) && e.x == l.x && e.y == l.y && e.doc == rect && e.color == color && same_mask(&e.mask) && e.vector == l.vector && e.style == *st
             });
             let render = match hit {
                 Some(e) => e.render.clone(),
                 None => {
                     let mut render = render_style(l, rect);
-                    if doc.color.is_cmyk() {
+                    if doc.color.translates() {
                         render.below.iter_mut().chain(&mut render.above).for_each(|p| p.buf = doc.color.import(&p.buf));
                     }
                     let render = Arc::new(render);
@@ -413,6 +490,7 @@ impl Compositor {
                             x: l.x,
                             y: l.y,
                             mask: l.mask.clone(),
+                            vector: l.vector.clone(),
                             style: st.clone(),
                             doc: rect,
                             color,
@@ -432,11 +510,11 @@ impl Compositor {
     fn inks_for(&self, doc: &Document, layers: &[Layer]) -> HashMap<LayerId, Arc<PixelBuf>> {
         let mut out = HashMap::new();
         let mut cache = self.inks.lock().unwrap_or_else(|e| e.into_inner());
-        if doc.color.is_cmyk() {
+        if doc.color.translates() {
             let key = doc.color.key();
             let mut all = vec![];
             layers.iter().for_each(|l| l.walk(&mut |l| all.push(l)));
-            for l in all.into_iter().filter(|l| l.has_pixels() && l.pixels.w > 0 && l.pixels.k.is_none()) {
+            for l in all.into_iter().filter(|l| l.has_pixels() && !(l.is_raster() && doc.color.is_gray()) && l.pixels.w > 0 && l.pixels.k.is_none() && !l.pixels.lab) {
                 let hit = cache.get(&l.id).filter(|c| Arc::ptr_eq(&c.0, &l.pixels) && c.1 == key).map(|c| c.2.clone());
                 let p = hit.unwrap_or_else(|| {
                     let p = Arc::new(doc.color.import(&l.pixels));
@@ -452,7 +530,22 @@ impl Compositor {
 
     /// Ausschnitt für den Bildschirm: 8 Bit sRGB, auf Wunsch mit simuliertem Druck.
     pub fn view(&self, doc: &Document, region: IRect, proof: &Proof) -> PixelBuf {
-        to_screen(self.render(doc, region), &doc.color, proof)
+        let mut o = to_screen(self.preview(doc, region), &doc.color, proof);
+        spots(&mut o, doc, region);
+        o
+    }
+
+    /// Ganzes Bild zum Weitergeben, so wie es aussieht. Dokumente, deren Farben kein übliches Bildformat
+    /// beschreiben kann (Duplex, Mehrkanal, Volltonfarben), kommen als sRGB heraus.
+    pub fn output(&self, doc: &Document) -> (PixelBuf, ColorSetup) {
+        let p = self.flatten(doc);
+        let special = matches!(doc.color.mode, crate::color::Mode::Duotone | crate::color::Mode::Multichannel) || doc.channels.iter().any(|c| c.spot.is_some());
+        if !special {
+            return (p, doc.color.clone());
+        }
+        let mut o = to_srgb(p, &doc.color);
+        spots(&mut o, doc, doc.rect());
+        (o, ColorSetup { hdr: doc.color.hdr, ..Default::default() })
     }
 
     /// Rendert einen Ausschnitt des Dokuments in dessen eigenen Farbwerten.
@@ -461,6 +554,14 @@ impl Compositor {
     }
 
     pub fn render_layers(&self, doc: &Document, layers: &[Layer], region: IRect) -> PixelBuf {
+        self.compute(doc, layers, region, None)
+    }
+    /// Wie `render`, aber für die Anzeige: Die Grafikkarte darf helfen und um eine Tonstufe abweichen.
+    pub fn preview(&self, doc: &Document, region: IRect) -> PixelBuf {
+        self.compute(doc, &doc.layers, region, self.fast.as_deref())
+    }
+
+    fn compute(&self, doc: &Document, layers: &[Layer], region: IRect, fast: Option<&dyn Accelerator>) -> PixelBuf {
         let styles = self.styles(doc);
         let mut adj = HashMap::new();
         for l in layers {
@@ -471,6 +572,9 @@ impl Compositor {
             });
         }
         let inks = self.inks_for(doc, layers);
+        if let Some(o) = fast.and_then(|f| f.render(&Scene { doc, layers, region, styles: &styles, adj: &adj, inks: &inks })) {
+            return o;
+        }
         let ctx = Ctx { doc: doc.rect(), styles: &styles, adj: &adj, inks: &inks, setup: &doc.color };
         let mut out = doc.blank(region.w() as u32, region.h() as u32);
         if region.is_empty() {

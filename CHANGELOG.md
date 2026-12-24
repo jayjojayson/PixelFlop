@@ -3,6 +3,26 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.1] – 2026-12-24
+
+### Neu
+- **Farbe:** Lab, Graustufen, Duplex, Mehrkanal, 32 Bit je Kanal und Volltonfarben.
+- **Werkzeuge:** Objektauswahl, Zeichenflächen, Slices, perspektivisches Freistellen, Ausbessern, inhaltsbasiertes Verschieben, Mischpinsel, Hintergrund-Radiergummi, Musterstempel, Notiz und Zählung.
+- **Pinsel:** Struktur, dualer Pinsel, Farbeinstellungen, nasse Kanten und eigene Pinselspitzen.
+- **Ebenen und Vektoren:** Vektormasken, Verknüpfen, Verkrümmen, Formen miteinander verrechnen, mehrere gespeicherte Pfade.
+- **Text:** mehrere Formate je Textebene, Schrift von rechts nach links.
+- **Formate:** OpenRaster, XCF und Krita lesen und schreiben, PDN lesen, PSB und TIFF mit Ebenen schreiben, PDF ausgeben.
+- **Automatisierung:** Pinselstriche in Aktionen, Kommandozeile, MCP-Server und Drucken mit Vorschau.
+- **Grafikkarte:** Die Ebenen werden für die Anzeige auf der Grafikkarte zusammengerechnet, abschaltbar in den Einstellungen. Ohne geeignete Grafikkarte rechnet der Prozessor.
+
+### Geändert
+- „Lite Dark“ verwendet dieselben Grautöne wie „Dark“.
+- Sind mehrere Ebenen markiert, heißt der Menüpunkt „Ebenen zusammenführen“, bei einer Gruppe „Gruppe zusammenführen“. „Nach unten zusammenführen“ steht nur noch da, wenn das auch geschieht.
+
+### Behoben
+- Der automatische Testlauf auf GitHub scheiterte unter Linux gelegentlich an einer zu knappen Zeitgrenze.
+- Umrechnungen in sehr große Farbräume wie ProPhoto RGB waren ungenau.
+
 ## [0.2.0] – 2026-12-24
 
 ### Neu

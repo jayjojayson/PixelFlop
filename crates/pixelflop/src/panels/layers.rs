@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::commands::{Cmd, FillKind};
 use crate::doc::{Show, Target};
+use crate::forms::PathHome;
 use crate::icons::{self, Icon};
 use crate::lang::{de, t};
 use crate::theme::tk;
@@ -11,6 +12,7 @@ use eframe::egui::{self, *};
 use pixelflop_core::adjust::Adjustment;
 use pixelflop_core::blend::BlendMode;
 use pixelflop_core::document::{Layer, LayerId, LayerKind};
+use pixelflop_core::shape::SubPath;
 
 const LABELS: [Option<[u8; 3]>; 7] = [None, Some([222, 76, 76]), Some([235, 146, 52]), Some([226, 196, 60]), Some([76, 175, 100]), Some([72, 128, 230]), Some([156, 96, 220])];
 
@@ -24,6 +26,8 @@ struct Row {
     group: Option<bool>,
     clip: bool,
     mask: Option<bool>,
+    vector: Option<(bool, Vec<SubPath>)>,
+    linked: bool,
     locked: bool,
     fx: Option<bool>,
     label: u8,
@@ -33,6 +37,7 @@ fn rows(v: &[Layer], depth: usize, dim: bool, out: &mut Vec<Row>) {
     for l in v.iter().rev() {
         let icon = match &l.kind {
             LayerKind::Raster => None,
+            LayerKind::Group { .. } if l.board.is_some() => Some(Icon::Artboard),
             LayerKind::Group { .. } => Some(Icon::Folder),
             LayerKind::Adjustment(_) => Some(Icon::Adjust),
             LayerKind::Fill(_) => Some(Icon::Bucket),
@@ -50,6 +55,8 @@ fn rows(v: &[Layer], depth: usize, dim: bool, out: &mut Vec<Row>) {
             group,
             clip: l.clip,
             mask: l.mask.as_ref().map(|m| m.enabled),
+            vector: l.vector.as_ref().map(|v| (v.enabled, v.path.clone())),
+            linked: l.link > 0,
             locked: l.lock_pixels || l.lock_position || l.lock_alpha,
             fx: l.style.as_ref().filter(|s| s.any()).map(|s| s.visible),
             label: l.label,
@@ -191,7 +198,7 @@ impl App {
                 }
             }
         });
-        for (i, c) in [(Icon::Mask, Cmd::MaskReveal), (Icon::Fx, Cmd::Styles)] {
+        for (i, c) in [(Icon::Mask, Cmd::MaskReveal), (Icon::Fx, Cmd::Styles), (Icon::Link, Cmd::LinkLayers)] {
             if icon_button(ui, i, 27.0, false, &c.name()).clicked() {
                 go = Some(c);
             }
@@ -289,9 +296,9 @@ impl App {
             let ts = h - 10.0;
             let (tr, th) = spot(ui, ts, "thumb");
             let tr = Rect::from_center_size(tr.center(), Vec2::splat(ts));
-            let simple = matches!(row.icon, Some(Icon::Folder | Icon::Adjust | Icon::Bucket));
+            let simple = matches!(row.icon, Some(Icon::Folder | Icon::Artboard | Icon::Adjust | Icon::Bucket));
             if let (true, Some(i)) = (simple, row.icon) {
-                if i != Icon::Folder {
+                if !matches!(i, Icon::Folder | Icon::Artboard) {
                     p.rect_filled(tr, 3.0, k.panel3);
                 }
                 icons::paint(&p, tr.shrink(ts * 0.22), i, k.muted);
@@ -366,9 +373,41 @@ impl App {
                 }
                 ms.on_hover_text(t("Klick: bemalen · Alt: anzeigen · Umschalt: aus/ein · Strg/Cmd: als Auswahl", "Click: paint · Alt: view · Shift: toggle · Ctrl/Cmd: load as selection"));
             }
+            // Vektormaske
+            if let Some((enabled, path)) = &row.vector {
+                let _ = spot(ui, 4.0, "vgap");
+                let (mr, ms) = spot(ui, ts, "vector");
+                let label = format!("{} {}", t("Vektormaske:", "Vector mask:"), row.name);
+                ms.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+                let Some(d) = self.d() else { return };
+                let (dw, dh) = (d.doc.width as f32, d.doc.height as f32);
+                let f = ts / dw.max(dh);
+                let ir = Rect::from_center_size(mr.center(), vec2(dw, dh) * f);
+                p.rect_filled(ir, 0.0, Color32::from_gray(140));
+                let hot = d.path_home == PathHome::Mask(id);
+                let cp = p.with_clip_rect(ir.intersect(ui.clip_rect()));
+                for s in path {
+                    let v: Vec<Pos2> = crate::canvas::flat(s).iter().map(|q| ir.min + vec2(q[0], q[1]) * f).collect();
+                    cp.add(Shape::line(v, Stroke::new(1.2, Color32::WHITE)));
+                }
+                p.rect_stroke(ir, 1.0, Stroke::new(if hot { 1.5 } else { 1.0 }, if hot { k.accent } else { k.border2 }), StrokeKind::Outside);
+                if !enabled {
+                    p.line_segment([ir.left_top(), ir.right_bottom()], Stroke::new(2.0, k.danger));
+                    p.line_segment([ir.right_top(), ir.left_bottom()], Stroke::new(2.0, k.danger));
+                }
+                if ms.clicked() {
+                    action = Some(Box::new(move |a: &mut App| {
+                        if let Some(d) = a.dm() {
+                            d.select_layer(id);
+                        }
+                        if mods.shift { a.run(Cmd::VecToggle) } else { a.edit_path_of(PathHome::Mask(id)) }
+                    }));
+                }
+                ms.on_hover_text(t("Klick: Pfad bearbeiten · Umschalt: aus/ein", "Click: edit the path · Shift: toggle"));
+            }
             // Name
             let mut right = r.max.x - 6.0;
-            for (on, i, c) in [(row.fx.is_some(), Icon::Fx, if row.fx == Some(true) { k.accent2 } else { k.muted }), (row.locked, Icon::Lock, k.muted)] {
+            for (on, i, c) in [(row.linked, Icon::Link, k.muted), (row.fx.is_some(), Icon::Fx, if row.fx == Some(true) { k.accent2 } else { k.muted }), (row.locked, Icon::Lock, k.muted)] {
                 if on {
                     icons::paint(&p, Rect::from_center_size(pos2(right - 7.0, cy), Vec2::splat(13.0)), i, c);
                     right -= 17.0;
@@ -447,10 +486,13 @@ impl App {
                     });
                 }
             }
+            let merge = self.label(Cmd::Merge);
+            let merge_many = self.d().is_some_and(|d| d.doc.selected.len() > 1);
             resp.context_menu(|ui| {
                 let mut item = |ui: &mut Ui, c: Cmd| {
                     let k = c.shortcut_text();
-                    if ui.add(Button::new(c.name()).shortcut_text(k).wrap_mode(TextWrapMode::Extend)).clicked() {
+                    let n = if c == Cmd::Merge { merge.clone() } else { c.name() };
+                    if ui.add(Button::new(n).shortcut_text(k).wrap_mode(TextWrapMode::Extend)).clicked() {
                         *go = Some(c);
                     }
                 };
@@ -458,8 +500,30 @@ impl App {
                     item(ui, c);
                 }
                 ui.separator();
-                for c in [Cmd::ToSmart, Cmd::Rasterize, Cmd::Clip] {
+                for c in [Cmd::ToSmart, Cmd::Rasterize, Cmd::Clip, Cmd::LinkLayers, Cmd::Warp] {
                     item(ui, c);
+                }
+                if row.vector.is_some() {
+                    ui.separator();
+                    for c in [Cmd::VecToggle, Cmd::VecRaster, Cmd::VecDelete] {
+                        item(ui, c);
+                    }
+                }
+                if matches!(row.icon, Some(Icon::Rect)) {
+                    ui.separator();
+                    if ui.button(t("Pfad bearbeiten", "Edit Path")).clicked() {
+                        action = Some(Box::new(move |a: &mut App| {
+                            if let Some(d) = a.dm() {
+                                d.select_layer(id);
+                            }
+                            a.edit_path_of(PathHome::Shape(id));
+                        }));
+                    }
+                    if merge_many {
+                        for (o, _, _) in crate::forms::bool_ops() {
+                            item(ui, Cmd::Combine(o));
+                        }
+                    }
                 }
                 if matches!(row.icon, Some(Icon::Text)) && ui.button(t("In Form umwandeln", "Convert to Shape")).clicked() {
                     action = Some(Box::new(|a: &mut App| a.convert_text()));
@@ -551,8 +615,16 @@ impl App {
             let (w, h) = (d.width, d.height);
             let Some(l) = d.active_mut() else { return false };
             let LayerKind::Text(s) = &l.kind else { return false };
-            let Some(sh) = super::text_to_shape(s, w, h) else { return false };
-            l.kind = LayerKind::Shape(sh);
+            let mut v = super::text_to_shapes(s, w, h);
+            match v.len() {
+                0 => return false,
+                1 => l.kind = LayerKind::Shape(v.remove(0)),
+                _ => {
+                    // Mehrere Farben werden zu einer Gruppe aus je einer Form.
+                    let children = v.into_iter().map(|s| Layer::shape(l.name.clone(), s)).collect();
+                    l.kind = LayerKind::Group { open: true, children };
+                }
+            }
             l.rerender();
             true
         });

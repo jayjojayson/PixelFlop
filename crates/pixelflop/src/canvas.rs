@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::actions::{self, Step};
 use crate::commands::Cmd;
-use crate::doc::{Doc, Target, View, full_mask};
+use crate::doc::{Doc, Grey, Target, View};
 use crate::lang::t;
 use crate::theme::{semibold, tk};
 use crate::tools::{MarqueeStyle, ShapeMode, Tool};
@@ -15,7 +15,7 @@ use pixelflop_core::color::{Proof, to_screen};
 use pixelflop_core::document::{Document, FillSpec, GradientSpec, Layer, LayerId, LayerKind, size_ok};
 use pixelflop_core::paint::{self, PaintKind, Stroke as Brushing};
 use pixelflop_core::selection::{self, Combine};
-use pixelflop_core::shape::{Anchor, ShapeKind, ShapeSpec, SubPath};
+use pixelflop_core::shape::{subpaths, Anchor, ShapeKind, ShapeSpec, SubPath};
 use pixelflop_core::text::TextSpec;
 use pixelflop_core::transform::{self, Homography};
 use std::sync::Arc;
@@ -47,15 +47,24 @@ pub enum Act {
     RedEye { from: P, to: P },
     Guide { horizontal: bool, i: usize },
     Pick { back: bool },
+    PatchDrag { from: P, base: Arc<Mask> },
+    PerspNew { from: P },
+    Persp { corner: Option<usize>, from: P, quad: [P; 4] },
+    AreaNew { from: P, to: P },
+    AreaDrag { what: crate::extras::Area, h: usize, from: P, rect: IRect, orig: Box<Document> },
+    PinDrag { i: usize, from: P, count: bool },
+    Warp,
 }
 
 pub struct Painting {
     stroke: Brushing,
     /// Zwischenpuffer, wenn in eine Maske gemalt wird, mit ihrer Lage.
     mask: Option<(PixelBuf, i32, i32)>,
-    quick: bool,
+    grey: Option<Grey>,
     name: String,
     last: P,
+    /// Der Strich zum Aufzeichnen in eine Aktion.
+    track: Box<actions::Stroke>,
 }
 pub struct Moving {
     from: P,
@@ -110,7 +119,7 @@ impl Transform {
 fn center(q: &[P; 4]) -> P {
     [q.iter().map(|p| p[0]).sum::<f32>() / 4.0, q.iter().map(|p| p[1]).sum::<f32>() / 4.0]
 }
-fn dist(a: P, b: P) -> f32 {
+pub fn dist(a: P, b: P) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 fn snap45(a: P, b: P) -> P {
@@ -119,7 +128,7 @@ fn snap45(a: P, b: P) -> P {
     [a[0] + d * w.cos(), a[1] + d * w.sin()]
 }
 /// Rechteck aus zwei Punkten, wahlweise mit festem Verhältnis und aus der Mitte.
-fn drag_rect(a: P, b: P, ratio: Option<f32>, from_center: bool) -> [f32; 4] {
+pub fn drag_rect(a: P, b: P, ratio: Option<f32>, from_center: bool) -> [f32; 4] {
     let (mut w, mut h) = (b[0] - a[0], b[1] - a[1]);
     if let Some(r) = ratio {
         let m = w.abs().max(h.abs() * r);
@@ -196,7 +205,7 @@ impl App {
             true
         });
     }
-    fn mode(&self, m: Modifiers) -> Combine {
+    pub fn mode(&self, m: Modifiers) -> Combine {
         match (m.shift, m.alt) {
             (true, true) => Combine::Intersect,
             (true, false) => Combine::Add,
@@ -237,14 +246,22 @@ impl App {
             return;
         }
         let v = s.map(|v| v / a);
-        let c = if d.doc.color.is_cmyk() {
+        let setup = &d.doc.color;
+        let c = if setup.is_cmyk() {
             // Beim Loslassen werden die genauen Druckanteile gemerkt.
             let ink = v.map(|v| (255.0 - v) / 2.55);
-            let c = d.doc.color.rgb_of(ink);
+            let c = setup.rgb_of(ink);
             self.picked = Some((back, ink));
             [c[0], c[1], c[2], 255]
         } else {
-            [(v[0] + 0.5) as u8, (v[1] + 0.5) as u8, (v[2] + 0.5) as u8, 255]
+            let mut one = d.doc.blank(1, 1);
+            one.put(0, 0, [v[0], v[1], v[2], 255.0]);
+            if setup.translates() {
+                one = to_screen(one, setup, &d.proof());
+            }
+            one.set_depth(8);
+            let c = one.get(0, 0);
+            [c[0], c[1], c[2], 255]
         };
         if back { self.bg = c } else { self.fg = c }
     }
@@ -279,7 +296,7 @@ impl App {
         }
         doc.select_layer(src);
     }
-    fn shift_selection(doc: &mut Document, dx: i32, dy: i32) {
+    pub fn shift_selection(doc: &mut Document, dx: i32, dy: i32) {
         let r = doc.rect().translate(-dx, -dy);
         if let Some(s) = &doc.selection {
             let m = s.crop(r, 0);
@@ -370,7 +387,7 @@ impl App {
             }
         }
         let mut orig = d.doc.clone();
-        let ids = orig.selected_roots();
+        let ids = orig.moving();
         if ids.iter().any(|i| orig.layer(*i).is_some_and(|l| l.lock_position)) {
             self.toast(t("Die Position dieser Ebene ist gesperrt.", "The position of this layer is locked."));
             return;
@@ -484,6 +501,24 @@ impl App {
             Tool::Brush => PaintKind::Brush,
             Tool::Pencil => PaintKind::Pencil,
             Tool::Eraser => PaintKind::Eraser,
+            Tool::Mixer => {
+                let [wet, load, mix] = self.opt.mixer;
+                PaintKind::Mixer { wet, load, mix }
+            }
+            Tool::PatternStamp => {
+                // Ausgerichtet beginnt das Muster immer am Bildrand, sonst am Strich.
+                let (ox, oy) = if self.opt.aligned { (-l.x, -l.y) } else { ((p[0] as i32) - l.x, (p[1] as i32) - l.y) };
+                PaintKind::Pattern { tile: self.pattern_tile()?, ox, oy }
+            }
+            Tool::EraserBg => {
+                let c = self.d()?.doc.color.tint(self.fg).px;
+                PaintKind::BackgroundEraser {
+                    tolerance: self.opt.bg_tolerance,
+                    sample: self.opt.bg_sample,
+                    contiguous: self.opt.bg_contiguous,
+                    protect: self.opt.bg_protect.then_some([c[0], c[1], c[2]]),
+                }
+            }
             Tool::ColorReplace => PaintKind::ColorReplace,
             Tool::SpotHeal => PaintKind::SpotHeal,
             Tool::Blur => PaintKind::Blur,
@@ -519,15 +554,17 @@ impl App {
             _ => return None,
         })
     }
-    fn start_paint(&mut self, p: P, pressure: f32, line: bool) {
+    pub fn start_paint(&mut self, p: P, pressure: f32, line: bool) {
         self.finish_modes();
         let tool = self.tool;
         let brush = self.opt.brush(tool);
+        let mask = self.d().is_some_and(|d| d.grey().is_some());
+        let mut track = Box::new(actions::Stroke { tool: format!("{tool:?}"), brush: brush.clone(), set: self.opt.paint_set(), mask, offset: None, points: vec![] });
         let (fg, bg) = (self.fg, self.bg);
         let name = tool.name().to_string();
         let uid = self.d().map(|d| d.uid);
         let from = if line { self.last_paint.filter(|l| Some(l.0) == uid).map(|l| l.1) } else { None };
-        if self.masking() {
+        if let Some(target) = self.d().and_then(|d| d.grey()) {
             let grey = |c: [u8; 4]| {
                 let v = luma(c[0], c[1], c[2]);
                 [v, v, v, 255]
@@ -535,6 +572,10 @@ impl App {
             let (kind, color) = match tool {
                 Tool::Brush => (PaintKind::Brush, grey(fg)),
                 Tool::Pencil => (PaintKind::Pencil, grey(fg)),
+                Tool::Mixer => {
+                    let [wet, load, mix] = self.opt.mixer;
+                    (PaintKind::Mixer { wet, load, mix }, grey(fg))
+                }
                 Tool::Eraser => (PaintKind::Brush, grey(bg)),
                 Tool::Blur => (PaintKind::Blur, grey(fg)),
                 Tool::Sharpen => (PaintKind::Sharpen, grey(fg)),
@@ -547,11 +588,8 @@ impl App {
                 }
             };
             let Some(d) = self.dm() else { return };
-            let quick = d.quick;
             let full = d.doc.rect();
-            let (buf, x, y) = if quick {
-                (full_mask(&d.doc).to_pixels(), 0, 0)
-            } else {
+            if target == Grey::Mask {
                 let Some(m) = d.doc.active_mut().and_then(|l| l.mask.as_mut()) else { return };
                 let r = IRect::from_size(m.x, m.y, m.data.w, m.data.h);
                 let u = r.union(&full);
@@ -559,13 +597,15 @@ impl App {
                     m.data = Arc::new(m.data.crop(u.translate(-m.x, -m.y), m.outside));
                     (m.x, m.y) = (u.x0, u.y0);
                 }
-                (m.data.to_pixels(), m.x, m.y)
-            };
+            }
+            let Some((m, x, y)) = target.get(&d.doc) else { return };
+            let buf = m.to_pixels();
             let mut s = Brushing::new(kind, brush, color, Arc::new(buf.clone()));
-            if !quick {
+            s.back = grey(bg).into();
+            if target != Grey::Quick {
                 s.selection = d.doc.selection.as_ref().map(|s| s.crop(buf.rect().translate(x, y), 0));
             }
-            self.act = Act::Paint(Painting { stroke: s, mask: Some((buf, x, y)), quick, name, last: p });
+            self.act = Act::Paint(Painting { stroke: s, mask: Some((buf, x, y)), grey: Some(target), name, last: p, track });
         } else {
             let ok = self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| l.is_raster() && !l.lock_pixels && l.visible);
             if !ok {
@@ -573,7 +613,7 @@ impl App {
                 return;
             }
             // Bis hier nur gelesen; jetzt Platz bis zum Bildrand schaffen.
-            let adds = matches!(tool, Tool::Brush | Tool::Pencil | Tool::Stamp | Tool::Smudge | Tool::Blur | Tool::HistoryBrush | Tool::Heal | Tool::SpotHeal);
+            let adds = matches!(tool, Tool::Brush | Tool::Pencil | Tool::Mixer | Tool::Stamp | Tool::PatternStamp | Tool::Smudge | Tool::Blur | Tool::HistoryBrush | Tool::Heal | Tool::SpotHeal);
             let Some(d) = self.dm() else { return };
             let full = d.doc.rect();
             let Some(l) = d.doc.active_mut() else { return };
@@ -591,11 +631,15 @@ impl App {
                 }
                 return;
             };
+            if matches!(tool, Tool::Stamp | Tool::Heal) {
+                track.offset = self.clone_off;
+            }
             let c = self.d().map_or(fg.into(), |d| d.doc.color.tint(fg));
             let mut s = Brushing::new(kind, brush, c, l.pixels.clone());
+            s.back = self.d().map_or(bg.into(), |d| d.doc.color.tint(bg));
             s.lock_alpha = l.lock_alpha;
             s.selection = self.d().and_then(|d| d.doc.selection.as_ref()).map(|s| s.crop(l.rect(), 0));
-            self.act = Act::Paint(Painting { stroke: s, mask: None, quick: false, name, last: p });
+            self.act = Act::Paint(Painting { stroke: s, mask: None, grey: None, name, last: p, track });
         }
         if let Some(d) = self.dm() {
             d.forget_ants();
@@ -605,13 +649,16 @@ impl App {
         }
         self.paint_to(p, pressure);
     }
-    fn paint_to(&mut self, p: P, pressure: f32) {
+    pub fn paint_to(&mut self, p: P, pressure: f32) {
         let App { act: Act::Paint(pt), docs, cur, .. } = self else { return };
         let Some(d) = docs.get_mut(*cur) else { return };
         pt.last = p;
+        pt.track.points.push([p[0], p[1], pressure].map(|v| (v * 100.0).round() / 100.0));
         if let Some((buf, x, y)) = &mut pt.mask {
             let r = pt.stroke.to(buf, [p[0] - *x as f32, p[1] - *y as f32], pressure);
-            write_mask(&mut d.doc, buf, r, pt.quick);
+            if let Some(g) = pt.grey {
+                g.patch(&mut d.doc, buf, r);
+            }
             d.touch(r.translate(*x, *y));
             return;
         }
@@ -623,11 +670,55 @@ impl App {
             d.touch(r.translate(x, y).expand(m));
         }
     }
+    /// Malt einen aufgezeichneten Strich noch einmal.
+    pub fn replay(&mut self, s: actions::Stroke) {
+        let Some(tool) = Tool::ALL.iter().copied().find(|t| t.paints() && format!("{t:?}") == s.tool) else {
+            self.toast(t("Dieses Malwerkzeug gibt es hier nicht.", "This painting tool does not exist here."));
+            return;
+        };
+        let Some(first) = s.points.first().copied() else { return };
+        self.finish_modes();
+        let keep = (self.tool, self.opt.brush(tool), self.opt.paint_set(), self.clone_from, self.clone_off);
+        let aim = self.d().map(|d| d.target);
+        self.tool = tool;
+        *self.opt.brush_mut(tool) = s.brush;
+        self.opt.use_paint_set(&s.set);
+        if let Some(o) = s.offset {
+            (self.opt.aligned, self.clone_from, self.clone_off) = (true, Some([first[0] + o[0], first[1] + o[1]]), Some(o));
+        }
+        if let Some(d) = self.dm() {
+            if s.mask != d.grey().is_some() {
+                d.target = if s.mask { Target::Mask } else { Target::Pixels };
+            }
+        }
+        if s.mask && self.d().is_some_and(|d| d.grey().is_none()) {
+            self.toast(t("Die aktive Ebene hat keine Maske.", "The active layer has no mask."));
+        } else {
+            for (i, p) in s.points.iter().enumerate() {
+                if i == 0 {
+                    self.start_paint([p[0], p[1]], p[2], false);
+                } else {
+                    self.paint_to([p[0], p[1]], p[2]);
+                }
+            }
+            if let Act::Paint(pt) = std::mem::replace(&mut self.act, Act::None) {
+                self.end_paint(pt);
+            }
+        }
+        *self.opt.brush_mut(tool) = keep.1;
+        self.opt.use_paint_set(&keep.2);
+        (self.tool, self.clone_from, self.clone_off) = (keep.0, keep.3, keep.4);
+        if let (Some(d), Some(a)) = (self.dm(), aim) {
+            d.target = a;
+        }
+    }
     fn end_paint(&mut self, mut pt: Painting) {
         let Some(d) = self.docs.get_mut(self.cur) else { return };
         if let Some((buf, ..)) = &mut pt.mask {
             let r = pt.stroke.finish(buf);
-            write_mask(&mut d.doc, buf, r, pt.quick);
+            if let Some(g) = pt.grey {
+                g.patch(&mut d.doc, buf, r);
+            }
         } else if let Some(l) = d.doc.active_mut() {
             pt.stroke.finish(Arc::make_mut(&mut l.pixels));
         }
@@ -638,6 +729,8 @@ impl App {
         d.commit(&pt.name);
         d.touch_all();
         self.last_paint = Some((d.uid, pt.last));
+        self.note_colors();
+        actions::note(Step::Paint(pt.track));
     }
 
     // ---- Transformieren ----
@@ -646,7 +739,7 @@ impl App {
         let Some(d) = self.dm() else { return };
         let mut orig = d.doc.clone();
         let float = Self::lift(&mut orig);
-        let ids = float.map_or_else(|| orig.selected_roots(), |f| vec![f.1]);
+        let ids = float.map_or_else(|| orig.moving(), |f| vec![f.1]);
         let locked = ids.iter().any(|i| orig.layer(*i).is_some_and(|l| l.lock_position || l.lock_pixels));
         let b = ids.iter().filter_map(|i| orig.layer(*i)).fold(IRect::EMPTY, |r, l| r.union(&l.content_bounds()));
         if locked || b.is_empty() {
@@ -846,6 +939,9 @@ impl App {
         let last = self.ctx.data(|m| m.get_temp::<TextSpec>(Id::unique("last-text")));
         let h = self.d().map_or(1000, |d| d.doc.height) as f32;
         let mut s = last.unwrap_or_else(|| TextSpec { size: (h / 14.0).clamp(12.0, 400.0).round(), ..Default::default() });
+        let look = s.look_at(0);
+        s.set_look(look);
+        s.spans.clear();
         s.text = String::new();
         s.color = self.fg;
         s.box_width = width;
@@ -859,6 +955,7 @@ impl App {
     }
     pub fn end_text(&mut self) {
         let Some(id) = self.text.take() else { return };
+        self.text_sel = None;
         let Some(d) = self.docs.get_mut(self.cur) else { return };
         let empty = match d.doc.layer(id).map(|l| &l.kind) {
             Some(LayerKind::Text(s)) => {
@@ -906,21 +1003,60 @@ impl App {
         let at = pos2(at.x.clamp(canvas.min.x + 8.0, (canvas.max.x - 330.0).max(canvas.min.x)), at.y.clamp(canvas.min.y + 8.0, (canvas.max.y - 120.0).max(canvas.min.y)));
         let k = tk();
         let (mut changed, mut done) = (false, false);
+        let old_sel = self.text_sel;
+        let mut sel = old_sel;
+        let mut typed = s.text.clone();
+        // Das Feld zeigt die Formate an, soweit die Oberflächenschrift das kann.
+        let segs = s.segments();
+        let mut look = |ui: &Ui, b: &dyn TextBuffer, wrap: f32| {
+            let mut job = text::LayoutJob { wrap: text::TextWrapping { max_width: wrap, ..Default::default() }, ..Default::default() };
+            let n = b.as_str().chars().count();
+            let mut cuts: Vec<usize> = segs.iter().flat_map(|s| [s.from, s.to]).chain(old_sel.map(|s| [s.0, s.1]).into_iter().flatten()).chain([0, n]).filter(|c| *c <= n).collect();
+            cuts.sort_unstable();
+            cuts.dedup();
+            for c in cuts.windows(2) {
+                let part: String = b.as_str().chars().skip(c[0]).take(c[1] - c[0]).collect();
+                let l = segs.iter().find(|s| c[0] < s.to).map_or(&segs[0].look, |s| &s.look);
+                let line = Stroke::new(1.0, k.text);
+                job.append(&part, 0.0, TextFormat {
+                    font_id: if l.bold { crate::theme::semibold(14.0) } else { FontId::proportional(14.0) },
+                    color: k.text,
+                    italics: l.italic,
+                    underline: if l.underline { line } else { Stroke::NONE },
+                    strikethrough: if l.strike { line } else { Stroke::NONE },
+                    background: if old_sel.is_some_and(|s| s.0 <= c[0] && c[1] <= s.1) { k.soft } else { Color32::TRANSPARENT },
+                    ..Default::default()
+                });
+            }
+            if n == 0 {
+                job.append("", 0.0, TextFormat { font_id: FontId::proportional(14.0), color: k.text, ..Default::default() });
+            }
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
         Area::new(Id::unique("text-edit")).order(Order::Foreground).fixed_pos(at).show(ctx, |ui| {
             Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(300.0);
-                let e = ui.add(TextEdit::multiline(&mut s.text).desired_rows(2).desired_width(f32::INFINITY).hint_text(t("Text eingeben", "Type here")).font(FontId::proportional(14.0)));
+                let o = TextEdit::multiline(&mut typed).id(Id::unique("text-field")).desired_rows(2).desired_width(f32::INFINITY).hint_text(t("Text eingeben", "Type here")).layouter(&mut look).show(ui);
+                let e = &o.response;
                 if focus {
                     e.request_focus();
                 }
                 changed = e.changed();
+                // Ohne Tastaturfokus bleibt die Markierung stehen, damit sich Formate wählen lassen.
+                if let (true, Some(r)) = (e.has_focus(), o.cursor_range) {
+                    let r = r.as_sorted_char_range();
+                    sel = (r.start < r.end).then_some((usize::from(r.start), usize::from(r.end)));
+                }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(t("Esc oder Klick daneben beendet", "Esc or a click outside finishes")).size(11.0).color(k.muted));
+                    let n = if sel.is_some() { t("Formate gelten für die Markierung", "Formats apply to the selection") } else { t("Teile markieren, um sie eigens zu formatieren", "Select parts to format them separately") };
+                    ui.label(RichText::new(n).size(11.0).color(k.muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| done = crate::widgets::primary(ui, t("Fertig", "Done")).clicked());
                 });
             });
         });
+        self.text_sel = sel;
         if changed {
+            s.retype(typed);
             let first = s.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("Text").trim().chars().take(28).collect::<String>();
             l.rerender();
             l.name = first;
@@ -977,8 +1113,16 @@ impl App {
         match self.opt.shape_mode {
             ShapeMode::Layer => {
                 actions::note(Step::Add { name: name.into(), kind: LayerKind::Shape(s.clone()) });
+                // Auf eine aktive Formebene angewandt entsteht keine neue Ebene.
+                let on_shape = self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| matches!(l.kind, LayerKind::Shape(_)));
+                let op = self.opt.path_op.filter(|_| on_shape);
                 self.edit(name, |d, _| {
-                    d.insert_above_active(Layer::shape(name, s));
+                    let base = d.active;
+                    let id = d.insert_above_active(Layer::shape(name, s));
+                    if let Some(op) = op {
+                        d.selected = vec![base, id];
+                        return crate::forms::combine_layers(d, op);
+                    }
                     true
                 });
             }
@@ -999,9 +1143,15 @@ impl App {
                 });
             }
             ShapeMode::Path => {
+                let op = self.opt.path_op;
                 if let (Some(d), Some(path)) = (self.dm(), s.doc_path()) {
-                    d.path_work.extend(subpaths(&path));
+                    let mut v = subpaths(&path);
+                    if let (Some(f), false) = (v.first_mut(), d.path_work.is_empty()) {
+                        f.op = op;
+                    }
+                    d.path_work.extend(v);
                 }
+                self.path_changed();
             }
         }
     }
@@ -1018,6 +1168,13 @@ impl App {
                 Key::Escape => self.cancel_transform(),
                 _ => return false,
             }
+            return true;
+        }
+        if self.warp.is_some() && matches!(key, Key::Enter | Key::Escape) {
+            if key == Key::Enter { self.commit_warp() } else { self.cancel_warp() }
+            return true;
+        }
+        if self.extra_key(key) {
             return true;
         }
         if self.crop.is_some() && matches!(key, Key::Enter | Key::Escape) {
@@ -1066,6 +1223,7 @@ impl App {
                 }
                 _ => return false,
             }
+            self.path_changed();
             return true;
         }
         false
@@ -1123,6 +1281,7 @@ impl App {
             self.rulers(ui, outer, rect, map);
         }
         self.text_ui(ui.ctx(), map);
+        self.note_ui(ui.ctx(), map);
     }
 
     /// Verschieben und Zoomen mit Rad, Trackpad und Leertaste.
@@ -1217,7 +1376,9 @@ impl App {
                 Handle::Corner(i) => if i % 2 == 0 { C::ResizeNwSe } else { C::ResizeNeSw },
                 Handle::Edge(i) => if i % 2 == 0 { C::ResizeVertical } else { C::ResizeHorizontal },
             }
-        } else if self.tool.has_brush() && !(m.alt && matches!(self.tool, Tool::Brush | Tool::Pencil)) {
+        } else if self.warp.is_some() {
+            C::Default
+        } else if self.tool.has_brush() && !(m.alt && matches!(self.tool, Tool::Brush | Tool::Pencil | Tool::Mixer)) {
             let b = self.opt.brush(self.tool);
             if b.size * map.s < 5.0 { C::Crosshair } else { C::None }
         } else {
@@ -1234,6 +1395,11 @@ impl App {
                     8 => C::Move,
                     _ => C::Crosshair,
                 },
+                Tool::Artboard | Tool::Slice => self.area_cursor(pos, map),
+                Tool::Patch | Tool::ContentMove if self.d().and_then(|d| d.doc.selection.as_ref()).is_some_and(|s| {
+                    let q = map.doc(pos);
+                    s.get(q[0].floor() as i32, q[1].floor() as i32) > 127
+                }) => C::Move,
                 _ => C::Crosshair,
             }
         };
@@ -1262,6 +1428,11 @@ impl App {
             self.act = Act::XfDrag { h: Self::xf_handle(x, map, pos), from: p, quad: x.quad };
             return;
         }
+        if self.warp.is_some() {
+            self.act = Act::Warp;
+            self.warp_press(p, map, dbl);
+            return;
+        }
         if self.text.is_some() {
             self.end_text();
             // Der Klick neben den Text beendet nur die Eingabe.
@@ -1279,8 +1450,11 @@ impl App {
             }
         }
         // Strg/Cmd leiht sich das Verschieben-Werkzeug aus.
-        if m.command && !matches!(self.tool, Tool::Move | Tool::Hand | Tool::Zoom | Tool::Pen | Tool::PathSelect | Tool::Crop | Tool::Text) && matches!(self.act, Act::None) {
+        if m.command && !matches!(self.tool, Tool::Move | Tool::Hand | Tool::Zoom | Tool::Pen | Tool::PathSelect | Tool::Crop | Tool::PerspCrop | Tool::Slice | Tool::Artboard | Tool::Note | Tool::Count | Tool::Text) && matches!(self.act, Act::None) {
             self.start_move(p, Modifiers { command: false, ..m });
+            return;
+        }
+        if self.extra_press(p, pos, m, map, dbl) {
             return;
         }
         let mode = self.mode(m);
@@ -1363,7 +1537,7 @@ impl App {
                 self.act = Act::Ruler;
             }
             Tool::RedEye => self.act = Act::RedEye { from: p, to: p },
-            Tool::Brush | Tool::Pencil if m.alt => {
+            Tool::Brush | Tool::Pencil | Tool::Mixer if m.alt => {
                 self.pick(p, false);
                 self.act = Act::Pick { back: false };
             }
@@ -1535,6 +1709,8 @@ impl App {
                 let b = *back;
                 self.pick(p, b);
             }
+            Act::Warp => self.warp_drag(p),
+            _ => self.extra_drag(p, m),
         }
     }
 
@@ -1637,6 +1813,11 @@ impl App {
                     return;
                 }
                 let r = self.marquee_rect(from, to, m, held);
+                if self.tool == Tool::ObjectSelect {
+                    let hint = selection::rect(w, h, IRect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32));
+                    self.select_object(hint, mode);
+                    return;
+                }
                 let mask = if self.tool == Tool::MarqueeEllipse {
                     selection::ellipse(w, h, r[0], r[1], r[2], r[3])
                 } else {
@@ -1645,7 +1826,16 @@ impl App {
                 actions::note(Step::Select { ellipse: self.tool == Tool::MarqueeEllipse, rect: r, mode });
                 self.select(self.tool.name(), mask, mode);
             }
+            Act::Lasso { pts, mode, .. } if self.tool == Tool::ObjectSelect && pts.len() > 2 => {
+                if let Some(d) = self.d() {
+                    let hint = selection::polygon(d.doc.width, d.doc.height, &pts);
+                    self.select_object(hint, mode);
+                }
+            }
             Act::Lasso { pts, mode, .. } => self.finish_polygon(pts, mode),
+            Act::Warp => self.warp_release(),
+            Act::Pen { .. } | Act::PathDrag { .. } => self.path_changed(),
+            a @ (Act::PatchDrag { .. } | Act::PerspNew { .. } | Act::Persp { .. } | Act::AreaNew { .. } | Act::AreaDrag { .. } | Act::PinDrag { .. }) => self.extra_release(a, p, m, map),
             Act::Quick { .. } => {
                 if let Some(d) = self.dm() {
                     d.commit(Tool::QuickSelect.name());
@@ -1683,9 +1873,12 @@ impl App {
             }
             Act::PenFree(pts) if pts.len() > 2 => {
                 let closed = dist(pts[0], pts[pts.len() - 1]) * map.s < 12.0;
+                let op = self.opt.path_op;
                 if let Some(d) = self.dm() {
-                    d.path_work.push(smooth_path(&pts, 2.0 / map.s, closed));
+                    let op = op.filter(|_| !d.path_work.is_empty());
+                    d.path_work.push(SubPath { op, ..smooth_path(&pts, 2.0 / map.s, closed) });
                 }
+                self.path_changed();
             }
             Act::Guide { horizontal, i } => {
                 if let Some(d) = self.dm() {
@@ -1732,26 +1925,24 @@ impl App {
         let g = self.gradient_spec();
         let op = self.opt.fill_opacity;
         let name = Tool::Gradient.name();
-        if self.masking() {
-            let quick = self.d().is_some_and(|d| d.quick);
+        if let Some(target) = self.d().and_then(|d| d.grey()) {
             self.edit(name, |d, _| {
+                let (w, h) = (d.width, d.height);
                 // Den Verlauf auf einer Hilfsebene rechnen und als Helligkeit in die Maske übernehmen.
-                let base = if quick { full_mask(d) } else { d.active_layer().and_then(|l| l.mask.as_ref()).map_or_else(|| Mask::new(d.width, d.height, 255), |m| m.data.crop(d.rect().translate(-m.x, -m.y), m.outside)) };
+                if let (Grey::Mask, Some(m)) = (target, d.active_mut().and_then(|l| l.mask.as_mut())) {
+                    let r = IRect::new(0, 0, w as i32, h as i32).translate(-m.x, -m.y);
+                    m.data = Arc::new(m.data.crop(r, m.outside));
+                    (m.x, m.y) = (0, 0);
+                }
+                let Some((base, ..)) = target.get(d) else { return false };
                 let mut h = Document::from_layers(d.width, d.height, 72.0, vec![Layer::raster("", base.to_pixels(), 0, 0)]);
-                if !quick {
+                if target != Grey::Quick {
                     h.selection.clone_from(&d.selection);
                 }
                 if !h.gradient_active(&g, a, b, op) {
                     return false;
                 }
-                let m = Mask::from_luma(&h.layers[0].pixels);
-                if quick {
-                    d.selection = Some(Arc::new(m));
-                } else if let Some(k) = d.active_mut().and_then(|l| l.mask.as_mut()) {
-                    (k.x, k.y) = (0, 0);
-                    k.data = Arc::new(m);
-                }
-                true
+                target.set(d, Mask::from_luma(&h.layers[0].pixels))
             });
             return;
         }
@@ -1759,6 +1950,7 @@ impl App {
     }
 
     fn pen_press(&mut self, p: P, map: Map) {
+        let op = self.opt.path_op;
         let Some(d) = self.dm() else { return };
         if d.pen_open {
             let n = d.path_work.len() - 1;
@@ -1772,7 +1964,8 @@ impl App {
             s.anchors.push(Anchor::corner(p));
             self.act = Act::Pen { sub: n, i: s.anchors.len() - 1 };
         } else {
-            d.path_work.push(SubPath { anchors: vec![Anchor::corner(p)], closed: false });
+            let op = op.filter(|_| !d.path_work.is_empty());
+            d.path_work.push(SubPath { anchors: vec![Anchor::corner(p)], closed: false, op });
             d.pen_open = true;
             self.act = Act::Pen { sub: d.path_work.len() - 1, i: 0 };
         }
@@ -1847,6 +2040,7 @@ impl App {
             }
         }
         let Some(d) = self.docs.get_mut(self.cur) else { return };
+        let quick = d.quick;
         if self.set.guides {
             let c = Stroke::new(1.0, Color32::from_rgb(0x22, 0xd3, 0xee));
             for g in &d.doc.guides_v {
@@ -1858,8 +2052,7 @@ impl App {
         }
 
         // Laufende Ameisen
-        let quick = d.quick;
-        let hide = matches!(self.act, Act::Paint(_)) || self.xf.is_some() || quick;
+        let hide = matches!(self.act, Act::Paint(_)) || self.xf.is_some() || self.warp.is_some() || quick;
         if d.shown().selection.is_some() && !hide {
             let phase = (ctx.time() * 12.0) as f32 % 8.0;
             let ants = d.ants();
@@ -2023,9 +2216,12 @@ impl App {
             p.circle_stroke(c, 4.0, Stroke::new(1.5, k.accent));
         }
 
+        self.extra_overlays(ui, p, rect, map);
+        self.warp_overlay(p, map);
+
         // Pinselumriss
-        let over = self.ui.cursor.is_some() && self.xf.is_none();
-        let alt_pick = m.alt && matches!(self.tool, Tool::Brush | Tool::Pencil);
+        let over = self.ui.cursor.is_some() && self.xf.is_none() && self.warp.is_none();
+        let alt_pick = m.alt && matches!(self.tool, Tool::Brush | Tool::Pencil | Tool::Mixer);
         if over && self.tool.has_brush() && !alt_pick && !ctx.input(|i| i.key_down(Key::Space)) {
             let b = self.opt.brush(self.tool);
             let r = b.size / 2.0 * map.s;
@@ -2115,27 +2311,6 @@ impl App {
     }
 }
 
-/// Schreibt den gemalten Bereich in die Maske oder die Auswahl zurück.
-fn write_mask(doc: &mut Document, buf: &PixelBuf, r: IRect, quick: bool) {
-    if r.is_empty() {
-        return;
-    }
-    let m = if quick {
-        let (w, h) = (doc.width, doc.height);
-        Arc::make_mut(doc.selection.get_or_insert_with(|| Arc::new(Mask::new(w, h, 255))))
-    } else {
-        match doc.active_mut().and_then(|l| l.mask.as_mut()) {
-            Some(m) => Arc::make_mut(&mut m.data),
-            None => return,
-        }
-    };
-    for y in r.y0..r.y1 {
-        for x in r.x0..r.x1 {
-            m.set(x, y, buf.get(x, y)[0]);
-        }
-    }
-}
-
 /// Stiftdruck, sofern das System ihn als Berührung meldet, sonst voller Druck.
 fn pressure(ctx: &Context) -> f32 {
     ctx.input(|i| i.events.iter().rev().find_map(|e| if let Event::Touch { force: Some(f), .. } = e { Some(*f) } else { None })).unwrap_or(1.0)
@@ -2201,49 +2376,11 @@ fn smooth_path(pts: &[P], tol: f32, closed: bool) -> SubPath {
             Anchor { p, hin: [p[0] - t[0], p[1] - t[1]], hout: [p[0] + t[0], p[1] + t[1]] }
         })
         .collect();
-    SubPath { anchors, closed }
-}
-
-/// Ankerpunkte aus einem fertigen Pfad.
-pub fn subpaths(path: &pixelflop_core::shape::Path) -> Vec<SubPath> {
-    use pixelflop_core::shape::PathSegment as S;
-    let mut out: Vec<SubPath> = vec![];
-    let v = |p: pixelflop_core::shape::Point| [p.x, p.y];
-    for s in path.segments() {
-        let cur = out.last_mut();
-        match (s, cur) {
-            (S::MoveTo(p), _) => out.push(SubPath { anchors: vec![Anchor::corner(v(p))], closed: false }),
-            (S::LineTo(p), Some(c)) => c.anchors.push(Anchor::corner(v(p))),
-            (S::QuadTo(q, p), Some(c)) => {
-                let (q, p) = (v(q), v(p));
-                if let Some(a) = c.anchors.last_mut() {
-                    a.hout = [a.p[0] + (q[0] - a.p[0]) * 2.0 / 3.0, a.p[1] + (q[1] - a.p[1]) * 2.0 / 3.0];
-                }
-                c.anchors.push(Anchor { p, hin: [p[0] + (q[0] - p[0]) * 2.0 / 3.0, p[1] + (q[1] - p[1]) * 2.0 / 3.0], hout: p });
-            }
-            (S::CubicTo(a, b, p), Some(c)) => {
-                if let Some(l) = c.anchors.last_mut() {
-                    l.hout = v(a);
-                }
-                c.anchors.push(Anchor { p: v(p), hin: v(b), hout: v(p) });
-            }
-            (S::Close, Some(c)) => {
-                c.closed = true;
-                // Der letzte Punkt liegt oft auf dem ersten.
-                if c.anchors.len() > 1 && dist(c.anchors[0].p, c.anchors[c.anchors.len() - 1].p) < 0.01 {
-                    if let Some(l) = c.anchors.pop() {
-                        c.anchors[0].hin = l.hin;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+    SubPath { anchors, closed, op: None }
 }
 
 /// Linienzug eines Teilpfads für die Vorschau.
-fn flat(s: &SubPath) -> Vec<P> {
+pub fn flat(s: &SubPath) -> Vec<P> {
     let n = s.anchors.len();
     let mut v = vec![];
     for i in 0..if s.closed { n } else { n.saturating_sub(1) } {

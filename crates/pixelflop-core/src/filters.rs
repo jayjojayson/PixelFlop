@@ -509,6 +509,12 @@ fn blend_by(b: &PixelBuf, sigma: f32, f: impl Fn(f32, f32) -> f32 + Sync) -> Pix
 /// Farben umrechnen, brauchen das ganze Bild; dort wird Schwarz vorher in die Buntfarben eingerechnet.
 pub fn apply(id: &str, b: &PixelBuf, v: &[f32], fg: impl Into<Tint>, bg: impl Into<Tint>) -> PixelBuf {
     let (fg, bg) = (fg.into(), bg.into());
+    if b.lab {
+        use crate::color::{lab_as_wide, tint_to_wide, wide_as_lab};
+        let mut o = wide_as_lab(&apply(id, &lab_as_wide(b), v, tint_to_wide(fg), tint_to_wide(bg)));
+        o.set_depth(b.depth());
+        return o;
+    }
     let Some(k) = &b.k else { return apply_plane(id, b, v, fg.px, bg.px) };
     let whole = matches!(id, "emboss" | "highpass" | "glowedges" | "sepia") || id == "halftone" && v.get(1).is_some_and(|m| *m >= 0.5);
     if whole {

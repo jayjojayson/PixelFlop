@@ -6,9 +6,8 @@ use std::path::PathBuf;
 
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.iter().any(|a| a == "--version") {
-        println!("PixelFlop {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+    if let Some(code) = pixelflop::cli::run(&args) {
+        std::process::exit(code);
     }
     // macOS hängt beim Start aus dem Finder manchmal eigene Schalter an.
     let files: Vec<PathBuf> = args.iter().filter(|a| !a.to_string_lossy().starts_with('-')).map(PathBuf::from).collect();
@@ -37,6 +36,7 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx, Settings::load());
+            app.use_gpu(cc.wgpu_render_state.as_ref());
             app.start(files);
             Ok(Box::new(app))
         }),

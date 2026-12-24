@@ -104,9 +104,9 @@ impl Document {
     }
     pub fn gradient_active(&mut self, g: &GradientSpec, a: [f32; 2], b: [f32; 2], opacity: f32) -> bool {
         let sel = self.selection.clone();
-        let (main, black) = if self.color.is_cmyk() {
+        let (main, black) = if self.color.translates() {
             let (c, k) = self.color.split_stops(&g.stops);
-            (GradientSpec { stops: c, ..g.clone() }, Some(GradientSpec { stops: k, ..g.clone() }))
+            (GradientSpec { stops: c, ..g.clone() }, self.color.is_cmyk().then(|| GradientSpec { stops: k, ..g.clone() }))
         } else {
             (g.clone(), None)
         };
@@ -161,6 +161,117 @@ impl Document {
         self.insert_above_active(Layer::raster(name, p, x, y));
         self.selection = None;
         true
+    }
+
+    /// Auswahl in Koordinaten der aktiven Ebene, dazu deren bearbeitbare Pixel.
+    fn picked(&self) -> Option<(Mask, Arc<PixelBuf>)> {
+        let l = self.active_layer().filter(|l| l.is_raster() && !l.lock_pixels && l.pixels.w > 0)?;
+        let m = self.selection.as_ref()?.crop(l.rect(), 0);
+        (!m.is_blank()).then(|| (m, l.pixels.clone()))
+    }
+    /// Ausbessern: überträgt Struktur von einer Stelle auf eine andere und passt die Farben an.
+    /// `to_target`: Die Auswahl ist die gute Stelle und wird auf den Fehler gezogen, sonst umgekehrt.
+    pub fn patch_active(&mut self, dx: i32, dy: i32, to_target: bool) -> bool {
+        let Some((m, p)) = self.picked() else { return false };
+        let n = if to_target { crate::paint::heal(&p, &p, &shifted(&m, dx, dy), (-dx, -dy)) } else { crate::paint::heal(&p, &p, &m, (dx, dy)) };
+        self.put_pixels(n);
+        self.shift_selection(dx, dy);
+        true
+    }
+    /// Inhaltsbasiertes Verschieben: Der Ausschnitt wandert, die Lücke wird passend gefüllt. Mit `extend` bleibt er auch am alten Ort.
+    pub fn content_move(&mut self, dx: i32, dy: i32, extend: bool) -> bool {
+        let Some((m, p)) = self.picked() else { return false };
+        // Etwas Rand mitnehmen, sonst bleibt der Umriss des Gegenstands stehen.
+        let hole = if extend { None } else { Some(crate::paint::content_aware(&p, &crate::selection::grow(&m, 3.0))) };
+        let base = hole.as_ref().unwrap_or(&p);
+        let n = crate::paint::heal(base, &p, &shifted(&m, dx, dy), (-dx, -dy));
+        self.put_pixels(n);
+        self.shift_selection(dx, dy);
+        true
+    }
+    fn put_pixels(&mut self, n: PixelBuf) {
+        if let Some(l) = self.active_mut() {
+            l.pixels = Arc::new(n);
+        }
+    }
+    fn shift_selection(&mut self, dx: i32, dy: i32) {
+        self.selection = self.selection.as_ref().map(|s| Arc::new(shifted(s, dx, dy))).filter(|s| !s.is_blank());
+    }
+
+    /// Alle gemeinsam bewegten Ebenen: die markierten und was mit ihnen verknüpft ist.
+    pub fn moving(&self) -> Vec<LayerId> {
+        let mut ids = self.selected_roots();
+        let links: Vec<u32> = ids.iter().filter_map(|i| self.layer(*i)).map(|l| l.link).filter(|l| *l > 0).collect();
+        if links.is_empty() {
+            return ids;
+        }
+        fn add(l: &Layer, links: &[u32], ids: &mut Vec<LayerId>) {
+            if ids.contains(&l.id) {
+                return;
+            }
+            if links.contains(&l.link) {
+                ids.push(l.id);
+                return;
+            }
+            l.children().into_iter().flatten().for_each(|c| add(c, links, ids));
+        }
+        self.layers.iter().for_each(|l| add(l, &links, &mut ids));
+        // Liegt eine verknüpfte Gruppe über einer markierten Ebene, bewegt die Gruppe sie schon mit.
+        let inner = |id: LayerId| ids.iter().any(|o| *o != id && self.layer(*o).is_some_and(|l| l.children().is_some_and(|c| c.iter().any(|c| c.find(id)))));
+        
+        ids.iter().copied().filter(|i| !inner(*i)).collect()
+    }
+    /// Verknüpft die markierten Ebenen oder löst sie, wenn sie schon alle zusammengehören.
+    pub fn toggle_link(&mut self) -> bool {
+        let ids = self.selected_roots();
+        let links: Vec<u32> = ids.iter().filter_map(|i| self.layer(*i)).map(|l| l.link).collect();
+        let joined = links.first().is_some_and(|f| *f > 0 && links.iter().all(|l| l == f));
+        if !joined && ids.len() < 2 {
+            return false;
+        }
+        let n = if joined { 0 } else { self.all_layers().iter().map(|l| l.link).max().unwrap_or(0) + 1 };
+        for i in ids {
+            if let Some(l) = self.layer_mut(i) {
+                l.link = n;
+            }
+        }
+        // Eine einzelne übrig gebliebene Ebene ist mit nichts mehr verknüpft.
+        let all: Vec<u32> = self.all_layers().iter().map(|l| l.link).collect();
+        for l in &mut self.layers {
+            l.walk_mut(&mut |l| if all.iter().filter(|a| **a == l.link).count() < 2 { l.link = 0 });
+        }
+        true
+    }
+
+    /// Neue Zeichenfläche. Reicht sie über das Bild hinaus, wächst die Arbeitsfläche mit.
+    pub fn add_board(&mut self, name: &str, r: IRect, color: Option<Rgba>) -> bool {
+        let u = self.rect().union(&r);
+        if r.is_empty() || !size_ok(u.w() as u32, u.h() as u32) {
+            return false;
+        }
+        if u != self.rect() {
+            self.set_canvas(u, false);
+        }
+        let r = r.translate(-u.x0, -u.y0);
+        // Liegt schon alles auf dieser Fläche, gehört es darauf.
+        let first = !self.layers.iter().any(|l| l.board.is_some());
+        let mut kids = vec![];
+        if first && self.layers.iter().all(|l| !l.is_group() && l.has_pixels() && l.rect().intersect(&r) == l.rect()) {
+            kids = std::mem::take(&mut self.layers);
+        }
+        let mut l = Layer::group(name, kids);
+        l.board = Some(Board { rect: r, color });
+        let id = l.id;
+        self.layers.push(l);
+        self.select_layer(id);
+        true
+    }
+    /// Legt die Arbeitsfläche eng um alle Zeichenflächen.
+    pub fn fit_boards(&mut self) {
+        let u = self.layers.iter().filter_map(|l| l.board).fold(IRect::EMPTY, |u, b| if u.is_empty() { b.rect } else { u.union(&b.rect) });
+        if !u.is_empty() && u != self.rect() && size_ok(u.w() as u32, u.h() as u32) {
+            self.set_canvas(u, false);
+        }
     }
 
     /// Rendert Ebenen zu einer Rasterebene.
@@ -260,10 +371,17 @@ impl Document {
         if l.is_group() || matches!(l.kind, LayerKind::Adjustment(_) | LayerKind::Fill(_)) {
             return false;
         }
-        let Some(m) = l.mask.take() else { return false };
+        if l.mask.is_none() && l.vector.is_none() {
+            return false;
+        }
         l.rasterize();
         let (ox, oy) = (l.x, l.y);
-        Arc::make_mut(&mut l.pixels).map_alpha(&|x, y, a| a * m.at(x + ox, y + oy) as f32 / 255.0);
+        let mut p = l.pixels.clone();
+        // Hier zählen auch gerade abgeschaltete Masken nicht: Es bleibt, was zu sehen ist.
+        let veil = l.veil();
+        Arc::make_mut(&mut p).map_alpha(&|x, y, a| a * veil.at(x + ox, y + oy));
+        l.pixels = p;
+        (l.mask, l.vector) = (None, None);
         true
     }
     pub fn to_smart(&mut self, c: &Compositor) -> bool {
@@ -277,6 +395,7 @@ impl Document {
         // Maske und Stil bleiben an der Ebene und damit bearbeitbar.
         if !l.is_group() {
             src.mask = None;
+            src.vector = None;
             src.style = None;
         }
         let b = self.bake(c, &[src], "");
@@ -287,12 +406,14 @@ impl Document {
         let Some(t) = self.active_mut() else { return false };
         if t.is_group() {
             t.mask = None;
+            t.vector = None;
+            t.board = None;
             t.style = None;
         }
         if t.blend == BlendMode::PassThrough {
             t.blend = BlendMode::Normal;
         }
-        t.kind = LayerKind::Smart(SmartObject { source: b.pixels.clone(), quad, filters: vec![] });
+        t.kind = LayerKind::Smart(SmartObject { source: b.pixels.clone(), quad, warp: None, filters: vec![] });
         t.rerender();
         true
     }
@@ -354,6 +475,9 @@ fn cut_out(p: &PixelBuf, off: (i32, i32), sel: Option<&Mask>) -> Option<(PixelBu
     (!o.content_bounds().is_empty()).then_some((o, r.x0, r.y0))
 }
 
+fn shifted(m: &Mask, dx: i32, dy: i32) -> Mask {
+    m.crop(m.rect().translate(-dx, -dy), 0)
+}
 /// Legt eine deckende Farbe unter das Bild.
 pub fn on_matte(p: &mut PixelBuf, c: Tint) {
     use rayon::prelude::*;

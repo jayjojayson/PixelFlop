@@ -235,7 +235,10 @@ pub fn warp_quad(src: &PixelBuf, quad: &[[f32; 2]; 4]) -> (PixelBuf, i32, i32) {
 }
 
 pub fn render_smart(s: &SmartObject) -> (PixelBuf, i32, i32) {
-    let (mut b, mut x, mut y) = warp_quad(&s.source, &s.quad);
+    let (mut b, mut x, mut y) = match &s.warp {
+        Some(w) if !w.is_flat() => w.render(&s.source, &rect_to_quad(s.source.w as f32, s.source.h as f32, &s.quad)),
+        _ => warp_quad(&s.source, &s.quad),
+    };
     for f in s.filters.iter().filter(|f| f.enabled) {
         let m = crate::filters::margin(&f.id, &f.params);
         if m > 0 && size_ok(b.w + 2 * m as u32, b.h + 2 * m as u32) {
@@ -264,6 +267,12 @@ pub fn transform_layer(l: &mut Layer, h: &Homography) {
         m.data = Arc::new(n);
         m.x = x;
         m.y = y;
+    }
+    if let Some(v) = l.vector.as_mut().filter(|v| v.linked) {
+        v.map(&|p| map(h, p));
+    }
+    if let Some(b) = &mut l.board {
+        b.rect = bounds_of(&rect_quad(b.rect).map(|p| map(h, p)));
     }
     if !is_affine && matches!(l.kind, LayerKind::Text(_) | LayerKind::Shape(_)) {
         l.rasterize();
@@ -295,7 +304,84 @@ pub fn transform_layer(l: &mut Layer, h: &Homography) {
     l.rerender();
 }
 
+/// Kleinstes ganzzahliges Rechteck um alle Punkte.
+pub fn bounds_of(q: &[[f32; 2]]) -> IRect {
+    let f = |i: usize, g: fn(f32, f32) -> f32| q.iter().map(|p| p[i]).reduce(g).unwrap_or(0.0);
+    IRect::new((f(0, f32::min) + 0.01).floor() as i32, (f(1, f32::min) + 0.01).floor() as i32, (f(0, f32::max) - 0.01).ceil() as i32, (f(1, f32::max) - 0.01).ceil() as i32)
+}
+
 impl Document {
+    /// Notizen, Zählpunkte, Slices und gespeicherte Pfade wandern mit dem Bild.
+    fn move_extras(&mut self, h: &Homography) {
+        let f = |p: [f32; 2]| map(h, p);
+        self.notes.iter_mut().for_each(|n| n.at = f(n.at));
+        self.tallies.iter_mut().flat_map(|t| &mut t.points).for_each(|p| *p = f(*p));
+        self.slices.iter_mut().for_each(|s| s.rect = bounds_of(&rect_quad(s.rect).map(f)));
+        self.paths.iter_mut().for_each(|p| crate::shape::map_subs(&mut p.subs, &f));
+    }
+
+    /// Perspektivisch freistellen: Das Viereck wird zum ganzen Bild der Größe `w`×`h`.
+    pub fn crop_quad(&mut self, quad: &[[f32; 2]; 4], w: u32, h: u32) -> bool {
+        let to = rect_to_quad(w as f32, h as f32, quad);
+        let Some(inv) = invert(&to) else { return false };
+        if !size_ok(w, h) {
+            return false;
+        }
+        let pick = |src: &PixelBuf, x0: i32, y0: i32| {
+            src.each(&|s| {
+                let mut o = s.plane_like(w, h);
+                o.rows(|y, r| {
+                    for x in 0..r.len() {
+                        let p = map(&to, [x as f32 + 0.5, y as f32 + 0.5]);
+                        let (sx, sy) = (p[0] - x0 as f32, p[1] - y0 as f32);
+                        if sx > -1.0 && sy > -1.0 && sx < s.w as f32 + 1.0 && sy < s.h as f32 + 1.0 {
+                            r.put(x, s.sample(sx, sy, false));
+                        }
+                    }
+                });
+                o
+            })
+        };
+        let mask = |m: &Mask, x0: i32, y0: i32, outside: u8| {
+            let inv = outside == 255;
+            let src = PixelBuf::of(m.w, m.h, m.data.iter().flat_map(|v| [255, 255, 255, if inv { 255 - *v } else { *v }]).collect());
+            let mut n = Mask::from_alpha(&pick(&src, x0, y0));
+            if inv {
+                n.invert();
+            }
+            n
+        };
+        for l in &mut self.layers {
+            l.walk_mut(&mut |l| {
+                if let Some(m) = &mut l.mask {
+                    m.data = Arc::new(mask(&m.data, m.x, m.y, m.outside));
+                    (m.x, m.y) = (0, 0);
+                }
+                if let Some(v) = &mut l.vector {
+                    v.map(&|p| map(&inv, p));
+                }
+                if let Some(b) = &mut l.board {
+                    b.rect = bounds_of(&rect_quad(b.rect).map(|p| map(&inv, p)));
+                }
+                if l.has_pixels() {
+                    l.rasterize();
+                    if l.pixels.w > 0 {
+                        l.pixels = Arc::new(pick(&l.pixels, l.x, l.y));
+                        (l.x, l.y) = (0, 0);
+                        l.trim();
+                    }
+                }
+            });
+        }
+        self.channels.iter_mut().for_each(|c| c.data = Arc::new(mask(&c.data, 0, 0, 0)));
+        self.selection = None;
+        self.guides_h.clear();
+        self.guides_v.clear();
+        self.move_extras(&inv);
+        (self.width, self.height) = (w, h);
+        true
+    }
+
     fn each_layer(&mut self, f: &mut dyn FnMut(&mut Layer)) {
         self.layers.iter_mut().for_each(f);
     }
@@ -317,6 +403,12 @@ impl Document {
                     mk.data = Arc::new(resample_mask(&mk.data, n.w() as u32, n.h() as u32, m));
                     mk.x = n.x0;
                     mk.y = n.y0;
+                }
+                if let Some(v) = &mut l.vector {
+                    v.map(&|p| [p[0] * sx, p[1] * sy]);
+                }
+                if let Some(b) = &mut l.board {
+                    b.rect = scaled(b.rect, sx, sy);
                 }
                 if let Some(s) = &mut l.style {
                     for v in [
@@ -345,9 +437,9 @@ impl Document {
                     if let LayerKind::Shape(s) = &mut l.kind {
                         s.stroke_width *= scale;
                     }
-                    let mask = l.mask.take();
+                    let keep = (l.mask.take(), l.vector.take());
                     transform_layer(l, &hm);
-                    l.mask = mask;
+                    (l.mask, l.vector) = keep;
                 }
             });
         });
@@ -356,6 +448,7 @@ impl Document {
         self.channels.iter_mut().for_each(|c| c.data = sel(&c.data));
         self.guides_v.iter_mut().for_each(|g| *g *= sx);
         self.guides_h.iter_mut().for_each(|g| *g *= sy);
+        self.move_extras(&hm);
         self.width = w;
         self.height = h;
     }
@@ -370,6 +463,9 @@ impl Document {
                     m.x -= r.x0;
                     m.y -= r.y0;
                 }
+                if let Some(v) = l.vector.as_mut().filter(|v| !v.linked) {
+                    v.shift(-r.x0, -r.y0);
+                }
                 if delete_outside && l.is_raster() {
                     let keep = l.rect().intersect(&IRect::new(0, 0, r.w(), r.h()));
                     if keep != l.rect() {
@@ -378,15 +474,24 @@ impl Document {
                         l.y = keep.y0;
                     }
                 }
-            } else if let Some(m) = &mut l.mask {
-                m.x -= r.x0;
-                m.y -= r.y0;
+            } else {
+                if let Some(m) = &mut l.mask {
+                    m.x -= r.x0;
+                    m.y -= r.y0;
+                }
+                if let Some(v) = &mut l.vector {
+                    v.shift(-r.x0, -r.y0);
+                }
+                if let Some(b) = &mut l.board {
+                    b.rect = b.rect.translate(-r.x0, -r.y0);
+                }
             }
         }));
         let cut = |s: &Arc<Mask>| Arc::new(s.crop(r, 0));
         self.selection = self.selection.as_ref().map(cut).filter(|s| !s.is_blank());
         self.channels.iter_mut().for_each(|c| c.data = cut(&c.data));
         self.shift_guides(-r.x0 as f32, -r.y0 as f32);
+        self.move_extras(&affine([1.0, 0.0, 0.0, 1.0, -r.x0 as f32, -r.y0 as f32]));
         self.width = r.w() as u32;
         self.height = r.h() as u32;
     }
@@ -424,19 +529,26 @@ impl Document {
                     k.data = Arc::new(mask(&k.data));
                     (k.x, k.y) = (r.x0, r.y0);
                 }
+                if let Some(v) = &mut l.vector {
+                    v.map(&|p| map(m, p));
+                }
+                if let Some(b) = &mut l.board {
+                    b.rect = rc(b.rect);
+                }
                 if l.is_raster() {
                     let r = rc(l.rect());
                     l.pixels = Arc::new(px(&l.pixels));
                     (l.x, l.y) = (r.x0, r.y0);
                 } else if !l.is_group() {
-                    let k = l.mask.take();
+                    let k = (l.mask.take(), l.vector.take());
                     transform_layer(l, m);
-                    l.mask = k;
+                    (l.mask, l.vector) = k;
                 }
             });
         });
         self.selection = self.selection.as_ref().map(|s| Arc::new(mask(s)));
         self.channels.iter_mut().for_each(|c| c.data = Arc::new(mask(&c.data)));
+        self.move_extras(m);
     }
 
     /// Dreht um einen beliebigen Winkel und vergrößert die Arbeitsfläche passend.
@@ -453,6 +565,7 @@ impl Document {
         self.channels.clear();
         self.guides_h.clear();
         self.guides_v.clear();
+        self.move_extras(&m);
         self.width = nw as u32;
         self.height = nh as u32;
     }

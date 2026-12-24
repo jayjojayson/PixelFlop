@@ -110,7 +110,21 @@ impl App {
         d.touch_all();
     }
 
-    pub fn text_controls(&mut self, ui: &mut Ui, s: &mut TextSpec, bar: bool) -> bool {
+    /// Bedienfelder für Text. Ist beim Tippen etwas markiert, zeigen und ändern sie nur das.
+    pub fn text_controls(&mut self, ui: &mut Ui, spec: &mut TextSpec, bar: bool) -> bool {
+        let sel = self.text_sel.filter(|_| self.text.is_some());
+        let old = spec.look_at(sel.map_or(0, |s| s.0));
+        let mut v = spec.clone();
+        v.set_look(old.clone());
+        if !self.text_fields(ui, &mut v, bar) {
+            return false;
+        }
+        (spec.align, spec.leading, spec.box_width, spec.dir) = (v.align, v.leading, v.box_width, v.dir);
+        (spec.warp, spec.warp_amount) = (v.warp, v.warp_amount);
+        spec.restyle(sel, &old, &v.look());
+        true
+    }
+    fn text_fields(&mut self, ui: &mut Ui, s: &mut TextSpec, bar: bool) -> bool {
         let k = tk();
         let mut ch = false;
         // Schriftliste mit Suche
@@ -170,6 +184,18 @@ impl App {
             }
         });
         if !bar {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("Richtung", "Direction")).color(k.muted).size(11.5));
+                use text::{Align, Dir};
+                if choice(ui, "text-dir", &mut s.dir, &[(Dir::Auto, t("Automatisch", "Automatic")), (Dir::Ltr, t("Von links nach rechts", "Left to Right")), (Dir::Rtl, t("Von rechts nach links", "Right to Left"))], 150.0) {
+                    s.align = match (s.dir, s.align) {
+                        (Dir::Rtl, Align::Left) => Align::Right,
+                        (Dir::Ltr, Align::Right) => Align::Left,
+                        (_, a) => a,
+                    };
+                    ch = true;
+                }
+            });
             ch |= slider(ui, t("Zeilenabstand", "Leading"), &mut s.leading, 0.5..=3.0, "×").changed();
             ch |= slider(ui, t("Laufweite", "Tracking"), &mut s.tracking, -200.0..=800.0, "").changed();
             ui.horizontal(|ui| {

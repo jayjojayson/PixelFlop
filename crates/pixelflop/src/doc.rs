@@ -18,6 +18,81 @@ use std::time::{Duration, Instant};
 pub enum Target {
     Pixels,
     Mask,
+    /// Alpha- oder Volltonkanal des Dokuments.
+    Channel(usize),
+}
+
+/// Graubild, das statt der Ebene bemalt wird.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Grey {
+    /// Maskierungsmodus: die Auswahl selbst.
+    Quick,
+    Mask,
+    Channel(usize),
+}
+impl Grey {
+    /// Inhalt mit seiner Lage im Bild. Volltonkanäle erscheinen wie ein Druckauszug: Schwarz ist volle Farbe.
+    pub fn get(self, d: &Document) -> Option<(Arc<Mask>, i32, i32)> {
+        Some(match self {
+            Grey::Quick => (d.selection.clone().unwrap_or_else(|| Arc::new(full_mask(d))), 0, 0),
+            Grey::Mask => d.active_layer()?.mask.as_ref().map(|m| (m.data.clone(), m.x, m.y))?,
+            Grey::Channel(i) => {
+                let c = d.channels.get(i)?;
+                let mut m = c.data.clone();
+                if c.spot.is_some() {
+                    Arc::make_mut(&mut m).invert();
+                }
+                (m, 0, 0)
+            }
+        })
+    }
+    pub fn set(self, d: &mut Document, mut m: Mask) -> bool {
+        match self {
+            Grey::Quick => d.selection = Some(Arc::new(m)),
+            Grey::Mask => match d.active_mut().and_then(|l| l.mask.as_mut()) {
+                Some(k) => k.data = Arc::new(m),
+                None => return false,
+            },
+            Grey::Channel(i) => match d.channels.get_mut(i) {
+                Some(c) => {
+                    if c.spot.is_some() {
+                        m.invert();
+                    }
+                    c.data = Arc::new(m);
+                }
+                None => return false,
+            },
+        }
+        true
+    }
+    /// Übernimmt nur den Ausschnitt `r` aus einem Graubild.
+    pub fn patch(self, d: &mut Document, buf: &PixelBuf, r: IRect) {
+        if r.is_empty() {
+            return;
+        }
+        let (w, h) = (d.width, d.height);
+        let mut flip = 0;
+        let m = match self {
+            Grey::Quick => d.selection.get_or_insert_with(|| Arc::new(Mask::new(w, h, 255))),
+            Grey::Mask => match d.active_mut().and_then(|l| l.mask.as_mut()) {
+                Some(m) => &mut m.data,
+                None => return,
+            },
+            Grey::Channel(i) => match d.channels.get_mut(i) {
+                Some(c) => {
+                    flip = if c.spot.is_some() { 255 } else { 0 };
+                    &mut c.data
+                }
+                None => return,
+            },
+        };
+        let m = Arc::make_mut(m);
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                m.set(x, y, buf.get(x, y)[0] ^ flip);
+            }
+        }
+    }
 }
 
 /// Was die Leinwand zeigt.
@@ -110,7 +185,7 @@ impl Tiles {
             return;
         }
         let b = match show {
-            Show::Color(ch) => plate(&c.render(doc, need), ch),
+            Show::Color(ch) => plate(&c.preview(doc, need), ch),
             _ => c.view(doc, need, proof),
         };
         self.comp.blit(&b, need.x0, need.y0);
@@ -120,6 +195,15 @@ impl Tiles {
     }
 }
 
+/// Wie viele Farbkanäle sich einzeln ansehen lassen.
+pub fn plates(d: &Document) -> usize {
+    match d.color.mode {
+        color::Mode::Gray | color::Mode::Duotone => 1,
+        color::Mode::Rgb | color::Mode::Lab => 3,
+        color::Mode::Cmyk => 4,
+        color::Mode::Multichannel => 0,
+    }
+}
 /// Ein Kanal als Graubild. Bei Druckauszügen heißt Schwarz volle Farbe.
 fn plate(b: &PixelBuf, ch: usize) -> PixelBuf {
     let mut o = PixelBuf::new(b.w, b.h);
@@ -196,6 +280,9 @@ pub struct Doc {
     /// Wird der letzte Teilpfad noch gezeichnet?
     pub pen_open: bool,
     pub pen_sel: Option<(usize, usize)>,
+    pub path_home: crate::forms::PathHome,
+    /// Der Arbeitspfad, solange ein anderer Pfad bearbeitet wird.
+    pub path_spare: Vec<SubPath>,
     pub notes: Vec<Note>,
     ants: Option<(Arc<Mask>, Vec<[[i32; 2]; 2]>)>,
     thumbs: HashMap<(LayerId, bool), Thumb>,
@@ -206,6 +293,8 @@ pub struct Doc {
     pub proof_for: (Arc<Profile>, Intent),
     pub proofing: bool,
     pub gamut: bool,
+    /// Helligkeit der Anzeige bei 32 Bit, in Blendenstufen.
+    pub exposure: f32,
 }
 
 impl Doc {
@@ -232,6 +321,8 @@ impl Doc {
             path_work: vec![],
             pen_open: false,
             pen_sel: None,
+            path_home: Default::default(),
+            path_spare: vec![],
             notes: vec![],
             ants: None,
             thumbs: HashMap::new(),
@@ -240,10 +331,20 @@ impl Doc {
             proof_for: (color::coated(), Intent::Relative),
             proofing: false,
             gamut: false,
+            exposure: 0.0,
         }
     }
     pub fn proof(&self) -> Proof {
-        Proof { target: self.proofing.then(|| self.proof_for.0.clone()), intent: self.proof_for.1, gamut: self.gamut }
+        Proof { target: self.proofing.then(|| self.proof_for.0.clone()), intent: self.proof_for.1, gamut: self.gamut, exposure: self.exposure }
+    }
+    /// Wird gerade ein Graubild statt der Ebene bemalt?
+    pub fn grey(&self) -> Option<Grey> {
+        match self.target {
+            _ if self.quick => Some(Grey::Quick),
+            Target::Mask if self.doc.active_layer().is_some_and(|l| l.mask.is_some()) => Some(Grey::Mask),
+            Target::Channel(i) if i < self.doc.channels.len() => Some(Grey::Channel(i)),
+            _ => None,
+        }
     }
     pub fn shown(&self) -> &Document {
         self.preview.as_ref().unwrap_or(&self.doc)
@@ -297,13 +398,18 @@ impl Doc {
     pub fn after_change(&mut self) {
         self.thumbs.clear();
         let has_mask = self.doc.active_layer().is_some_and(|l| l.mask.is_some());
-        if !has_mask {
+        let gone = match self.target {
+            Target::Pixels => false,
+            Target::Mask => !has_mask,
+            Target::Channel(i) => i >= self.doc.channels.len(),
+        };
+        if gone {
             self.target = Target::Pixels;
         }
         let ok = match self.show {
             Show::Mask(id) => self.doc.layer(id).is_some_and(|l| l.mask.is_some()),
             Show::Alpha(i) => i < self.doc.channels.len(),
-            Show::Color(c) => c < 3 || self.doc.color.is_cmyk(),
+            Show::Color(c) => c < plates(&self.doc),
             Show::Image => true,
         };
         if !ok {
@@ -315,6 +421,37 @@ impl Doc {
             self.retexture();
         }
         self.brush_source = self.brush_source.min(self.hist.entries.len() - 1);
+        if !self.pen_open {
+            self.path_reload();
+        }
+    }
+    /// Holt den bearbeiteten Pfad frisch aus dem Dokument, etwa nach dem Rückgängigmachen.
+    pub fn path_reload(&mut self) {
+        use crate::forms::PathHome as H;
+        let new = match self.path_home {
+            H::Work => return,
+            H::Saved(i) => self.doc.paths.get(i).map(|p| p.subs.clone()),
+            H::Shape(id) => self.doc.layer(id).and_then(|l| if let LayerKind::Shape(s) = &l.kind { Some(s.doc_subs()) } else { None }),
+            H::Mask(id) => self.doc.layer(id).and_then(|l| l.vector.as_ref()).map(|v| v.path.clone()),
+        };
+        match new {
+            Some(p) => {
+                if p != self.path_work {
+                    self.path_work = p;
+                    self.pen_sel = None;
+                }
+            }
+            None => self.leave_path(),
+        }
+    }
+    /// Zurück zum Arbeitspfad.
+    pub fn leave_path(&mut self) {
+        if self.path_home != crate::forms::PathHome::Work {
+            self.path_home = crate::forms::PathHome::Work;
+            self.path_work = std::mem::take(&mut self.path_spare);
+        }
+        self.pen_open = false;
+        self.pen_sel = None;
     }
     pub fn select_layer(&mut self, id: LayerId) {
         if let Some(l) = self.doc.layer(id).filter(|_| self.doc.active != id) {
@@ -372,9 +509,9 @@ impl Doc {
                 }
             }
         }
-        // Text und Formen in CMYK-Dokumenten liegen schon in sRGB vor.
+        // Text und Formen liegen außerhalb von RGB-Dokumenten schon in sRGB vor.
         let setup = &self.shown().color;
-        if !mask && setup.is_cmyk() == out.k.is_some() {
+        if !mask && setup.is_cmyk() == out.k.is_some() && setup.is_lab() == out.lab && !(setup.is_gray() && !l.is_raster()) {
             out = color::to_screen(out, setup, &Proof::default());
         }
         let img = ColorImage::from_rgba_unmultiplied([tw, th], &out.data);
@@ -492,7 +629,8 @@ fn overlay(b: &mut PixelBuf, r: IRect, level: u32, doc: &Document, show: Show, q
         Show::Image | Show::Color(_) => {}
         Show::Alpha(i) => {
             if let Some(c) = doc.channels.get(i) {
-                grey(&|x, y| c.data.get(x, y));
+                let flip = if c.spot.is_some() { 255 } else { 0 };
+                grey(&|x, y| c.data.get(x, y) ^ flip);
             }
         }
         Show::Mask(id) => {

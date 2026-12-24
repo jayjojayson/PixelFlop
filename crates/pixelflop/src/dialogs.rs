@@ -3,9 +3,11 @@
 use crate::actions::{BatchSetup, Step, note, silent};
 use crate::app::App;
 use crate::commands::{Cmd, Modify};
+use crate::doc::Grey;
 use crate::files::Backup;
 use crate::icons::{self, Icon};
 use crate::lang::{de, t};
+use crate::modes::{DuoEdit, ToneEdit};
 use crate::optbar::stroke_positions;
 use crate::panels::adjust::{Hist, adjust_ui};
 use crate::panels::props::{fill_ui, filter_params};
@@ -50,25 +52,17 @@ impl Op {
         }
     }
     /// Rechnet auf der aktiven Ebene oder ihrer Maske.
-    fn run(&self, mut d: Document, fg: [u8; 4], bg: [u8; 4], mask: Target) -> Option<Document> {
-        if mask != Target::Layer {
-            let m = match mask {
-                Target::Quick => d.selection.clone()?,
-                _ => d.active_layer()?.mask.as_ref()?.data.clone(),
-            };
+    fn run(&self, mut d: Document, fg: [u8; 4], bg: [u8; 4], mask: Option<Grey>) -> Option<Document> {
+        if let Some(g) = mask {
+            let (m, ..) = g.get(&d)?;
+
             let p = m.to_pixels();
             let o = match self {
                 Op::Filter { id, v } => filters::apply(id, &p, v, fg, bg),
                 Op::Adjust(a) => adjust::apply_to_pixels(&p, a),
                 Op::ShadowsHighlights([s, h, r]) => adjust::shadows_highlights(&p, *s, *h, *r),
             };
-            let o = Arc::new(Mask::from_luma(&o));
-            if mask == Target::Quick {
-                d.selection = Some(o);
-            } else {
-                d.active_mut()?.mask.as_mut()?.data = o;
-            }
-            return Some(d);
+            return g.set(&mut d, Mask::from_luma(&o)).then_some(d);
         }
         let ok = match self {
             Op::Filter { id, v } => d.filter_active(id, v, fg, bg),
@@ -78,18 +72,11 @@ impl Op {
         ok.then_some(d)
     }
 }
-#[derive(Clone, Copy, PartialEq)]
-enum Target {
-    Layer,
-    Mask,
-    Quick,
-}
-
 /// Läuft gerade eine Berechnung, und ist ihr Ergebnis schon wieder überholt?
 #[derive(Default)]
-struct Job {
-    running: bool,
-    stale: bool,
+pub struct Job {
+    pub running: bool,
+    pub stale: bool,
 }
 
 pub struct LiveOp {
@@ -98,17 +85,13 @@ pub struct LiveOp {
     step: u64,
     show: bool,
     job: Job,
-    target: Target,
+    target: Option<Grey>,
     hist: Box<Hist>,
 }
 impl LiveOp {
     pub fn new(op: Op, a: &App) -> Self {
         let d = a.d();
-        let target = match d {
-            Some(d) if d.quick => Target::Quick,
-            _ if a.masking() => Target::Mask,
-            _ => Target::Layer,
-        };
+        let target = d.and_then(|d| d.grey());
         let hist = d.and_then(|d| d.doc.active_layer().map(|l| adjust::histogram(&l.pixels, d.doc.selection.as_ref().map(|s| s.crop(l.rect(), 0)).as_ref())));
         Self { op, uid: d.map_or(0, |d| d.uid), step: d.map_or(0, |d| d.hist.current().id), show: true, job: Job { running: false, stale: true }, target, hist: Box::new(hist.unwrap_or([[0; 256]; 4])) }
     }
@@ -199,13 +182,13 @@ pub struct ExportState {
     flat: Arc<PixelBuf>,
     color: ColorSetup,
     dpi: f32,
-    deep: bool,
+    depth: u8,
     srgb: bool,
     embed: bool,
 }
 impl ExportState {
     fn options(&self) -> ExportOptions {
-        ExportOptions { format: self.format, quality: self.quality as u8, transparency: self.transparency, matte: self.matte, dpi: self.dpi, deep: self.deep, srgb: self.srgb, embed: self.embed }
+        ExportOptions { format: self.format, quality: self.quality as u8, transparency: self.transparency, matte: self.matte, dpi: self.dpi, depth: self.depth, srgb: self.srgb, embed: self.embed }
     }
     fn dims(&self) -> (u32, u32) {
         let k = self.scale / 100.0;
@@ -268,10 +251,15 @@ pub enum Dialog {
     About,
     Live(Box<LiveOp>),
     Batch(BatchSetup),
+    Print(Box<crate::print::PrintSetup>),
     BatchRun,
     Unsaved { uid: u64, after: After },
     Recovery { files: Vec<Backup>, dirs: Vec<PathBuf> },
     Update,
+    /// 32 Bit verlassen: helle Stellen anpassen.
+    Tone(Box<ToneEdit>),
+    Duotone(Box<DuoEdit>),
+    Spot { index: Option<usize>, name: String, color: [u8; 3], solidity: f32 },
 }
 
 /// Millimeter, Zentimeter und Zoll in Pixel.
@@ -292,11 +280,14 @@ impl Dialog {
         Dialog::New { name: format!("{} {}", t("Unbenannt", "Untitled"), a.docs.len() + 1), w, h, unit: 0, dpi: 72.0, bg: 0, color: a.bg, mode: Mode::Rgb, depth: 8, profile: usize::MAX }
     }
     pub fn export(a: &App) -> Dialog {
-        let (flat, color, dpi) = a.d().map_or((PixelBuf::new(1, 1), ColorSetup::default(), 72.0), |d| (d.comp.flatten(&d.doc), d.doc.color.clone(), d.doc.dpi));
+        let (flat, color, dpi) = a.d().map_or((PixelBuf::new(1, 1), ColorSetup::default(), 72.0), |d| {
+            let (p, c) = d.comp.output(&d.doc);
+            (p, c, d.doc.dpi)
+        });
         // Bildschirmbilder am besten in sRGB, Druckbilder in ihren eigenen Farben.
         let srgb = !color.is_cmyk();
         let last = a.ctx.data(|d| d.get_temp::<(Format, f32)>(Id::unique("last-export"))).unwrap_or((Format::Png, 90.0));
-        Dialog::Export(Box::new(ExportState { format: last.0, quality: last.1, transparency: true, matte: [255; 4], scale: 100.0, job: Job { running: false, stale: true }, size: None, flat: Arc::new(flat), color, dpi, deep: true, srgb, embed: true }))
+        Dialog::Export(Box::new(ExportState { format: last.0, quality: last.1, transparency: true, matte: [255; 4], scale: 100.0, job: Job { running: false, stale: true }, size: None, flat: Arc::new(flat), color, dpi, depth: 32, srgb, embed: true }))
     }
     fn size(a: &App, anchor: usize) -> Option<SizeEdit> {
         let d = &a.d()?.doc;
@@ -326,6 +317,7 @@ impl Dialog {
         match self {
             Dialog::New { .. } => t("Neues Bild", "New Image").into(),
             Dialog::Export(_) => t("Exportieren", "Export").into(),
+            Dialog::Print(_) => t("Drucken", "Print").into(),
             Dialog::Profile { what, .. } => match what {
                 ProfileUse::Assign => t("Profil zuweisen", "Assign Profile"),
                 ProfileUse::Convert => t("In Profil umwandeln", "Convert to Profile"),
@@ -348,16 +340,21 @@ impl Dialog {
             Dialog::Batch(_) | Dialog::BatchRun => t("Stapelverarbeitung", "Batch").into(),
             Dialog::Unsaved { .. } => t("Änderungen sichern?", "Save changes?").into(),
             Dialog::Recovery { .. } => t("Arbeit wiederherstellen", "Recover Work").into(),
+            Dialog::Tone(_) => t("HDR-Tonung", "HDR Toning").into(),
+            Dialog::Duotone(_) => t("Duplex", "Duotone").into(),
+            Dialog::Spot { index: None, .. } => t("Neuer Volltonfarbkanal", "New Spot Channel").into(),
+            Dialog::Spot { .. } => t("Volltonfarbkanal", "Spot Channel").into(),
             Dialog::Palette { .. } | Dialog::About | Dialog::Update => String::new(),
         }
     }
     /// Diese Dialoge zeigen ihre Wirkung im Bild und lassen es deshalb sichtbar.
     fn floating(&self) -> bool {
-        matches!(self, Dialog::Style(_) | Dialog::ColorRange(_) | Dialog::Refine(_) | Dialog::Live(_))
+        matches!(self, Dialog::Style(_) | Dialog::ColorRange(_) | Dialog::Refine(_) | Dialog::Live(_) | Dialog::Tone(_) | Dialog::Duotone(_))
     }
     fn width(&self) -> f32 {
         match self {
             Dialog::New { .. } | Dialog::Shortcuts => 560.0,
+            Dialog::Print(_) => 590.0,
             Dialog::Style(_) => 500.0,
             Dialog::Palette { .. } | Dialog::Update => 480.0,
             Dialog::Prefs => 602.0,
@@ -520,6 +517,8 @@ impl App {
                     })
                 });
             }
+            Dialog::Tone(e) => self.poll_tone(e),
+            Dialog::Duotone(e) => self.poll_duotone(e),
             Dialog::Style(s) if !s.fresh => {
                 s.fresh = true;
                 let (id, st, show) = (s.id, s.style.clone(), s.show);
@@ -575,7 +574,7 @@ impl App {
     }
     fn dialog_cancel(&mut self, dlg: Dialog) {
         match dlg {
-            Dialog::Live(_) | Dialog::Style(_) => self.end_preview(None),
+            Dialog::Live(_) | Dialog::Style(_) | Dialog::Tone(_) | Dialog::Duotone(_) => self.end_preview(None),
             Dialog::ColorRange(m) | Dialog::Refine(m) => self.end_preview(Some(m.quick_before)),
             Dialog::BatchRun => {
                 // Läuft noch etwas, wird nach dem laufenden Bild angehalten.
@@ -601,6 +600,9 @@ impl App {
             Dialog::ImageSize(s) => Step::ImageSize { w: px(s).0, h: px(s).1, dpi: s.dpi, how: s.how, fit: s.lock },
             Dialog::CanvasSize(s) => Step::CanvasSize { w: px(s).0, h: px(s).1, anchor: s.anchor },
             Dialog::Rotate { deg } => Step::Rotate(*deg),
+            Dialog::Tone(e) => e.step(),
+            Dialog::Duotone(e) => Step::Duotone(e.inks.clone()),
+            Dialog::Spot { index: None, name, color, solidity } => Step::Spot { name: name.clone(), color: *color, solidity: *solidity },
             Dialog::Style(s) => Step::Style(s.style.any().then(|| s.style.clone())),
             Dialog::Modify { kind, px } => Step::Modify { kind: *kind, px: *px },
             Dialog::Live(l) => {
@@ -640,7 +642,11 @@ impl App {
                 self.ctx.data_mut(|d| d.insert_temp(Id::unique("last-batch"), s.clone()));
                 self.start_batch(s);
             }
+            Dialog::Print(s) => self.print_now(*s),
             Dialog::BatchRun => {}
+            Dialog::Tone(e) => self.apply_tone(e.depth, e.how(), e.then),
+            Dialog::Duotone(e) => self.apply_duotone(e.inks),
+            Dialog::Spot { index, name, color, solidity } => self.apply_spot(index, name, color, solidity),
             Dialog::New { name, w, h, unit, dpi, bg, color, mode, depth, profile } => {
                 let k = per_unit(unit, dpi);
                 let (w, h) = ((w * k).round().max(1.0) as u32, (h * k).round().max(1.0) as u32);
@@ -941,10 +947,14 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             lab(ui, t("Farbmodus", "Color Mode"));
-                            if choice(ui, "new-mode", mode, &[(Mode::Rgb, "RGB"), (Mode::Cmyk, "CMYK")], 66.0) {
+                            if choice(ui, "new-mode", mode, &[(Mode::Rgb, "RGB"), (Mode::Cmyk, "CMYK"), (Mode::Lab, "Lab"), (Mode::Gray, t("Graustufen", "Grayscale"))], 92.0) {
                                 *profile = usize::MAX;
                             }
-                            choice(ui, "new-depth", depth, &[(8, "8 Bit"), (16, "16 Bit")], 60.0);
+                            let float = matches!(mode, Mode::Rgb | Mode::Gray);
+                            if !float {
+                                *depth = (*depth).min(16);
+                            }
+                            choice(ui, "new-depth", depth, &[(8, "8 Bit"), (16, "16 Bit"), (32, "32 Bit")][..if float { 3 } else { 2 }], 60.0);
                         });
                         ui.horizontal(|ui| {
                             lab(ui, t("Farbprofil", "Color Profile"));
@@ -970,12 +980,22 @@ impl App {
                 if !e.format.has_alpha() || !e.transparency {
                     field(ui, t("Hintergrund", "Background"), |ui| ch |= color_button(ui, &mut e.matte, false, t("Hintergrundfarbe", "Background color")));
                 }
-                if e.flat.deep() && e.format.has_deep() {
-                    ch |= ui.checkbox(&mut e.deep, t("16 Bit je Kanal", "16 bits per channel")).changed();
+                let most = e.flat.depth().min(e.format.max_depth());
+                if e.format.only_float() {
+                    hint(ui, t("Speichert Gleitkommazahlen, helle Stellen über Weiß bleiben erhalten.", "Stores floating point values, highlights beyond white are kept."));
+                } else if most > 8 {
+                    let opts: Vec<(u8, &str)> = [(8, "8 Bit"), (16, "16 Bit"), (32, "32 Bit")].into_iter().filter(|o| o.0 <= most).collect();
+                    e.depth = e.depth.min(most);
+                    field(ui, t("Farbtiefe", "Bit Depth"), |ui| ch |= choice(ui, "export-depth", &mut e.depth, &opts, 80.0));
+                }
+                if e.flat.fl.is_some() && !e.format.only_float() && e.depth.min(most) < 32 {
+                    hint(ui, t("Werte über Weiß werden hier abgeschnitten. Über Bild > Modus > 16 Bit lassen sie sich vorher anpassen.", "Values beyond white are clipped here. Use Image > Mode > 16 Bits to adjust them first."));
                 }
                 let own = e.color.profile();
-                if !own.is_srgb() {
-                    if e.color.is_cmyk() && !e.format.has_cmyk() {
+                if !own.is_srgb() && !e.color.is_gray() && !e.format.only_float() {
+                    if e.color.is_lab() && e.format != Format::Tiff {
+                        hint(ui, t("Lab lässt sich nur als TIFF speichern, die Farben werden nach sRGB umgerechnet.", "Lab can only be saved as TIFF, colors are converted to sRGB."));
+                    } else if e.color.is_cmyk() && !e.format.has_cmyk() {
                         hint(ui, t("Dieses Format kennt kein CMYK, die Farben werden nach sRGB umgerechnet.", "This format has no CMYK, colors are converted to sRGB."));
                     } else {
                         ch |= ui.checkbox(&mut e.srgb, t("In sRGB umwandeln", "Convert to sRGB")).on_hover_text(format!("{} {}", t("Sonst bleibt es bei:", "Otherwise stays in:"), own.name)).changed();
@@ -1053,6 +1073,21 @@ impl App {
                 footer(ui, "OK", true)
             }
             Dialog::Prefs => self.prefs_ui(ui),
+            Dialog::Tone(e) => {
+                e.ui(ui);
+                footer(ui, t("Umwandeln", "Convert"), true)
+            }
+            Dialog::Duotone(e) => {
+                e.ui(ui);
+                footer(ui, "OK", true)
+            }
+            Dialog::Spot { name, color, solidity, .. } => {
+                field(ui, "Name", |ui| _ = ui.add_sized(vec2(180.0, 24.0), TextEdit::singleline(name)));
+                field(ui, t("Farbe", "Color"), |ui| _ = color3_button(ui, color, t("Volltonfarbe", "Spot color")));
+                slider(ui, t("Solidität", "Solidity"), solidity, 0.0..=100.0, "%");
+                hint(ui, t("0 % ist lasierend wie eine normale Druckfarbe, 100 % deckt alles darunter ab.", "0% is translucent like a regular printing ink, 100% covers everything below."));
+                footer(ui, "OK", !name.trim().is_empty())
+            }
             Dialog::ImageSize(s) | Dialog::CanvasSize(s) => {
                 let image = s.anchor == 9;
                 let f = per_unit(s.unit, s.dpi);
@@ -1304,8 +1339,8 @@ impl App {
                     if l.job.running {
                         ui.add(Spinner::new().size(13.0).color(k.accent2));
                     }
-                    if l.target != Target::Layer {
-                        hint(ui, t("wirkt auf die Maske", "applies to the mask"));
+                    if l.target.is_some() {
+                        hint(ui, t("wirkt auf Maske oder Kanal", "applies to mask or channel"));
                     }
                 });
                 l.job.stale |= ch;
@@ -1318,6 +1353,11 @@ impl App {
             Dialog::BatchRun => {
                 if self.batch_ui(ui) { End::Open } else { End::Cancel }
             }
+            Dialog::Print(s) => match self.print_ui(ui, s) {
+                crate::print::Go::Stay => End::Open,
+                crate::print::Go::Print => End::Ok,
+                crate::print::Go::Close => End::Cancel,
+            },
             Dialog::Unsaved { uid, after } => {
                 let n = self.docs.iter().find(|d| d.uid == *uid).map_or_else(String::new, |d| d.title.clone());
                 ui.label(if de() { format!("„{n}“ hat ungesicherte Änderungen. Ohne Speichern gehen sie verloren.") } else { format!("“{n}” has unsaved changes. They will be lost if you don't save.") });
@@ -1443,6 +1483,21 @@ impl App {
             if ui.add(DragValue::new(&mut self.set.history_steps).range(5..=1000).suffix(t(" Schritte", " steps"))).changed() {
                 let n = self.set.history_steps;
                 self.docs.iter_mut().for_each(|d| d.hist.max_steps = n);
+            }
+        });
+        let name = self.gpu.as_ref().map(|g| g.name.clone());
+        ui.add_enabled_ui(name.is_some(), |ui| {
+            let tip = match &name {
+                Some(n) => format!("{n}. {}", t("Gilt für die Anzeige. Gespeichert wird immer das Ergebnis des Prozessors.", "For display only. Saved files always use the processor's result.")),
+                None => t("Diese Grafikkarte eignet sich nicht dafür.", "This graphics card is not suitable.").into(),
+            };
+            let mut on = self.set.gpu && name.is_some();
+            if ui.checkbox(&mut on, t("Ebenen auf der Grafikkarte berechnen", "Compose layers on the graphics card")).on_hover_text(&tip).on_disabled_hover_text(&tip).changed() {
+                self.set.gpu = on;
+                for i in 0..self.docs.len() {
+                    self.docs[i].comp = self.compositor();
+                    self.docs[i].touch_all();
+                }
             }
         });
         ui.checkbox(&mut self.set.check_updates, t("Automatisch nach Updates suchen", "Check for updates automatically")).on_hover_text(t("Fragt bei GitHub nach der neuesten Version. Installiert wird nur nach deiner Bestätigung.", "Asks GitHub for the latest version. Nothing installs without your confirmation."));

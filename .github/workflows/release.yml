@@ -87,6 +87,8 @@ jobs:
           Start-Process $setup '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
           $dir = "$env:LOCALAPPDATA\Programs\PixelFlop"
           if (-not (Test-Path "$dir\pixelflop.exe")) { throw 'pixelflop.exe fehlt nach der Installation' }
+          & "$dir\pixelflop-cli.exe" --version
+          if ($LASTEXITCODE) { throw 'pixelflop-cli.exe startet nicht' }
           Start-Process "$dir\unins000.exe" '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
           Start-Sleep 5
           if (Test-Path "$dir\pixelflop.exe") { throw 'Deinstallation unvollständig' }

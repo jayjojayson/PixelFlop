@@ -6,8 +6,9 @@ pub mod layers;
 pub mod props;
 
 use crate::app::App;
-use crate::canvas::subpaths;
-use crate::doc::Show;
+use pixelflop_core::shape::subpaths;
+use crate::doc::{Show, Target};
+use pixelflop_core::color::Mode;
 use crate::icons::{self, Icon};
 use crate::lang::{de, t};
 use crate::layout::area_frame;
@@ -19,6 +20,8 @@ use pixelflop_core::adjust::Adjustment;
 use pixelflop_core::document::{Document, FillSpec, Layer, StrokePos};
 use pixelflop_core::selection::{self, Combine};
 use pixelflop_core::shape::{self, ShapeKind, ShapeSpec};
+use pixelflop_core::tile::Tile;
+use crate::commands::Cmd;
 
 /// Runder Pinselabdruck mit weicher Kante.
 pub fn brush_dot(p: &Painter, c: Pos2, r: f32, hard: f32, col: Color32) {
@@ -31,6 +34,24 @@ pub fn brush_dot(p: &Painter, c: Pos2, r: f32, hard: f32, col: Color32) {
         let f = i as f32 / n as f32;
         p.circle_filled(c, r * (1.0 - f * (1.0 - hard)), col.gamma_multiply(1.0 / n as f32 * (1.0 + f * 2.0)));
     }
+}
+
+fn tip_choice(ui: &mut Ui, id: &str, v: &mut Option<Tile>, list: &[Tile]) {
+    tile_choice(ui, id, v, list, t("Rund", "Round"));
+}
+fn tile_choice(ui: &mut Ui, id: &str, v: &mut Option<Tile>, list: &[Tile], none: &str) -> bool {
+    let mut i = v.as_ref().map_or(0, |t| list.iter().position(|l| l.map == t.map).map_or(usize::MAX, |i| i + 1));
+    let mut names: Vec<(usize, &str)> = vec![(0, none)];
+    names.extend(list.iter().enumerate().map(|(i, t)| (i + 1, t.name.as_str())));
+    let own = v.as_ref().map(|t| t.name.clone()).unwrap_or_default();
+    if i == usize::MAX {
+        names.push((i, &own));
+    }
+    let ch = choice(ui, id, &mut i, &names, 160.0);
+    if ch && i != usize::MAX {
+        *v = i.checked_sub(1).and_then(|i| list.get(i)).cloned();
+    }
+    ch
 }
 
 impl App {
@@ -205,8 +226,8 @@ impl App {
         let d = self.docs.get(self.cur)?;
         let key = d.hist.current().id ^ d.uid << 32;
         if self.ui.hist.as_ref().is_none_or(|h| h.0 != key) {
-            // Bei CMYK zeigt das Histogramm die Bildschirmfarben.
-            let img = if d.doc.color.is_cmyk() { d.comp.view(&d.doc, d.doc.rect(), &Default::default()) } else { d.comp.flatten(&d.doc) };
+            // Außer bei RGB zeigt das Histogramm die Bildschirmfarben.
+            let img = if d.doc.color.translates() { d.comp.view(&d.doc, d.doc.rect(), &Default::default()) } else { d.comp.flatten(&d.doc) };
             self.ui.hist = Some((key, Box::new(pixelflop_core::adjust::histogram(&img, d.doc.selection.as_deref()))));
         }
         self.ui.hist.as_ref().map(|h| &*h.1)
@@ -260,24 +281,16 @@ impl App {
         let mut del = None;
         ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
         ui.horizontal_wrapped(|ui| {
-            let own = self.set.brushes.iter().map(|(n, b)| (n.clone(), b.clone()));
+            let own = self.set.brushes.clone();
             let base = pixelflop_core::paint::presets().into_iter().map(|(d, e, b)| (if de() { d } else { e }.to_string(), b));
             let nb = pixelflop_core::paint::presets().len();
             for (i, (n, b)) in base.chain(own).enumerate() {
                 let (r, s) = ui.allocate_exact_size(vec2(56.0, 42.0), Sense::click());
                 s.widget_info(|| WidgetInfo::labeled(Role::Button, true, &n));
                 ui.painter().rect(r, k.rad(0.6), k.panel2, Stroke::new(1.0, if s.hovered() { k.accent } else { k.border }), StrokeKind::Inside);
-                // Kleiner Schwung, der den Charakter des Pinsels zeigt.
-                let rr = (b.size / 7.0).clamp(1.5, 7.0);
-                for j in 0..26 {
-                    let f = j as f32 / 25.0;
-                    let q = pos2(r.min.x + 8.0 + f * (r.width() - 16.0), r.center().y - 5.0 - (f * std::f32::consts::TAU).sin() * 6.0);
-                    let jit = |s: i32| pixelflop_core::filters::rnd(j, s, 7) - 0.5;
-                    let q = q + vec2(jit(1), jit(2)) * b.scatter * rr * 0.8;
-                    let size = rr * (1.0 - b.size_jitter * (jit(3) + 0.5));
-                    let a = if b.hardness < 0.5 { 0.18 } else { 0.8 } * b.flow.max(0.3);
-                    ui.painter().add(epaint::EllipseShape::filled(q, vec2(size, size * b.roundness.max(0.15)), k.text.gamma_multiply(a)).with_angle(b.angle.to_radians()));
-                }
+                // Ein echter Probestrich zeigt den Charakter des Pinsels.
+                let tex = self.brush_sample(ui.ctx(), &format!("{i} {n} {}", b.size), &b);
+                ui.painter().image(tex, Rect::from_min_size(r.min, vec2(r.width(), 30.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), k.text);
                 ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(r.center_bottom() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, &n, FontId::proportional(9.0), k.muted);
                 if s.clicked() {
                     pick = Some(b);
@@ -296,6 +309,13 @@ impl App {
             // Beim Radierer und Co. bleibt die eingestellte Deckkraft erhalten.
             *self.opt.brush_mut(x) = pixelflop_core::paint::Brush { opacity: keep.opacity, ..b };
         }
+        // Alle bekannten Spitzen: aus Vorlagen und eigenen Pinseln.
+        let mut tips: Vec<Tile> = vec![];
+        for b in pixelflop_core::paint::presets().into_iter().map(|p| p.2).chain(self.set.brushes.iter().map(|b| b.1.clone())) {
+            if let Some(t) = b.tip.filter(|t| !tips.contains(t)) {
+                tips.push(t);
+            }
+        }
         let b = self.opt.brush_mut(x);
         slider_log(ui, t("Größe", "Size"), &mut b.size, 1.0..=1000.0, "px");
         let pct = |ui: &mut Ui, n: &str, v: &mut f32, hi: f32| {
@@ -312,13 +332,59 @@ impl App {
         pct(ui, t("Rundheit", "Roundness"), &mut b.roundness, 100.0);
         b.roundness = b.roundness.max(0.05);
         slider(ui, t("Winkel", "Angle"), &mut b.angle, -180.0..=180.0, "°");
-        pct(ui, t("Größen-Jitter", "Size Jitter"), &mut b.size_jitter, 100.0);
-        slider(ui, t("Streuung", "Scatter"), &mut b.scatter, 0.0..=10.0, "");
-        pct(ui, t("Farb-Jitter", "Color Jitter"), &mut b.color_jitter, 100.0);
-        pct(ui, t("Struktur", "Texture"), &mut b.texture, 100.0);
+        let fold = |ui: &mut Ui, n: &str, on: bool, f: &mut dyn FnMut(&mut Ui)| {
+            let n = RichText::new(n).font(semibold(12.0)).color(if on { k.accent2 } else { k.text });
+            CollapsingHeader::new(n).id_salt(ui.next_auto_id()).show_unindented(ui, |ui| f(ui));
+        };
+        fold(ui, t("Spitze", "Tip"), b.tip.is_some(), &mut |ui| tip_choice(ui, "tip", &mut b.tip, &tips));
+        fold(ui, t("Formeinstellungen", "Shape Dynamics"), b.size_jitter + b.angle_jitter + b.scatter > 0.0 || b.follow, &mut |ui| {
+            pct(ui, t("Größen-Jitter", "Size Jitter"), &mut b.size_jitter, 100.0);
+            pct(ui, t("Winkel-Jitter", "Angle Jitter"), &mut b.angle_jitter, 100.0);
+            slider(ui, t("Streuung", "Scatter"), &mut b.scatter, 0.0..=10.0, "");
+            ui.checkbox(&mut b.follow, t("Winkel folgt dem Strich", "Angle follows the stroke"));
+        });
+        fold(ui, t("Struktur", "Texture"), b.grain.is_some() || b.texture > 0.0, &mut |ui| {
+            let list = pixelflop_core::tile::grains(de());
+            if tile_choice(ui, "grain", &mut b.grain, &list, t("Ohne", "None")) && b.grain.is_some() && b.grain_depth <= 0.0 {
+                b.grain_depth = 0.7;
+            }
+            if b.grain.is_some() {
+                pct(ui, t("Tiefe", "Depth"), &mut b.grain_depth, 100.0);
+                pct(ui, t("Maßstab", "Scale"), &mut b.grain_scale, 400.0);
+            }
+            pct(ui, t("Körnung", "Grain"), &mut b.texture, 100.0);
+        });
+        fold(ui, t("Dualer Pinsel", "Dual Brush"), b.dual.is_some(), &mut |ui| {
+            let mut on = b.dual.is_some();
+            if ui.checkbox(&mut on, t("Zweite Spitze begrenzt die erste", "A second tip masks the first")).changed() {
+                b.dual = on.then(|| pixelflop_core::paint::Dual { size: (b.size / 4.0).max(2.0), ..Default::default() });
+            }
+            if let Some(u) = &mut b.dual {
+                tip_choice(ui, "dual-tip", &mut u.tip, &tips);
+                slider_log(ui, t("Größe", "Size"), &mut u.size, 1.0..=500.0, "px");
+                pct(ui, t("Härte", "Hardness"), &mut u.hardness, 100.0);
+                pct(ui, t("Abstand", "Spacing"), &mut u.spacing, 200.0);
+                u.spacing = u.spacing.max(0.02);
+                slider(ui, t("Streuung", "Scatter"), &mut u.scatter, 0.0..=10.0, "");
+            }
+        });
+        fold(ui, t("Farbeinstellungen", "Color Dynamics"), b.back_jitter + b.color_jitter + b.sat_jitter + b.val_jitter + b.purity.abs() > 0.0, &mut |ui| {
+            pct(ui, t("Vorder-/Hintergrund", "Foreground/Background"), &mut b.back_jitter, 100.0);
+            pct(ui, t("Farbton", "Hue"), &mut b.color_jitter, 100.0);
+            pct(ui, t("Sättigung", "Saturation"), &mut b.sat_jitter, 100.0);
+            pct(ui, t("Helligkeit", "Brightness"), &mut b.val_jitter, 100.0);
+            let mut v = b.purity * 100.0;
+            if slider(ui, t("Reinheit", "Purity"), &mut v, -100.0..=100.0, "%").changed() {
+                b.purity = v / 100.0;
+            }
+        });
+        ui.checkbox(&mut b.wet, t("Nasse Kanten", "Wet Edges"));
         ui.checkbox(&mut b.pressure_size, t("Stiftdruck steuert die Größe", "Pen pressure controls size"));
         ui.checkbox(&mut b.pressure_opacity, t("Stiftdruck steuert die Deckkraft", "Pen pressure controls opacity"));
         let b = b.clone();
+        if ui.add_enabled(!self.docs.is_empty(), Button::new(t("Spitze aus Auswahl", "Tip from Selection"))).on_hover_text(t("Dunkles in der Auswahl oder im ganzen Bild wird zur Spitze", "Dark areas in the selection or image become the tip")).clicked() {
+            self.define_tip();
+        }
         if ui.button(t("Als eigenen Pinsel sichern", "Save as Custom Brush")).clicked() {
             let n = format!("{} {}", t("Eigener", "Custom"), self.set.brushes.len() + 1);
             self.set.brushes.push((n, b));
@@ -329,25 +395,30 @@ impl App {
         let k = tk();
         let Some(d) = self.d() else { return };
         let cur = d.show;
-        let names: Vec<String> = d.doc.channels.iter().map(|c| c.name.clone()).collect();
+        let target = d.target;
+        let names: Vec<(String, Option<[u8; 3]>)> = d.doc.channels.iter().map(|c| (c.name.clone(), c.spot.map(|s| s.color))).collect();
         let mask = d.doc.active_layer().filter(|l| l.mask.is_some()).map(|l| (l.id, l.name.clone()));
-        let mut rows = vec![(Show::Image, d.doc.color.mode.name().to_string(), k.text)];
-        let plates: &[(&str, [u8; 3])] = if d.doc.color.is_cmyk() {
-            &[("Cyan", [0, 174, 224]), ("Magenta", [225, 40, 135]), (t("Gelb", "Yellow"), [245, 205, 30]), (t("Schwarz", "Black"), [70, 72, 78])]
-        } else {
-            &[(t("Rot", "Red"), [235, 80, 80]), (t("Grün", "Green"), [70, 190, 100]), (t("Blau", "Blue"), [80, 130, 250])]
+        let mut rows = vec![(Show::Image, d.doc.color.mode.title(de()).to_string(), k.text)];
+        let plates: &[(&str, [u8; 3])] = match d.doc.color.mode {
+            Mode::Cmyk => &[("Cyan", [0, 174, 224]), ("Magenta", [225, 40, 135]), (t("Gelb", "Yellow"), [245, 205, 30]), (t("Schwarz", "Black"), [70, 72, 78])],
+            Mode::Lab => &[(t("Helligkeit", "Lightness"), [150, 150, 150]), ("a", [200, 70, 140]), ("b", [220, 190, 50])],
+            Mode::Gray => &[(t("Grau", "Gray"), [140, 140, 140])],
+            Mode::Duotone => &[(t("Tonwerte", "Tones"), [140, 140, 140])],
+            Mode::Multichannel => &[],
+            Mode::Rgb => &[(t("Rot", "Red"), [235, 80, 80]), (t("Grün", "Green"), [70, 190, 100]), (t("Blau", "Blue"), [80, 130, 250])],
         };
         rows.extend(plates.iter().enumerate().map(|(i, (n, c))| (Show::Color(i), (*n).to_string(), Color32::from_rgb(c[0], c[1], c[2]))));
         if let Some((id, n)) = mask {
             rows.push((Show::Mask(id), format!("{} {n}", t("Maske:", "Mask:")), k.muted));
         }
         for (i, n) in names.iter().enumerate() {
-            rows.push((Show::Alpha(i), n.clone(), k.muted));
+            rows.push((Show::Alpha(i), n.0.clone(), n.1.map_or(k.muted, rgb)));
         }
-        let (mut show, mut load, mut del) = (None, None, None);
+        let (mut show, mut load, mut del, mut edit, mut brush) = (None, None, None, None, None);
         for (s, n, c) in rows {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0 * k.density), Sense::click());
-            let on = cur == s;
+            let hot = matches!(s, Show::Alpha(i) if target == Target::Channel(i));
+            let on = cur == s || hot && cur == Show::Image;
             resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &n));
             if on || resp.hovered() {
                 ui.painter().rect_filled(r, k.rad(0.6), if on { k.soft } else { k.panel3 });
@@ -355,12 +426,23 @@ impl App {
             ui.painter().circle_filled(r.left_center() + vec2(12.0, 0.0), 5.0, c);
             ui.painter().text(r.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, n, FontId::proportional(12.5), k.text);
             if let Show::Alpha(i) = s {
-                for (j, ic, tip) in [(0, Icon::Trash, t("Kanal löschen", "Delete channel")), (1, Icon::Selection, t("Als Auswahl laden", "Load as selection"))] {
+                let spot = names[i].1.is_some();
+                let mut tools = vec![(0, Icon::Trash, t("Kanal löschen", "Delete channel")), (1, Icon::Selection, t("Als Auswahl laden", "Load as selection"))];
+                if spot {
+                    tools.push((2, Icon::Settings, t("Druckfarbe ändern", "Edit ink")));
+                    tools.push((3, Icon::Brush, t("Im Bild bemalen", "Paint within the image")));
+                }
+                for (j, ic, tip) in tools {
                     let br = Rect::from_center_size(r.right_center() - vec2(14.0 + j as f32 * 24.0, 0.0), Vec2::splat(22.0));
                     let b = ui.interact(br, resp.id.with(j), Sense::click()).on_hover_text(tip);
-                    paint_icon_button(ui, br, &b, ic, false);
+                    paint_icon_button(ui, br, &b, ic, j == 3 && hot && cur == Show::Image);
                     if b.clicked() {
-                        if j == 0 { del = Some(i) } else { load = Some(i) }
+                        match j {
+                            0 => del = Some(i),
+                            1 => load = Some(i),
+                            2 => edit = Some(i),
+                            _ => brush = Some(i),
+                        }
                     }
                 }
             }
@@ -371,6 +453,16 @@ impl App {
         ui.add_space(4.0);
         if ui.button(crate::commands::Cmd::SaveSel.name()).clicked() {
             self.run(crate::commands::Cmd::SaveSel);
+        }
+        if ui.button(crate::commands::Cmd::NewSpot.name()).clicked() {
+            self.run(crate::commands::Cmd::NewSpot);
+        }
+        if edit.is_some() {
+            self.open_spot(edit);
+        }
+        if let (Some(i), Some(d)) = (brush, self.dm()) {
+            (d.target, d.show) = if hot_in_image(d, i) { (Target::Pixels, Show::Image) } else { (Target::Channel(i), Show::Image) };
+            d.touch_all();
         }
         if let Some(s) = show {
             self.show(s);
@@ -387,19 +479,14 @@ impl App {
     }
 
     fn paths_panel(&mut self, ui: &mut Ui) {
-        let Some(d) = self.d() else { return };
-        let n: usize = d.path_work.iter().map(|s| s.anchors.len()).sum();
-        if n == 0 {
-            hint(ui, t("Noch kein Pfad. Zeichne einen mit dem Zeichenstift (P) oder wandle eine Auswahl um.", "No path yet. Draw one with the pen (P) or convert a selection."));
-        } else {
-            section(ui, t("Arbeitspfad", "Work Path"));
-            hint(ui, &format!("{} {}, {n} {}", d.path_work.len(), t("Teilpfade", "subpaths"), t("Ankerpunkte", "anchors")));
-        }
+        self.path_list(ui);
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| self.path_options(ui));
         ui.add_space(4.0);
         let sel = self.d().is_some_and(|d| d.doc.selection.is_some());
         if ui.add_enabled(sel, Button::new(t("Pfad aus Auswahl", "Path from Selection"))).clicked() {
             if let Some(d) = self.dm() {
+                d.leave_path();
                 if let Some(s) = &d.doc.selection {
                     d.path_work = trace(&selection::outline(s));
                     d.pen_open = false;
@@ -410,6 +497,10 @@ impl App {
 
     /// 0 Auswahl, 1 Formebene, 2 Füllen, 3 Kontur mit Pinselgröße, 4 Löschen.
     pub fn path_action(&mut self, what: u8) {
+        if what == 5 {
+            self.run(Cmd::VecFromPath);
+            return;
+        }
         let Some(d) = self.dm() else { return };
         d.pen_open = false;
         if what == 4 {
@@ -419,7 +510,7 @@ impl App {
         }
         let subs = d.path_work.clone();
         let (w, h) = (d.doc.width, d.doc.height);
-        let Some(path) = shape::subpaths_to_path(&subs) else { return };
+        let Some(path) = shape::combined(&subs) else { return };
         let fg = self.fg;
         match what {
             0 => {
@@ -442,7 +533,9 @@ impl App {
                     d.insert_above_active(Layer::shape(t("Form", "Shape"), s));
                     true
                 });
-                self.path_action(4);
+                if self.d().is_some_and(|d| d.path_home == crate::forms::PathHome::Work) {
+                    self.path_action(4);
+                }
             }
             _ => {
                 let size = self.opt.brush(Tool::Brush).size;
@@ -538,25 +631,29 @@ fn trace(seg: &[[[i32; 2]; 2]]) -> Vec<shape::SubPath> {
             }
         }
         let anchors = v.into_iter().map(shape::Anchor::corner).collect();
-        out.push(shape::SubPath { anchors, closed: true });
+        out.push(shape::SubPath { anchors, closed: true, op: None });
     }
     out
 }
 
-/// Umriss eines Textes als Formebene.
-pub fn text_to_shape(s: &pixelflop_core::text::TextSpec, w: u32, h: u32) -> Option<ShapeSpec> {
-    let p = pixelflop_core::text::outline(s)?;
-    Some(ShapeSpec {
+/// Umrisse eines Textes als Formen, eine je Farbe.
+pub fn text_to_shapes(s: &pixelflop_core::text::TextSpec, w: u32, h: u32) -> Vec<ShapeSpec> {
+    let shape = |(c, p): (_, shape::Path)| ShapeSpec {
         kind: ShapeKind::Path(subpaths(&p)),
         w: w as f32,
         h: h as f32,
         matrix: s.matrix,
-        fill: Some(FillSpec::Solid(s.color)),
+        fill: Some(FillSpec::Solid(c)),
         stroke: None,
         stroke_width: 1.0,
         stroke_pos: StrokePos::Center,
         dash: 0.0,
-    })
+    };
+    pixelflop_core::text::outlines(s).into_iter().map(shape).collect()
+}
+
+fn hot_in_image(d: &crate::doc::Doc, i: usize) -> bool {
+    d.show == Show::Image && d.target == Target::Channel(i)
 }
 
 #[cfg(test)]

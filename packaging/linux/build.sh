@@ -8,10 +8,14 @@ mkdir -p dist
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# Den amtlichen Dateityp für PSD kennt die Typdatenbank des Systems.
+psd=$(awk -F: '$2 == "*.psd" { print $1; exit }' /usr/share/mime/globs 2>/dev/null || true)
+sed "s|image/x-psd;|image/x-psd;${psd:+$psd;}|" packaging/linux/pixelflop.desktop > "$work/pixelflop.desktop"
+
 # Gemeinsamer Dateibaum für beide Pakete
 tree() {
   install -Dm755 target/release/pixelflop "$1/usr/bin/pixelflop"
-  install -Dm644 packaging/linux/pixelflop.desktop "$1/usr/share/applications/pixelflop.desktop"
+  install -Dm644 "$work/pixelflop.desktop" "$1/usr/share/applications/pixelflop.desktop"
   install -Dm644 packaging/linux/pixelflop.xml "$1/usr/share/mime/packages/pixelflop.xml"
   for s in 16 24 32 48 64 128 256 512; do
     install -Dm644 "packaging/icons/$s.png" "$1/usr/share/icons/hicolor/${s}x$s/apps/pixelflop.png"
@@ -51,7 +55,7 @@ get https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime
 chmod +x "$work/tool"
 dir="$work/PixelFlop.AppDir"
 tree "$dir"
-cp packaging/linux/pixelflop.desktop "$dir/"
+cp "$work/pixelflop.desktop" "$dir/"
 cp packaging/icons/256.png "$dir/pixelflop.png"
 ln -s pixelflop.png "$dir/.DirIcon"
 ln -s usr/bin/pixelflop "$dir/AppRun"

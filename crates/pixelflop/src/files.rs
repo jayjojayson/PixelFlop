@@ -8,6 +8,7 @@ use crate::settings::dirs;
 use eframe::egui::{ColorImage, ViewportCommand};
 use pixelflop_core::buffer::PixelBuf;
 use pixelflop_core::color::{self, Proof};
+use pixelflop_core::compose::Compositor;
 use pixelflop_core::document::{Document, Layer, size_ok};
 use pixelflop_core::io::{self, project, psd, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -15,10 +16,10 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn file_name(p: &Path) -> String {
+pub fn file_name(p: &Path) -> String {
     p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
-fn stem(title: &str) -> String {
+pub fn stem(title: &str) -> String {
     let p = Path::new(title);
     let known = p.extension().is_some_and(|e| io::OPEN_EXT.contains(&e.to_string_lossy().to_lowercase().as_str()));
     if known { p.file_stem().map_or_else(|| title.into(), |s| s.to_string_lossy().into_owned()) } else { title.into() }
@@ -100,8 +101,84 @@ fn orphans() -> (Vec<Backup>, Vec<PathBuf>) {
     (v, old)
 }
 
+/// Fremde Formate, in denen Ebenen erhalten bleiben.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Layered {
+    Psd,
+    Psb,
+    Tiff,
+    Ora,
+    Kra,
+    Xcf,
+}
+impl Layered {
+    pub const ALL: [Layered; 6] = [Layered::Psd, Layered::Psb, Layered::Tiff, Layered::Ora, Layered::Kra, Layered::Xcf];
+    pub fn name(self) -> &'static str {
+        match self {
+            Layered::Psd => "PSD",
+            Layered::Psb => "PSB",
+            Layered::Tiff => "TIFF",
+            Layered::Ora => "OpenRaster",
+            Layered::Kra => "Krita",
+            Layered::Xcf => "XCF",
+        }
+    }
+    /// Übliche Endung zuerst.
+    pub fn ext(self) -> &'static [&'static str] {
+        match self {
+            Layered::Psd => &["psd"],
+            Layered::Psb => &["psb"],
+            Layered::Tiff => &["tif", "tiff"],
+            Layered::Ora => &["ora"],
+            Layered::Kra => &["kra"],
+            Layered::Xcf => &["xcf"],
+        }
+    }
+    pub fn title(self) -> String {
+        format!("{} {} …", t("Kopie mit Ebenen als", "Save a Layered Copy as"), self.name())
+    }
+    pub fn encode(self, doc: &Document, comp: &Compositor) -> io::Result<(Vec<u8>, Vec<io::Note>)> {
+        match self {
+            Layered::Psd => psd::encode(doc, comp, false),
+            Layered::Psb => psd::encode(doc, comp, true),
+            Layered::Tiff => io::flat::encode_layered(doc, comp),
+            Layered::Ora => io::ora::encode(doc),
+            Layered::Kra => io::kra::encode(doc),
+            Layered::Xcf => io::xcf::encode(doc),
+        }
+    }
+}
+
+/// Endungen, die `encode_file` schreibt.
+pub fn encodes() -> Vec<&'static str> {
+    let mut v = vec!["pixelflop", "pdf"];
+    v.extend(Layered::ALL.iter().flat_map(|l| l.ext()));
+    v.extend(io::flat::Format::ALL.iter().map(|f| f.ext()));
+    v.push("jpeg");
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+/// Schreibt ein Dokument in dem Format, das zur Endung gehört; mit Ebenen, wo es geht.
+pub fn encode_file(doc: &Document, comp: &Compositor, ext: &str, o: &io::flat::ExportOptions) -> io::Result<(Vec<u8>, Vec<io::Note>)> {
+    if ext == "pixelflop" {
+        return project::encode(doc).map(|b| (b, vec![]));
+    }
+    // Ein TIFF mit nur einer Ebene braucht keinen Ebenenteil.
+    let simple = matches!(ext, "tif" | "tiff") && doc.layers.len() == 1 && doc.channels.is_empty();
+    if let Some(l) = Layered::ALL.into_iter().find(|l| l.ext().contains(&ext)).filter(|_| !simple) {
+        return l.encode(doc, comp);
+    }
+    let (p, color) = comp.output(doc);
+    if ext == "pdf" {
+        return io::pdf::encode(&p, &color, &io::pdf::Page::exact(p.w, p.h, doc.dpi)).map(|b| (b, vec![]));
+    }
+    let format = io::flat::Format::from_ext(ext).ok_or_else(|| io::Error::Unsupported(ext.into()))?;
+    io::flat::encode(&p, &color, &io::flat::ExportOptions { format, ..o.clone() }).map(|b| (b, vec![]))
+}
+
 impl App {
-    fn picker(&self) -> rfd::FileDialog {
+    pub fn picker(&self) -> rfd::FileDialog {
         let dir = self.d().and_then(|d| d.path.as_ref()).or(self.set.recent.first()).and_then(|p| p.parent()).filter(|p| p.is_dir());
         let f = rfd::FileDialog::new();
         match dir {
@@ -117,6 +194,7 @@ impl App {
             .add_filter(t("Alle Bildformate", "All image formats"), io::OPEN_EXT)
             .add_filter("PixelFlop", &["pixelflop"])
             .add_filter("PSD, PSB", &["psd", "psb"])
+            .add_filter("OpenRaster, Krita, XCF, PDN", &["ora", "kra", "xcf", "pdn"])
             .add_filter(t("Alle Dateien", "All files"), &["*"])
             .pick_files();
         for f in files.into_iter().flatten() {
@@ -156,7 +234,9 @@ impl App {
     pub fn add_doc(&mut self, doc: Document, title: String, path: Option<PathBuf>, first: &str) {
         self.finish_modes();
         let steps = self.set.history_steps;
-        self.docs.push(Doc::new(doc, title, path, first, steps));
+        let mut d = Doc::new(doc, title, path, first, steps);
+        d.comp = self.compositor();
+        self.docs.push(d);
         self.cur = self.docs.len() - 1;
         self.act = crate::canvas::Act::None;
         if self.tool == crate::tools::Tool::Crop {
@@ -171,7 +251,10 @@ impl App {
         self.spawn(t("Platziere Bild", "Placing image"), move || {
             let r = io::open(&p).map(|o| {
                 let c = pixelflop_core::compose::Compositor::default();
-                (c.flatten(&o.doc), o.doc.color.profile())
+                {
+                    let (p, color) = c.output(&o.doc);
+                    (p, color.profile())
+                }
             });
             Box::new(move |a: &mut App| {
                 let (buf, profile) = match r {
@@ -243,12 +326,13 @@ impl App {
             }
         }
     }
-    pub fn save_psd_copy(&mut self) {
+    /// Kopie in einem fremden Format, das Ebenen behält.
+    pub fn save_layered(&mut self, f: Layered) {
         let Some(d) = self.d() else { return };
-        let Some(p) = self.picker().set_title(t("Als PSD speichern", "Save as PSD")).add_filter("PSD", &["psd"]).set_file_name(format!("{}.psd", stem(&d.title))).save_file() else { return };
-        let (doc, comp, p) = (d.doc.clone(), d.comp.clone(), with_ext(p, "psd"));
-        self.spawn(t("Schreibe PSD", "Writing PSD"), move || {
-            let r = psd::encode(&doc, &comp).and_then(|(b, n)| write_atomic(&p, &b).map(|()| n));
+        let Some(p) = self.picker().set_title(f.title().trim_end_matches([' ', '…'])).add_filter(f.name(), f.ext()).set_file_name(format!("{}.{}", stem(&d.title), f.ext()[0])).save_file() else { return };
+        let (doc, comp, p) = (d.doc.clone(), d.comp.clone(), if f.ext().contains(&io::extension(&p).as_str()) { p } else { with_ext(p, f.ext()[0]) });
+        self.spawn(t("Schreibe Datei", "Writing file"), move || {
+            let r = f.encode(&doc, &comp).and_then(|(b, n)| write_atomic(&p, &b).map(|()| n));
             Box::new(move |a: &mut App| match r {
                 Ok(n) => {
                     let mut s = format!("{} {}", t("Gespeichert:", "Saved:"), file_name(&p));
@@ -403,7 +487,7 @@ impl App {
         }
         if self.docs.is_empty() {
             let (w, h) = (buf.w, buf.h);
-            let depth = if buf.deep() { 16 } else { 8 };
+            let depth = buf.depth();
             let mut doc = Document::from_layers(w, h, 72.0, vec![Layer::raster(t("Ebene 1", "Layer 1"), buf, 0, 0)]);
             doc.depth = depth;
             doc.color.mode = profile.mode;

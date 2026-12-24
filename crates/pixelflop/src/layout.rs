@@ -306,10 +306,11 @@ impl App {
             };
             let (w, h, dpi, z) = (d.doc.width, d.doc.height, d.doc.dpi, d.view.map_or(1.0, |v| v.zoom));
             let c = &d.doc.color;
-            let mut color = format!("{}/{} · {}", c.mode.name(), d.doc.depth, c.profile().name);
+            let mut color = format!("{}/{} · {}", c.mode.title(crate::lang::de()), d.doc.depth, c.profile().name);
             if d.proofing {
                 color += &format!(" · Proof: {}", d.proof_for.0.name);
             }
+            let float = (d.doc.depth == 32).then_some(d.exposure);
             let mut pct = z * 100.0;
             let zr = ui.scope(|ui| {
                 ui.spacing_mut().interact_size = vec2(52.0, 18.0);
@@ -324,6 +325,25 @@ impl App {
             crate::widgets::vline(ui);
             ui.label(small(color));
             crate::widgets::vline(ui);
+            if let Some(mut e) = float {
+                let r = ui
+                    .scope(|ui| {
+                        ui.spacing_mut().interact_size = vec2(40.0, 18.0);
+                        ui.spacing_mut().button_padding.y = 0.0;
+                        ui.label(small(t("Belichtung", "Exposure").into()));
+                        let r = ui.add(DragValue::new(&mut e).range(-16.0..=16.0).speed(0.05).max_decimals(2).update_while_editing(false));
+                        if r.double_clicked() {
+                            e = 0.0;
+                        }
+                        r.on_hover_text(t("Helligkeit der Anzeige in Blendenstufen, das Bild bleibt unverändert", "Brightness of the display in stops, the image stays unchanged"))
+                    })
+                    .inner;
+                if let (true, Some(d)) = (r.changed() || r.double_clicked(), self.dm()) {
+                    d.exposure = e;
+                    d.touch_all();
+                }
+                crate::widgets::vline(ui);
+            }
             if let Some(b) = self.busy.first() {
                 ui.add(Spinner::new().size(13.0).color(k.accent2));
                 ui.label(small(format!("{b} …")));

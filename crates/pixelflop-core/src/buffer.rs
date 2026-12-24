@@ -63,12 +63,19 @@ impl IRect {
 ///
 /// In CMYK-Dokumenten stehen Cyan, Magenta und Gelb umgekehrt in den ersten drei Kanälen (255 = keine Farbe).
 /// Schwarz liegt als eigenes graues Bild gleicher Größe und Deckkraft in `k`, ebenfalls umgekehrt.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Bei 32 Bit stehen die genauen Werte in `fl`. Dort ist 255 Weiß, hellere Werte sind erlaubt; `data` und `lo`
+/// enthalten dann die auf Weiß begrenzte Fassung, damit alles Übrige unverändert weiterarbeitet.
+///
+/// Mit `lab` stehen Helligkeit, a und b in den ersten drei Kanälen: L·2,55, a+128 und b+128.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PixelBuf {
     pub w: u32,
     pub h: u32,
     pub data: Vec<u8>,
     pub lo: Option<Vec<u8>>,
+    pub fl: Option<Vec<f32>>,
+    pub lab: bool,
     pub k: Option<Box<PixelBuf>>,
 }
 
@@ -76,6 +83,7 @@ pub struct PixelBuf {
 pub struct Row<'a> {
     pub hi: &'a mut [u8],
     pub lo: Option<&'a mut [u8]>,
+    pub fl: Option<&'a mut [f32]>,
 }
 impl Row<'_> {
     pub fn len(&self) -> usize {
@@ -87,6 +95,9 @@ impl Row<'_> {
     #[inline]
     pub fn px(&self, x: usize) -> [f32; 4] {
         let i = x * 4;
+        if let Some(f) = &self.fl {
+            return [f[i], f[i + 1], f[i + 2], f[i + 3]];
+        }
         match &self.lo {
             None => [self.hi[i] as f32, self.hi[i + 1] as f32, self.hi[i + 2] as f32, self.hi[i + 3] as f32],
             Some(l) => [0, 1, 2, 3].map(|c| join(self.hi[i + c], l[i + c])),
@@ -95,11 +106,20 @@ impl Row<'_> {
     #[inline]
     pub fn put(&mut self, x: usize, c: [f32; 4]) {
         let i = x * 4;
+        if let Some(f) = &mut self.fl {
+            f[i..i + 4].copy_from_slice(&sane(c));
+        }
         match &mut self.lo {
             None => (0..4).for_each(|j| self.hi[i + j] = (c[j] + 0.5) as u8),
             Some(l) => (0..4).for_each(|j| (self.hi[i + j], l[i + j]) = split(c[j])),
         }
     }
+}
+/// Hält Gleitkommawerte brauchbar: keine unendlichen oder negativen Werte, Deckkraft höchstens 255.
+#[inline]
+fn sane(c: [f32; 4]) -> [f32; 4] {
+    let f = |v: f32| if v.is_finite() { v.clamp(0.0, 1e7) } else { 0.0 };
+    [f(c[0]), f(c[1]), f(c[2]), f(c[3]).min(255.0)]
 }
 #[inline]
 fn join(hi: u8, lo: u8) -> f32 {
@@ -118,7 +138,7 @@ impl PixelBuf {
     /// 8-Bit-Bild aus fertigen Bytes; die Länge muss stimmen.
     pub fn of(w: u32, h: u32, data: Vec<u8>) -> Self {
         debug_assert_eq!(data.len(), w as usize * h as usize * 4);
-        Self { w, h, data, lo: None, k: None }
+        Self { w, h, data, lo: None, fl: None, lab: false, k: None }
     }
     pub fn filled(w: u32, h: u32, c: Rgba) -> Self {
         Self::of(w, h, c.repeat(w as usize * h as usize))
@@ -133,6 +153,17 @@ impl PixelBuf {
         }
         let mut o = Self::of(w, h, v.iter().map(|v| (v >> 8) as u8).collect());
         o.lo = Some(v.iter().map(|v| *v as u8).collect());
+        Some(o)
+    }
+    /// Aus Gleitkommawerten, vier je Pixel; 255 ist Weiß.
+    pub fn from_f32(w: u32, h: u32, v: &[f32]) -> Option<Self> {
+        if v.len() != w as usize * h as usize * 4 {
+            return None;
+        }
+        let mut o = Self::new(w, h);
+        o.set_depth(32);
+        let n = w as usize * 4;
+        o.rows(|y, r| (0..r.len()).for_each(|x| r.put(x, v[y * n + x * 4..][..4].try_into().unwrap_or_default())));
         Some(o)
     }
     /// Alle Werte als 16 Bit.
@@ -152,10 +183,39 @@ impl PixelBuf {
     pub fn plane_like(&self, w: u32, h: u32) -> Self {
         let mut o = Self::new(w, h);
         o.lo = self.lo.is_some().then(|| vec![0; o.data.len()]);
+        o.fl = self.fl.is_some().then(|| vec![0.0; o.data.len()]);
+        o.lab = self.lab;
         o
     }
+    /// Mehr als 8 Bit je Kanal?
     pub fn deep(&self) -> bool {
         self.lo.is_some()
+    }
+    pub fn depth(&self) -> u8 {
+        if self.fl.is_some() { 32 } else if self.lo.is_some() { 16 } else { 8 }
+    }
+    /// Stellt die Farbtiefe um: 8, 16 oder 32 Bit je Kanal. Zu helle Werte werden dabei auf Weiß begrenzt.
+    pub fn set_depth(&mut self, depth: u8) {
+        self.set_deep(depth > 8);
+        if depth == 32 && self.fl.is_none() {
+            let mut f = vec![0f32; self.data.len()];
+            f.par_chunks_mut(4).enumerate().with_min_len(4096).for_each(|(i, p)| p.copy_from_slice(&self.at(i * 4)));
+            self.fl = Some(f);
+        } else if depth != 32 {
+            self.fl = None;
+        }
+        if let Some(k) = &mut self.k {
+            k.set_depth(depth);
+        }
+    }
+    /// Hellster Farbwert; über 255 nur bei 32 Bit möglich.
+    pub fn peak(&self) -> f32 {
+        self.fl.as_ref().map_or(255.0, |f| f.par_chunks(4096).map(|c| c.iter().copied().fold(0.0, f32::max)).reduce(|| 0.0, f32::max))
+    }
+    /// Sind überall alle drei Farbkanäle gleich?
+    pub fn is_grey(&self) -> bool {
+        let f = |d: &[u8]| d.par_chunks(1 << 16).all(|c| c.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+        f(&self.data) && self.lo.as_deref().is_none_or(f)
     }
     /// Stellt die Farbtiefe um: 8 oder 16 Bit je Kanal.
     pub fn set_deep(&mut self, deep: bool) {
@@ -165,13 +225,16 @@ impl PixelBuf {
             self.data.par_iter_mut().with_min_len(65536).zip(l.par_iter()).for_each(|(h, l)| *h = (join(*h, *l) + 0.5) as u8);
             self.lo = None;
         }
+        if !deep {
+            self.fl = None;
+        }
         if let Some(k) = &mut self.k {
             k.set_deep(deep);
         }
     }
     /// Speicherbedarf in Bytes.
     pub fn bytes(&self) -> usize {
-        self.data.len() + self.lo.as_ref().map_or(0, Vec::len) + self.k.as_ref().map_or(0, |k| k.bytes())
+        self.data.len() + self.lo.as_ref().map_or(0, Vec::len) + self.fl.as_ref().map_or(0, |f| f.len() * 4) + self.k.as_ref().map_or(0, |k| k.bytes())
     }
     /// Führt eine Berechnung auf den Farben und, falls vorhanden, genauso auf Schwarz aus.
     pub fn each(&self, f: &dyn Fn(&PixelBuf) -> PixelBuf) -> PixelBuf {
@@ -185,24 +248,24 @@ impl PixelBuf {
         if n == 0 {
             return;
         }
-        match &mut self.lo {
-            None => self.data.par_chunks_mut(n).enumerate().for_each(|(y, hi)| f(y, &mut Row { hi, lo: None })),
-            Some(l) => self.data.par_chunks_mut(n).zip(l.par_chunks_mut(n)).enumerate().for_each(|(y, (hi, lo))| f(y, &mut Row { hi, lo: Some(lo) })),
+        match (&mut self.lo, &mut self.fl) {
+            (Some(l), Some(fl)) => self.data.par_chunks_mut(n).zip(l.par_chunks_mut(n)).zip(fl.par_chunks_mut(n)).enumerate().for_each(|(y, ((hi, lo), fl))| f(y, &mut Row { hi, lo: Some(lo), fl: Some(fl) })),
+            (Some(l), None) => self.data.par_chunks_mut(n).zip(l.par_chunks_mut(n)).enumerate().for_each(|(y, (hi, lo))| f(y, &mut Row { hi, lo: Some(lo), fl: None })),
+            (None, _) => self.data.par_chunks_mut(n).enumerate().for_each(|(y, hi)| f(y, &mut Row { hi, lo: None, fl: None })),
         }
     }
     /// Alle Zeilen zum Schreiben, jeweils mit der passenden Zeile des Schwarzkanals.
     pub fn planes(&mut self) -> Vec<(Row<'_>, Option<Row<'_>>)> {
-        fn rows<'a>(d: &'a mut [u8], l: &'a mut Option<Vec<u8>>, n: usize) -> Vec<Row<'a>> {
-            match l {
-                None => d.chunks_mut(n).map(|hi| Row { hi, lo: None }).collect(),
-                Some(l) => d.chunks_mut(n).zip(l.chunks_mut(n)).map(|(hi, lo)| Row { hi, lo: Some(lo) }).collect(),
-            }
+        fn rows<'a>(d: &'a mut [u8], l: &'a mut Option<Vec<u8>>, f: &'a mut Option<Vec<f32>>, n: usize) -> Vec<Row<'a>> {
+            let mut l = l.as_mut().map(|l| l.chunks_mut(n));
+            let mut f = f.as_mut().map(|f| f.chunks_mut(n));
+            d.chunks_mut(n).map(|hi| Row { hi, lo: l.as_mut().and_then(Iterator::next), fl: f.as_mut().and_then(Iterator::next) }).collect()
         }
         let n = (self.w as usize * 4).max(1);
-        let main = rows(&mut self.data, &mut self.lo, n);
+        let main = rows(&mut self.data, &mut self.lo, &mut self.fl, n);
         match &mut self.k {
             None => main.into_iter().map(|r| (r, None)).collect(),
-            Some(k) => main.into_iter().zip(rows(&mut k.data, &mut k.lo, n)).map(|(a, b)| (a, Some(b))).collect(),
+            Some(k) => main.into_iter().zip(rows(&mut k.data, &mut k.lo, &mut k.fl, n)).map(|(a, b)| (a, Some(b))).collect(),
         }
     }
     pub fn rect(&self) -> IRect {
@@ -235,6 +298,9 @@ impl PixelBuf {
     /// Wie `px`, aber über die Stelle in `data`.
     #[inline]
     pub fn at(&self, i: usize) -> [f32; 4] {
+        if let Some(f) = &self.fl {
+            return [f[i], f[i + 1], f[i + 2], f[i + 3]];
+        }
         let d = &self.data[i..i + 4];
         match &self.lo {
             None => [d[0] as f32, d[1] as f32, d[2] as f32, d[3] as f32],
@@ -253,6 +319,9 @@ impl PixelBuf {
     pub fn put(&mut self, x: i32, y: i32, c: [f32; 4]) {
         if self.inside(x, y) {
             let i = self.idx(x as u32, y as u32);
+            if let Some(f) = &mut self.fl {
+                f[i..i + 4].copy_from_slice(&sane(c));
+            }
             match &mut self.lo {
                 None => (0..4).for_each(|j| self.data[i + j] = (c[j] + 0.5) as u8),
                 Some(l) => (0..4).for_each(|j| (self.data[i + j], l[i + j]) = split(c[j])),
@@ -276,6 +345,9 @@ impl PixelBuf {
             if let Some(l) = &mut self.lo {
                 l[i..i + 4].copy_from_slice(&c);
             }
+            if let Some(f) = &mut self.fl {
+                f[i..i + 4].copy_from_slice(&c.map(f32::from));
+            }
         }
     }
     /// Ausschnitt; Bereiche außerhalb bleiben transparent.
@@ -297,6 +369,12 @@ impl PixelBuf {
             self.data[d..d + n].copy_from_slice(&src.data[s..s + n]);
             if let Some(l) = &mut self.lo {
                 l[d..d + n].copy_from_slice(&src.lo.as_ref().unwrap_or(&src.data)[s..s + n]);
+            }
+            if let Some(f) = &mut self.fl {
+                match &src.fl {
+                    Some(q) => f[d..d + n].copy_from_slice(&q[s..s + n]),
+                    None => (0..n).step_by(4).for_each(|i| f[d + i..d + i + 4].copy_from_slice(&src.at(s + i))),
+                }
             }
         }
         if let (Some(k), Some(s)) = (&mut self.k, &src.k) {
@@ -372,6 +450,9 @@ impl PixelBuf {
                 let s = self.idx(sx, sy);
                 r.hi[x * 4..x * 4 + 4].copy_from_slice(&self.data[s..s + 4]);
                 if let (Some(d), Some(l)) = (&mut r.lo, &self.lo) {
+                    d[x * 4..x * 4 + 4].copy_from_slice(&l[s..s + 4]);
+                }
+                if let (Some(d), Some(l)) = (&mut r.fl, &self.fl) {
                     d[x * 4..x * 4 + 4].copy_from_slice(&l[s..s + 4]);
                 }
             }

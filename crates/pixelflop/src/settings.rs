@@ -28,6 +28,8 @@ pub struct Settings {
     pub grid_size: u32,
     pub autosave_minutes: u32,
     pub history_steps: usize,
+    /// Ebenen für die Anzeige auf der Grafikkarte zusammenrechnen.
+    pub gpu: bool,
     pub swatches: Vec<[u8; 3]>,
     pub brushes: Vec<(String, Brush)>,
     pub sidebar: f32,
@@ -56,6 +58,7 @@ impl Default for Settings {
             grid_size: 50,
             autosave_minutes: 5,
             history_steps: 100,
+            gpu: true,
             swatches: default_swatches(),
             brushes: vec![],
             sidebar: 300.0,

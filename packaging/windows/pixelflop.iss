@@ -51,6 +51,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "..\..\target\x86_64-pc-windows-msvc\release\pixelflop.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Für die Kommandozeile und den MCP-Server: Das Fensterprogramm hat unter Windows keine Konsole.
+Source: "..\..\target\x86_64-pc-windows-msvc\release\pixelflop-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

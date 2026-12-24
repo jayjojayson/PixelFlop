@@ -32,14 +32,18 @@ fn app(theme: Theme) -> H {
     home();
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_eframe(move |cc| {
         let set = Settings { theme, german: Some(true), check_updates: false, ..Default::default() };
-        App::new(&cc.egui_ctx, set)
+        let mut a = App::new(&cc.egui_ctx, set);
+        a.use_gpu(cc.wgpu_render_state.as_ref());
+        a
     });
     h.run_steps(3);
     h
 }
 /// Lässt Bilder laufen, bis Hintergrundarbeit erledigt ist.
 fn settle(h: &mut H) {
-    for _ in 0..600 {
+    // Nach Zeit statt nach Bildern: Testrechner ohne Grafikkarte sind sehr viel langsamer.
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 90 {
         h.step();
         if h.state().busy.is_empty() {
             break;
@@ -167,7 +171,7 @@ fn dialogs_open_and_close() {
     blank(&mut h, 200, 150);
     h.state_mut().run(Cmd::SelAll);
     for c in Cmd::all() {
-        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SavePsd | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::German | Cmd::English) {
+        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::German | Cmd::English) {
             continue;
         }
         h.state_mut().run(c);
@@ -717,4 +721,455 @@ fn batch_runs_over_a_folder() {
     assert_eq!(h.state().docs.len(), 1);
     assert!(h.state().toasts.iter().any(|t| t.text.contains("2 von 3") && t.text.contains("kaputt.png")));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn mode(h: &H) -> pixelflop_core::color::Mode {
+    h.state().d().unwrap().doc.color.mode
+}
+
+#[test]
+fn every_color_mode_keeps_the_look() {
+    use pixelflop_core::color::Mode;
+    let mut h = app(Theme::LiteDark);
+    h.state_mut().add_doc(scene(), "Szene".into(), None, "Neu");
+    settle(&mut h);
+    h.state_mut().run(Cmd::Flatten);
+    let at = [(60, 60), (200, 150), (320, 260)];
+    let before = at.map(|p| seen(&h, p.0, p.1));
+    h.state_mut().run(Cmd::ModeLab);
+    settle(&mut h);
+    assert_eq!(mode(&h), Mode::Lab);
+    for (b, p) in before.iter().zip(at) {
+        let s = seen(&h, p.0, p.1);
+        assert!(b.iter().zip(s).all(|(a, b)| a.abs_diff(b) <= 3), "{b:?} {s:?}");
+    }
+    h.state_mut().ui.tabs[2] = 1;
+    settle(&mut h);
+    shot(&mut h, "mode-lab");
+    // In Lab gemalt sieht die Farbe aus wie gewählt, auch durch die Pipette.
+    h.state_mut().fg = [200, 40, 90, 255];
+    h.state_mut().set_tool(Tool::Brush);
+    drag(&mut h, &[[50.0, 50.0], [200.0, 50.0]], Modifiers::NONE);
+    h.state_mut().fg = [0, 0, 0, 255];
+    h.state_mut().set_tool(Tool::Eyedropper);
+    click(&mut h, [120.0, 50.0]);
+    let fg = h.state().fg;
+    assert!(fg.iter().zip([200, 40, 90, 255]).all(|(a, b)| a.abs_diff(b) <= 3), "{fg:?}");
+    h.state_mut().run(Cmd::ModeGray);
+    settle(&mut h);
+    assert_eq!(mode(&h), Mode::Gray);
+    let g = seen(&h, 120, 50);
+    assert!(g[0] == g[1] && g[1] == g[2]);
+    // Duplex zeigt seine Wirkung schon im Dialog und lässt die Tonwerte in Ruhe.
+    h.state_mut().run(Cmd::ModeDuotone);
+    settle(&mut h);
+    assert!(h.state().d().unwrap().preview.is_some());
+    shot(&mut h, "mode-duotone");
+    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    settle(&mut h);
+    assert_eq!(mode(&h), Mode::Duotone);
+    assert_eq!(px(&h, 120, 50)[0], px(&h, 120, 50)[1]);
+    let s = seen(&h, 120, 50);
+    assert!(s[2] > s[0], "{s:?}");
+    h.state_mut().run(Cmd::ModeGray);
+    settle(&mut h);
+    assert_eq!(seen(&h, 120, 50), g);
+    h.state_mut().run(Cmd::ModeRgb);
+    settle(&mut h);
+    assert_eq!(mode(&h), Mode::Rgb);
+}
+
+#[test]
+fn multichannel_and_spot_colors_are_painted() {
+    use pixelflop_core::color::Mode;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    // Neuer Volltonkanal aus einer Auswahl.
+    h.state_mut().dm().unwrap().doc.selection = Some(std::sync::Arc::new(pixelflop_core::selection::rect(300, 200, pixelflop_core::buffer::IRect::new(20, 20, 80, 80))));
+    h.state_mut().run(Cmd::NewSpot);
+    h.run_steps(2);
+    shot(&mut h, "spot-dialog");
+    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    settle(&mut h);
+    assert_eq!(seen(&h, 50, 50), [230, 60, 40, 255]);
+    assert_eq!(px(&h, 50, 50), [255; 4]);
+    // Schwarz malt Farbe, Weiß nimmt sie weg.
+    h.state_mut().set_tool(Tool::Brush);
+    h.state_mut().fg = [0, 0, 0, 255];
+    drag(&mut h, &[[50.0, 150.0], [250.0, 150.0]], Modifiers::NONE);
+    assert_eq!(seen(&h, 150, 150), [230, 60, 40, 255]);
+    h.state_mut().fg = [255; 4];
+    drag(&mut h, &[[50.0, 50.0], [70.0, 50.0]], Modifiers::NONE);
+    assert_eq!(seen(&h, 60, 50), [255; 4]);
+    h.state_mut().ui.tabs[2] = 1;
+    settle(&mut h);
+    shot(&mut h, "spot-channel");
+    h.state_mut().run(Cmd::ModeMulti);
+    settle(&mut h);
+    assert_eq!(mode(&h), Mode::Multichannel);
+    let n = h.state().d().unwrap().doc.channels.len();
+    assert_eq!(n, 4);
+    let s = seen(&h, 150, 150);
+    assert!(s[0] > 200 && s[1] < 90, "{s:?}");
+    shot(&mut h, "mode-multi");
+    h.state_mut().run(Cmd::ModeRgb);
+    settle(&mut h);
+    let s = seen(&h, 150, 150);
+    assert!(mode(&h) == Mode::Rgb && s[0] > 200 && s[1] < 90, "{s:?}");
+}
+
+#[test]
+fn float_images_are_toned_when_leaving_32_bit() {
+    let mut h = app(Theme::Light);
+    blank(&mut h, 200, 100);
+    h.state_mut().run(Cmd::Depth32);
+    settle(&mut h);
+    {
+        let d = h.state_mut().dm().unwrap();
+        let p = std::sync::Arc::make_mut(&mut d.doc.layers[0].pixels);
+        for x in 0..100 {
+            for y in 0..100 {
+                p.put(x, y, [600.0, 500.0, 400.0, 255.0]);
+            }
+        }
+        d.commit("hell");
+        d.exposure = -3.0;
+        d.touch_all();
+    }
+    // Dunkler angezeigt, werden die hellen Stellen unterscheidbar.
+    let d = h.state().d().unwrap();
+    let v = d.comp.view(&d.doc, d.doc.rect(), &d.proof()).get(10, 10);
+    assert!(v[0] < 255 && v[0] > v[1] && v[1] > v[2], "{v:?}");
+    shot(&mut h, "float-exposure");
+    h.state_mut().run(Cmd::ModeCmyk);
+    settle(&mut h);
+    shot(&mut h, "float-toning");
+    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    settle(&mut h);
+    let d = &h.state().d().unwrap().doc;
+    assert!(d.depth == 16 && d.color.is_cmyk());
+}
+
+// ---- Werkzeuge, Ebenen und Pfade aus 0.2.1 ----
+
+fn tool(h: &mut H, t: Tool) {
+    h.state_mut().set_tool(t);
+    h.run_steps(2);
+}
+fn photo(h: &mut H) {
+    h.state_mut().add_doc(scene(), "Abend.pixelflop".into(), None, "Öffnen");
+    h.run_steps(4);
+}
+fn on_background(h: &mut H) {
+    let id = h.state().d().unwrap().doc.layers[0].id;
+    h.state_mut().dm().unwrap().select_layer(id);
+    h.run_steps(2);
+}
+
+#[test]
+fn new_brush_tools_paint() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    h.state_mut().fg = [200, 30, 30, 255];
+    tool(&mut h, Tool::PatternStamp);
+    h.state_mut().opt.pattern = 6;
+    drag(&mut h, &[[40.0, 60.0], [200.0, 60.0], [360.0, 60.0]], Modifiers::NONE);
+    assert_ne!(px(&h, 200, 60), [255; 4]);
+    tool(&mut h, Tool::Mixer);
+    drag(&mut h, &[[200.0, 40.0], [200.0, 120.0], [200.0, 260.0]], Modifiers::NONE);
+    assert!(px(&h, 200, 160)[1] < 230);
+    tool(&mut h, Tool::EraserBg);
+    drag(&mut h, &[[60.0, 220.0], [90.0, 220.0]], Modifiers::NONE);
+    assert_eq!(px(&h, 80, 220)[3], 0);
+    // Muster festlegen und gleich damit stempeln.
+    h.state_mut().run(Cmd::DefinePattern);
+    h.run_steps(2);
+    assert!(h.state_mut().patterns().last().unwrap().0.starts_with("Muster "));
+    // Pinselspitze aus der Auswahl.
+    tool(&mut h, Tool::MarqueeRect);
+    drag(&mut h, &[[180.0, 40.0], [230.0, 80.0]], Modifiers::NONE);
+    h.state_mut().run(Cmd::DefineTip);
+    h.state_mut().run(Cmd::Deselect);
+    assert!(h.state().opt.brush(Tool::Brush).tip.is_some());
+    h.state_mut().ui.tabs[1] = 2;
+    tool(&mut h, Tool::Brush);
+    let b = h.state_mut().opt.brush_mut(Tool::Brush);
+    b.dual = Some(Default::default());
+    b.wet = true;
+    drag(&mut h, &[[250.0, 200.0], [340.0, 240.0]], Modifiers::NONE);
+    h.state_mut().set.split = [0.1, 0.6];
+    shot(&mut h, "tools-pinsel");
+}
+
+#[test]
+fn object_patch_and_content_move() {
+    let mut h = app(Theme::Dark);
+    let mut p = PixelBuf::new(400, 300);
+    for (x, y) in (0..300).flat_map(|y| (0..400).map(move |x| (x, y))) {
+        let n = (pixelflop_core::filters::rnd(x, y, 1) * 14.0) as u8;
+        let red = ((x - 120) as f32).hypot((y - 150) as f32) < 40.0;
+        p.set(x, y, if red { [200 + n, 40 + n, 30, 255] } else { [60 + n, 110 + n, 70 + n, 255] });
+    }
+    let d = Document::from_layers(400, 300, 72.0, vec![Layer::raster("Bild", p, 0, 0)]);
+    h.state_mut().add_doc(d, "Test".into(), None, "Neu");
+    h.run_steps(3);
+    tool(&mut h, Tool::ObjectSelect);
+    drag(&mut h, &[[70.0, 100.0], [100.0, 180.0], [172.0, 202.0]], Modifiers::NONE);
+    let b = h.state().d().unwrap().doc.selection_bounds();
+    assert!((b.x0 - 80).abs() < 4 && (b.x1 - 160).abs() < 4 && (b.y0 - 110).abs() < 4, "{b:?}");
+    shot(&mut h, "tools-objekt");
+    tool(&mut h, Tool::ContentMove);
+    drag(&mut h, &[[120.0, 150.0], [200.0, 150.0], [300.0, 150.0]], Modifiers::NONE);
+    assert!(px(&h, 300, 150)[0] > 180 && px(&h, 120, 150)[0] < 110, "{:?} {:?}", px(&h, 300, 150), px(&h, 120, 150));
+    // Ausbessern: den roten Kreis mit Grün überdecken.
+    tool(&mut h, Tool::Patch);
+    h.state_mut().run(Cmd::SelMod(pixelflop::commands::Modify::Grow));
+    h.state_mut().dialog = None;
+    let m = pixelflop_core::selection::rect(400, 300, pixelflop_core::buffer::IRect::new(250, 100, 350, 200));
+    h.state_mut().select("Auswahl", m, pixelflop_core::selection::Combine::Replace);
+    h.run_steps(2);
+    drag(&mut h, &[[300.0, 150.0], [250.0, 150.0], [180.0, 150.0]], Modifiers::NONE);
+    assert!(px(&h, 300, 150)[0] < 110, "{:?}", px(&h, 300, 150));
+}
+
+#[test]
+fn boards_slices_notes_and_counts() {
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    tool(&mut h, Tool::Slice);
+    drag(&mut h, &[[100.0, 100.0], [400.0, 300.0], [700.0, 500.0]], Modifiers::NONE);
+    drag(&mut h, &[[800.0, 100.0], [900.0, 300.0], [1400.0, 500.0]], Modifiers::NONE);
+    assert_eq!(h.state().d().unwrap().doc.slices.len(), 2);
+    // Am rechten Griff ziehen.
+    drag(&mut h, &[[1400.0, 300.0], [1450.0, 300.0], [1500.0, 300.0]], Modifiers::NONE);
+    let r = h.state().d().unwrap().doc.slices[1].rect;
+    assert!((r.x1 - 1500).abs() < 3 && r.x0 == 800, "{r:?}");
+    shot(&mut h, "tools-slices");
+    let dir = std::env::temp_dir().join(format!("pixelflop-slices-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    h.state_mut().write_areas(true, dir.clone());
+    settle(&mut h);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    let img = pixelflop_core::io::open_bytes(&std::fs::read(dir.join("Abend_Slice 1.png")).unwrap(), "png", "").unwrap().doc;
+    let r = h.state().d().unwrap().doc.slices[0].rect;
+    assert_eq!((img.width as i32, img.height as i32), (r.w(), r.h()));
+    std::fs::remove_dir_all(dir).unwrap();
+
+    tool(&mut h, Tool::Count);
+    for p in [[300.0, 700.0], [500.0, 720.0], [700.0, 690.0]] {
+        click(&mut h, p);
+    }
+    drag(&mut h, &[[500.0, 720.0]], Modifiers::ALT);
+    assert_eq!(h.state().d().unwrap().doc.tallies[0].points.len(), 2);
+    tool(&mut h, Tool::Note);
+    click(&mut h, [900.0, 300.0]);
+    h.event(Event::Text("Himmel noch wärmer machen".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().d().unwrap().doc.notes[0].text, "Himmel noch wärmer machen");
+    tool(&mut h, Tool::Note);
+    shot(&mut h, "tools-notiz");
+    tool(&mut h, Tool::Count);
+    shot(&mut h, "tools-zaehlen");
+
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    tool(&mut h, Tool::Artboard);
+    drag(&mut h, &[[0.0, 0.0], [100.0, 100.0], [400.0, 300.0]], Modifiers::NONE);
+    h.state_mut().board_beside(300, 300);
+    h.run_steps(4);
+    let d = &h.state().d().unwrap().doc;
+    assert_eq!(d.layers.iter().filter(|l| l.board.is_some()).count(), 2);
+    assert_eq!((d.width, d.height), (400 + 25 + 300, 300));
+    // Neue Ebenen landen auf der aktiven Fläche und werden dort beschnitten.
+    h.state_mut().set.snap = false;
+    tool(&mut h, Tool::ShapeEllipse);
+    drag(&mut h, &[[350.0, 50.0], [500.0, 100.0], [600.0, 250.0]], Modifiers::NONE);
+    assert_eq!(h.state().d().unwrap().doc.layers[1].children().unwrap().len(), 1);
+    assert_eq!(px(&h, 390, 150), [255; 4]);
+    assert_eq!(px(&h, 410, 150)[3], 0);
+    assert_eq!(px(&h, 480, 150), [0, 0, 0, 255]);
+    tool(&mut h, Tool::Artboard);
+    shot(&mut h, "tools-flaechen");
+}
+
+#[test]
+fn perspective_crop_and_warp() {
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    on_background(&mut h);
+    h.state_mut().run(Cmd::Warp);
+    h.run_steps(2);
+    assert!(h.state().warp.is_some());
+    drag(&mut h, &[[0.0, 0.0], [100.0, 60.0], [200.0, 120.0]], Modifiers::NONE);
+    shot(&mut h, "tools-verkruemmen");
+    assert!(h.state_mut().canvas_key(Key::Enter, Modifiers::NONE));
+    h.run_steps(2);
+    assert!(h.state().warp.is_none());
+    let l = &h.state().d().unwrap().doc.layers[0];
+    assert!(l.is_raster() && l.pixels.get(3 - l.x, 3 - l.y)[3] == 0);
+    h.state_mut().run(Cmd::Undo);
+    tool(&mut h, Tool::PerspCrop);
+    drag(&mut h, &[[200.0, 200.0], [600.0, 500.0], [1200.0, 800.0]], Modifiers::NONE);
+    drag(&mut h, &[[200.0, 200.0], [300.0, 220.0], [320.0, 260.0]], Modifiers::NONE);
+    assert!(h.state().x.persp.is_some());
+    shot(&mut h, "tools-perspektive");
+    assert!(h.state_mut().canvas_key(Key::Enter, Modifiers::NONE));
+    h.run_steps(3);
+    let d = &h.state().d().unwrap().doc;
+    assert!(d.width < 1000 && d.width > 900 && d.height < 600, "{} {}", d.width, d.height);
+}
+
+#[test]
+fn vector_masks_paths_and_combined_shapes() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    h.state_mut().fg = [30, 90, 220, 255];
+    h.state_mut().set.snap = false;
+    tool(&mut h, Tool::ShapeRect);
+    drag(&mut h, &[[50.0, 50.0], [100.0, 100.0], [200.0, 200.0]], Modifiers::NONE);
+    // Zweite Form direkt abziehen.
+    h.state_mut().opt.path_op = Some(pixelflop_core::shape::BoolOp::Subtract);
+    tool(&mut h, Tool::ShapeEllipse);
+    drag(&mut h, &[[150.0, 150.0], [200.0, 200.0], [250.0, 250.0]], Modifiers::NONE);
+    assert_eq!(h.state().d().unwrap().doc.layers.len(), 2);
+    assert_eq!((px(&h, 80, 80), px(&h, 190, 190)), ([30, 90, 220, 255], [255; 4]));
+    // Zwei Formebenen über das Menü vereinen.
+    h.state_mut().opt.path_op = None;
+    drag(&mut h, &[[260.0, 60.0], [300.0, 100.0], [360.0, 160.0]], Modifiers::NONE);
+    let ids: Vec<_> = h.state().d().unwrap().doc.layers[1..].iter().map(|l| l.id).collect();
+    h.state_mut().dm().unwrap().doc.selected = ids;
+    // Bei mehreren markierten Ebenen heißt der Menüpunkt passend.
+    assert_eq!(h.state().label(Cmd::Merge), "Ebenen zusammenführen");
+    h.state_mut().run(Cmd::LinkLayers);
+    h.run_steps(2);
+    assert!(h.state().d().unwrap().doc.layers[1].link > 0);
+    h.state_mut().run(Cmd::Combine(pixelflop_core::shape::BoolOp::Add));
+    h.run_steps(2);
+    assert_eq!(h.state().d().unwrap().doc.layers.len(), 2);
+    assert_eq!((px(&h, 310, 110), px(&h, 80, 80), px(&h, 190, 190)), ([30, 90, 220, 255], [30, 90, 220, 255], [255; 4]));
+
+    // Arbeitspfad als Vektormaske, danach einen Punkt verschieben.
+    on_background(&mut h);
+    h.state_mut().run(Cmd::FillFg);
+    h.state_mut().opt.shape_mode = pixelflop::tools::ShapeMode::Path;
+    tool(&mut h, Tool::ShapeRect);
+    drag(&mut h, &[[100.0, 100.0], [200.0, 200.0], [300.0, 250.0]], Modifiers::NONE);
+    h.state_mut().run(Cmd::VecFromPath);
+    h.run_steps(3);
+    assert_eq!((px(&h, 20, 280)[3], px(&h, 250, 220)[3]), (0, 255));
+    tool(&mut h, Tool::PathSelect);
+    drag(&mut h, &[[300.0, 250.0], [340.0, 260.0], [390.0, 290.0]], Modifiers::NONE);
+    assert_eq!(px(&h, 340, 260)[3], 255);
+    h.state_mut().ui.tabs[2] = 2;
+    h.state_mut().save_path();
+    h.run_steps(3);
+    assert_eq!(h.state().d().unwrap().doc.paths.len(), 1);
+    shot(&mut h, "tools-pfade");
+    h.state_mut().ui.tabs[2] = 0;
+    shot(&mut h, "tools-vektormaske");
+}
+
+fn key(h: &mut H, key: Key, mods: Modifiers) {
+    h.event(Event::ModifiersChanged(mods));
+    for pressed in [true, false] {
+        h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: mods });
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+}
+
+#[test]
+fn text_parts_get_their_own_format() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 700, 360);
+    h.state_mut().fg = [30, 30, 40, 255];
+    tool(&mut h, Tool::Text);
+    click(&mut h, [40.0, 100.0]);
+    h.run_steps(3);
+    h.event(Event::Text("Blaue Stunde\nمرحبا 2026".into()));
+    h.run_steps(3);
+    key(&mut h, Key::ArrowUp, Modifiers::NONE);
+    key(&mut h, Key::Home, Modifiers::NONE);
+    for _ in 0..5 {
+        key(&mut h, Key::ArrowRight, Modifiers::SHIFT);
+    }
+    assert_eq!(h.state().text_sel, Some((0, 5)));
+    // Der Knopf in der Optionsleiste ändert nur das Markierte.
+    h.get_all_by_label("I").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.state().text_sel, Some((0, 5)));
+    let spec = |h: &H| match &h.state().d().unwrap().doc.active_layer().unwrap().kind {
+        LayerKind::Text(s) => s.clone(),
+        _ => panic!("kein Text"),
+    };
+    let s = spec(&h);
+    assert_eq!((s.spans.len(), s.spans[0].from, s.spans[0].to, s.spans[0].look.italic, s.italic), (1, 0, 5, true, false));
+    let (old, mut new) = (s.look_at(0), s.look_at(0));
+    (new.color, new.size) = ([40, 110, 240, 255], old.size * 2.0);
+    let mut s2 = s.clone();
+    s2.restyle(Some((0, 5)), &old, &new);
+    h.state_mut().set_text_spec(s2);
+    shot(&mut h, "text-formate");
+    h.state_mut().end_text();
+    h.run_steps(2);
+    assert_eq!(steps(&h), 2);
+    // In Formen umgewandelt bleibt jede Farbe eine eigene Form.
+    h.state_mut().convert_text();
+    assert_eq!(h.state().d().unwrap().doc.active_layer().unwrap().children().unwrap().len(), 2);
+}
+
+#[test]
+fn brush_strokes_are_recorded_and_replayed() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    h.state_mut().run(Cmd::NewLayer);
+    let sel = h.state().actions.list.len();
+    h.state_mut().actions.list.push(pixelflop::actions::Action::new("Striche", vec![]));
+    h.state_mut().actions.sel = sel;
+    h.state_mut().run(Cmd::Record);
+    h.state_mut().set_tool(Tool::Brush);
+    h.state_mut().fg = [200, 30, 30, 255];
+    drag(&mut h, &[[60.0, 60.0], [150.0, 140.0], [300.0, 80.0]], Modifiers::NONE);
+    // Stempel mit Quelle auf dem ersten Strich
+    h.state_mut().set_tool(Tool::Stamp);
+    h.state_mut().clone_from = Some([60.0, 60.0]);
+    drag(&mut h, &[[60.0, 220.0], [200.0, 220.0]], Modifiers::NONE);
+    h.state_mut().run(Cmd::MaskReveal);
+    h.state_mut().set_tool(Tool::Brush);
+    h.state_mut().fg = [0, 0, 0, 255];
+    drag(&mut h, &[[150.0, 20.0], [150.0, 280.0]], Modifiers::NONE);
+    h.state_mut().run(Cmd::Record);
+    let want = h.state().d().unwrap().doc.clone();
+    let n = h.state().actions.list[sel].steps().iter().filter(|s| matches!(s, pixelflop::actions::Step::Paint(_))).count();
+    assert_eq!(n, 3);
+    blank(&mut h, 400, 300);
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().set_tool(Tool::Move);
+    h.state_mut().clone_from = None;
+    h.state_mut().play(sel);
+    for _ in 0..60 {
+        h.step();
+    }
+    settle(&mut h);
+    let got = h.state().d().unwrap().doc.clone();
+    assert_eq!(h.state().tool, Tool::Move);
+    let c = pixelflop_core::compose::Compositor::default();
+    let (a, b) = (c.flatten(&want), c.flatten(&got));
+    let far = a.data.iter().zip(&b.data).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    assert!(far <= 2, "Unterschied {far}");
+    assert!(b.get(60, 220)[1] < 60 && b.get(150, 140)[1] > 240, "{:?} {:?}", b.get(60, 220), b.get(150, 140));
+}
+
+#[test]
+fn print_dialog_shows_the_sheet() {
+    let mut h = app(Theme::Dark);
+    let d = scene();
+    h.state_mut().add_doc(d, "Bild".into(), None, "Neu");
+    h.state_mut().run(Cmd::Print);
+    settle(&mut h);
+    assert!(h.query_by_label("Druckvorschau").is_some());
+    shot(&mut h, "drucken");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
 }

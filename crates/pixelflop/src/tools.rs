@@ -4,8 +4,10 @@ use crate::icons::Icon;
 use crate::lang::t;
 use pixelflop_core::adjust::GradientStop;
 use pixelflop_core::document::{GradientKind, StrokePos};
-use pixelflop_core::paint::{Brush, Tone};
+use pixelflop_core::io::flat::Format;
+use pixelflop_core::paint::{Brush, Sampling, Tone};
 use pixelflop_core::selection::Combine;
+use pixelflop_core::shape::BoolOp;
 use std::collections::HashMap;
 
 macro_rules! tools {
@@ -25,6 +27,7 @@ macro_rules! tools {
 
 tools! {
     Move, Move, "V", "Verschieben", "Move", "Ziehen verschiebt, Alt kopiert, Umschalt hält die Achse, Pfeiltasten rücken pixelweise", "Drag to move, Alt copies, Shift constrains, arrow keys nudge";
+    Artboard, Artboard, "V", "Zeichenfläche", "Artboard", "Ziehen legt eine Zeichenfläche an, Griffe ändern sie, Ziehen in der Mitte verschiebt sie", "Drag to create an artboard, use the handles to resize, drag inside to move";
     MarqueeRect, MarqueeRect, "M", "Auswahlrechteck", "Rectangular Marquee", "Umschalt addiert, Alt zieht ab, während des Ziehens: Quadrat und Mittelpunkt", "Shift adds, Alt subtracts; while dragging: square and center";
     MarqueeEllipse, MarqueeEllipse, "M", "Auswahlellipse", "Elliptical Marquee", "Umschalt addiert, Alt zieht ab, während des Ziehens: Kreis und Mittelpunkt", "Shift adds, Alt subtracts; while dragging: circle and center";
     MarqueeRow, MarqueeRow, "", "Einzelne Zeile", "Single Row Marquee", "Klick wählt eine Pixelzeile", "Click selects one pixel row";
@@ -32,20 +35,30 @@ tools! {
     Lasso, Lasso, "L", "Lasso", "Lasso", "Freihand um den Bereich ziehen", "Draw freehand around the area";
     LassoPoly, LassoPoly, "L", "Polygon-Lasso", "Polygonal Lasso", "Klicks setzen Ecken, Eingabe oder Doppelklick schließt, Rücktaste löscht die letzte Ecke", "Click corners, Enter or double-click closes, Backspace removes the last one";
     LassoMagnet, LassoMagnet, "L", "Magnetisches Lasso", "Magnetic Lasso", "An einer Kante entlang ziehen, die Linie rastet ein", "Drag along an edge, the line snaps to it";
+    ObjectSelect, ObjectSelect, "W", "Objektauswahl", "Object Selection", "Rahmen oder Lasso grob um einen Gegenstand ziehen, er wird darin gefunden", "Drag a frame or lasso around an object, it is found inside";
     QuickSelect, QuickSelect, "W", "Schnellauswahl", "Quick Selection", "Über das Motiv malen, Alt zieht ab", "Paint over the subject, Alt subtracts";
     Wand, Wand, "W", "Zauberstab", "Magic Wand", "Klick wählt ähnliche Farben", "Click selects similar colors";
     Crop, Crop, "C", "Freistellen", "Crop", "Rahmen ziehen, Eingabe übernimmt, Esc verwirft", "Drag the frame, Enter applies, Esc cancels";
+    PerspCrop, PerspCrop, "C", "Perspektivisch freistellen", "Perspective Crop", "Rahmen ziehen, Ecken auf das schräge Motiv setzen, Eingabe entzerrt", "Drag a frame, put the corners on the slanted subject, Enter straightens it";
+    Slice, Slice, "C", "Slice", "Slice", "Ziehen legt einen Bereich für den Export an, Rücktaste löscht ihn", "Drag to create an export area, Backspace deletes it";
     Eyedropper, Eyedropper, "I", "Pipette", "Eyedropper", "Klick setzt die Vordergrundfarbe, Alt die Hintergrundfarbe", "Click sets foreground, Alt sets background";
     Ruler, Ruler, "I", "Lineal", "Ruler", "Strecke ziehen; Werte stehen in der Optionsleiste", "Drag a line; values appear in the options bar";
+    Note, Note, "I", "Notiz", "Note", "Klick setzt eine Notiz, Ziehen verschiebt sie", "Click to add a note, drag to move it";
+    Count, Count, "I", "Zählung", "Count", "Klick zählt eine Stelle, Alt-Klick entfernt sie", "Click counts a spot, Alt-click removes it";
     SpotHeal, SpotHeal, "J", "Bereichsreparatur", "Spot Healing Brush", "Über den Makel malen, der Inhalt wird aus der Umgebung ergänzt", "Paint over a blemish, content is filled from the surroundings";
     Heal, Heal, "J", "Reparaturpinsel", "Healing Brush", "Alt-Klick setzt die Quelle, dann malen", "Alt-click sets the source, then paint";
+    Patch, Patch, "J", "Ausbessern", "Patch", "Fehler umkreisen, dann die Auswahl auf eine gute Stelle ziehen", "Circle the flaw, then drag the selection onto a good area";
+    ContentMove, ContentMove, "J", "Inhaltsbasiert verschieben", "Content-Aware Move", "Gegenstand umkreisen und an die neue Stelle ziehen, die Lücke wird gefüllt", "Circle an object and drag it to its new place, the gap is filled";
     RedEye, RedEye, "J", "Rote Augen", "Red Eye", "Kreis über das Auge ziehen", "Drag a circle over the eye";
     Brush, Brush, "B", "Pinsel", "Brush", "Umschalt-Klick zieht eine Gerade, Alt nimmt Farbe auf, [ und ] ändern die Größe", "Shift-click draws a line, Alt picks color, [ and ] change size";
     Pencil, Pencil, "B", "Buntstift", "Pencil", "Malt harte Pixelkanten", "Paints with hard pixel edges";
     ColorReplace, ColorReplace, "B", "Farbe ersetzen", "Color Replacement", "Ersetzt Farbton und Sättigung, die Helligkeit bleibt", "Replaces hue and saturation, keeps brightness";
+    Mixer, Mixer, "B", "Mischpinsel", "Mixer Brush", "Vermischt die Farbe des Pinsels mit der im Bild", "Mixes the brush color with the colors in the image";
     Stamp, Stamp, "S", "Kopierstempel", "Clone Stamp", "Alt-Klick setzt die Quelle, dann malen", "Alt-click sets the source, then paint";
+    PatternStamp, PatternStamp, "S", "Musterstempel", "Pattern Stamp", "Malt mit dem Muster aus der Optionsleiste", "Paints with the pattern from the options bar";
     HistoryBrush, HistoryBrush, "Y", "Protokollpinsel", "History Brush", "Malt den im Protokoll markierten Stand zurück", "Paints back the state marked in the history";
     Eraser, Eraser, "E", "Radiergummi", "Eraser", "Löscht Pixel bis zur Transparenz", "Erases to transparency";
+    EraserBg, EraserBg, "E", "Hintergrund-Radiergummi", "Background Eraser", "Löscht die Farbe unter der Pinselmitte", "Erases the color under the brush center";
     EraserMagic, EraserMagic, "E", "Magischer Radiergummi", "Magic Eraser", "Klick löscht ähnliche Farben", "Click erases similar colors";
     Gradient, Gradient, "G", "Verlauf", "Gradient", "Vom Anfang zum Ende ziehen, Umschalt rastet auf 45°", "Drag from start to end, Shift snaps to 45°";
     Bucket, Bucket, "G", "Füllwerkzeug", "Paint Bucket", "Klick füllt ähnliche Farben", "Click fills similar colors";
@@ -75,17 +88,17 @@ tools! {
 pub const GROUPS: &[&[Tool]] = {
     use Tool::*;
     &[
-        &[Move],
+        &[Move, Artboard],
         &[MarqueeRect, MarqueeEllipse, MarqueeRow, MarqueeCol],
         &[Lasso, LassoPoly, LassoMagnet],
-        &[QuickSelect, Wand],
-        &[Crop],
-        &[Eyedropper, Ruler],
-        &[SpotHeal, Heal, RedEye],
-        &[Brush, Pencil, ColorReplace],
-        &[Stamp],
+        &[QuickSelect, ObjectSelect, Wand],
+        &[Crop, PerspCrop, Slice],
+        &[Eyedropper, Ruler, Note, Count],
+        &[SpotHeal, Heal, Patch, ContentMove, RedEye],
+        &[Brush, Pencil, ColorReplace, Mixer],
+        &[Stamp, PatternStamp],
         &[HistoryBrush],
-        &[Eraser, EraserMagic],
+        &[Eraser, EraserBg, EraserMagic],
         &[Gradient, Bucket],
         &[Blur, Sharpen, Smudge],
         &[Dodge, Burn, Sponge],
@@ -103,7 +116,7 @@ pub const BREAKS: &[usize] = &[0, 3, 5, 13, 17];
 impl Tool {
     pub fn paints(self) -> bool {
         use Tool::*;
-        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Stamp | HistoryBrush | Eraser | Blur | Sharpen | Smudge | Dodge | Burn | Sponge)
+        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Stamp | PatternStamp | HistoryBrush | Eraser | EraserBg | Blur | Sharpen | Smudge | Dodge | Burn | Sponge)
     }
     pub fn has_brush(self) -> bool {
         self.paints() || self == Tool::QuickSelect
@@ -114,7 +127,7 @@ impl Tool {
     }
     pub fn selects(self) -> bool {
         use Tool::*;
-        matches!(self, MarqueeRect | MarqueeEllipse | MarqueeRow | MarqueeCol | Lasso | LassoPoly | LassoMagnet | QuickSelect | Wand)
+        matches!(self, MarqueeRect | MarqueeEllipse | MarqueeRow | MarqueeCol | Lasso | LassoPoly | LassoMagnet | QuickSelect | ObjectSelect | Wand)
     }
 }
 
@@ -167,6 +180,27 @@ pub struct ToolOpts {
     pub sides: u32,
     pub star_points: u32,
     pub star_inner: f32,
+    /// Objektauswahl mit Lasso statt Rahmen.
+    pub object_lasso: bool,
+    /// Ausbessern: Die Auswahl ist die gute Stelle und wird auf den Fehler gezogen.
+    pub patch_target: bool,
+    /// Inhaltsbasiert verschieben: Der Gegenstand bleibt auch am alten Ort.
+    pub move_extend: bool,
+    /// Platz in der Mustersammlung.
+    pub pattern: usize,
+    /// Mischpinsel: Nässe, Farbauftrag und Mischung.
+    pub mixer: [f32; 3],
+    pub bg_tolerance: f32,
+    pub bg_sample: Sampling,
+    pub bg_contiguous: bool,
+    /// Vordergrundfarbe vor dem Hintergrund-Radiergummi schützen.
+    pub bg_protect: bool,
+    /// Zielgröße beim perspektivischen Freistellen, 0 ist automatisch.
+    pub persp_size: [f32; 2],
+    pub board_color: Option<[u8; 4]>,
+    pub area_format: Format,
+    /// Verrechnung neuer Formen und Pfade mit dem Bestehenden.
+    pub path_op: Option<BoolOp>,
 }
 
 impl Default for ToolOpts {
@@ -179,6 +213,9 @@ impl Default for ToolOpts {
         brushes.insert(Tool::Eraser, b(40.0, 0.8, 1.0, 1.0));
         brushes.insert(Tool::Stamp, b(50.0, 0.4, 1.0, 1.0));
         brushes.insert(Tool::Heal, b(40.0, 0.6, 1.0, 1.0));
+        brushes.insert(Tool::PatternStamp, b(80.0, 0.6, 1.0, 1.0));
+        brushes.insert(Tool::Mixer, b(40.0, 0.6, 1.0, 1.0));
+        brushes.insert(Tool::EraserBg, b(60.0, 1.0, 1.0, 1.0));
         brushes.insert(Tool::SpotHeal, b(30.0, 0.8, 1.0, 1.0));
         brushes.insert(Tool::HistoryBrush, b(50.0, 0.4, 1.0, 1.0));
         for t in [Tool::Blur, Tool::Sharpen, Tool::Smudge] {
@@ -222,10 +259,61 @@ impl Default for ToolOpts {
             sides: 6,
             star_points: 5,
             star_inner: 0.45,
+            object_lasso: false,
+            patch_target: false,
+            move_extend: false,
+            pattern: 0,
+            mixer: [0.5, 0.75, 0.5],
+            bg_tolerance: 0.2,
+            bg_sample: Sampling::Continuous,
+            bg_contiguous: true,
+            bg_protect: false,
+            persp_size: [0.0; 2],
+            board_color: Some([255; 4]),
+            area_format: Format::Png,
+            path_op: None,
         }
     }
 }
+/// Einstellungen der Malwerkzeuge neben der Pinselspitze, wie sie Aktionen festhalten.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PaintSet {
+    pub tone: Tone,
+    pub saturate: bool,
+    pub aligned: bool,
+    pub all_layers: bool,
+    pub pattern: usize,
+    pub mixer: [f32; 3],
+    pub bg_tolerance: f32,
+    pub bg_sample: Sampling,
+    pub bg_contiguous: bool,
+    pub bg_protect: bool,
+}
+impl Default for PaintSet {
+    fn default() -> Self {
+        ToolOpts::default().paint_set()
+    }
+}
 impl ToolOpts {
+    pub fn paint_set(&self) -> PaintSet {
+        PaintSet {
+            tone: self.tone,
+            saturate: self.saturate,
+            aligned: self.aligned,
+            all_layers: self.all_layers,
+            pattern: self.pattern,
+            mixer: self.mixer,
+            bg_tolerance: self.bg_tolerance,
+            bg_sample: self.bg_sample,
+            bg_contiguous: self.bg_contiguous,
+            bg_protect: self.bg_protect,
+        }
+    }
+    pub fn use_paint_set(&mut self, s: &PaintSet) {
+        (self.tone, self.saturate, self.aligned, self.all_layers, self.pattern) = (s.tone, s.saturate, s.aligned, s.all_layers, s.pattern);
+        (self.mixer, self.bg_tolerance, self.bg_sample, self.bg_contiguous, self.bg_protect) = (s.mixer, s.bg_tolerance, s.bg_sample, s.bg_contiguous, s.bg_protect);
+    }
     pub fn brush(&self, t: Tool) -> Brush {
         self.brushes.get(&t).cloned().unwrap_or_default()
     }

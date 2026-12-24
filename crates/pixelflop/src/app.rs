@@ -69,8 +69,12 @@ pub struct App {
     pub act: Act,
     pub xf: Option<Transform>,
     pub crop: Option<Crop>,
+    pub warp: Option<crate::forms::WarpMode>,
+    pub x: crate::extras::Extras,
     pub text: Option<LayerId>,
     pub text_focus: bool,
+    /// Im Eingabefeld markierte Zeichen; Formate gelten dann nur dort.
+    pub text_sel: Option<(usize, usize)>,
     /// Quelle für Kopierstempel und Reparaturpinsel, dazu der Versatz des ersten Strichs.
     pub clone_from: Option<[f32; 2]>,
     pub clone_off: Option<[f32; 2]>,
@@ -90,6 +94,8 @@ pub struct App {
     pub last_filter: Option<(String, Vec<f32>)>,
     pub ui: UiState,
     pub upd: Updater,
+    /// Grafikkarte zum Zusammenrechnen der Ebenen, falls sie sich eignet.
+    pub gpu: Option<Arc<crate::gpu::Gpu>>,
     pub busy: Vec<String>,
     /// Darf das Fenster ohne weitere Rückfrage schließen?
     pub quit: bool,
@@ -126,8 +132,11 @@ impl App {
             act: Act::None,
             xf: None,
             crop: None,
+            warp: None,
+            x: Default::default(),
             text: None,
             text_focus: false,
+            text_sel: None,
             clone_from: None,
             clone_off: None,
             last_paint: None,
@@ -143,6 +152,7 @@ impl App {
             last_filter: None,
             ui: UiState::default(),
             upd: Updater::default(),
+            gpu: None,
             busy: vec![],
             quit: false,
             last_autosave: 0.0,
@@ -155,6 +165,15 @@ impl App {
         }
     }
 
+    /// Nutzt die Grafikkarte des Fensters auch zum Rechnen.
+    pub fn use_gpu(&mut self, r: Option<&eframe::egui_wgpu::RenderState>) {
+        self.gpu = r.and_then(crate::gpu::Gpu::new);
+    }
+    /// Der Rechenweg für neue Dokumente nach den Einstellungen.
+    pub fn compositor(&self) -> Arc<Compositor> {
+        let fast = self.gpu.clone().filter(|_| self.set.gpu).map(|g| g as Arc<dyn pixelflop_core::compose::Accelerator>);
+        Arc::new(Compositor::with(fast))
+    }
     /// Start mit Dateien von der Befehlszeile, Wiederherstellung und Updateprüfung.
     pub fn start(&mut self, files: Vec<PathBuf>) {
         self.offer_recovery();
@@ -243,10 +262,14 @@ impl App {
         if self.xf.is_some() {
             self.commit_transform();
         }
+        if self.warp.is_some() {
+            self.commit_warp();
+        }
         if self.text.is_some() {
             self.end_text();
         }
         self.crop = None;
+        self.x.persp = None;
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
@@ -297,6 +320,12 @@ impl App {
             }
             f(self);
         }
+    }
+
+    /// Bringt Hintergrundarbeit und Aktionen voran, auch ohne Fenster.
+    pub fn pump(&mut self) {
+        self.drain();
+        self.actions_tick();
     }
 
     fn window_title(&self) -> String {
@@ -355,8 +384,7 @@ impl eframe::App for App {
         if theme::tk().bg != theme::Tokens::of(self.set.theme).bg {
             theme::apply(&ctx, self.set.theme);
         }
-        self.drain();
-        self.actions_tick();
+        self.pump();
         self.drops();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);

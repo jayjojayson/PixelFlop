@@ -11,4 +11,4 @@ Terminal=false
 Categories=Graphics;2DGraphics;RasterGraphics;
 Keywords=photo;image;layers;Foto;Bild;Ebenen;
 StartupWMClass=pixelflop
-MimeType=application/x-pixelflop;image/vnd.adobe.photoshop;image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;image/vnd.microsoft.icon;
+MimeType=application/x-pixelflop;image/x-psd;image/openraster;application/x-krita;image/x-xcf;image/x-exr;image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;image/vnd.microsoft.icon;

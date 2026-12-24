@@ -1,8 +1,16 @@
 //! Dateiformate.
 
 pub mod flat;
+pub mod kra;
+pub mod ora;
+pub mod pdf;
+pub mod pdn;
+mod plain;
 pub mod project;
 pub mod psd;
+pub mod tiff;
+pub mod xcf;
+pub mod zip;
 
 use crate::document::Document;
 use std::io::Write;
@@ -47,7 +55,7 @@ impl From<std::io::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub const OPEN_EXT: &[&str] = &[
-    "pixelflop", "psd", "psb", "png", "jpg", "jpeg", "jfif", "webp", "tif", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "pbm", "pgm",
+    "pixelflop", "psd", "psb", "ora", "kra", "xcf", "pdn", "png", "jpg", "jpeg", "jfif", "webp", "tif", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "pbm", "pgm",
     "ppm", "hdr", "exr", "dds", "ff", "svg",
 ];
 
@@ -60,20 +68,30 @@ pub struct Opened {
 pub enum Note {
     TextAsPixels,
     AdjustmentsSkipped,
-    ReducedTo16Bit,
+    DuotoneAsGray,
     EffectsSkipped,
     StylesNotSaved,
     AdjustmentsNotSaved,
+    StylesBaked,
+    ShapesAsPixels,
+    Merged,
+    BlendChanged,
+    LayersSkipped,
 }
 impl Note {
     pub fn text(self, de: bool) -> &'static str {
         let (d, e) = match self {
             Note::TextAsPixels => ("Text und Formen wurden als Pixel übernommen.", "Text and shapes were imported as pixels."),
+            Note::StylesBaked => ("Ebenenstile sind fest in die Pixel eingerechnet.", "Layer styles are baked into the pixels."),
+            Note::ShapesAsPixels => ("Text, Formen und Smartobjekte sind als Pixel gespeichert.", "Text, shapes and smart objects are saved as pixels."),
+            Note::Merged => ("Gruppen mit Maske oder Stil sind zu einer Ebene zusammengefasst.", "Groups with a mask or style are merged into one layer."),
+            Note::BlendChanged => ("Einige Mischmodi gibt es auf der anderen Seite nicht genau so.", "Some blend modes have no exact match."),
+            Note::LayersSkipped => ("Einige Ebenen (etwa Vektor-, Filter- oder verknüpfte Ebenen) wurden nicht übernommen.", "Some layers (such as vector, filter or linked layers) were not imported."),
             Note::AdjustmentsSkipped => ("Einstellungsebenen aus der PSD wurden nicht übernommen.", "Adjustment layers in the PSD were not imported."),
-            Note::ReducedTo16Bit => ("Das HDR-Bild wurde auf 16 Bit je Kanal umgerechnet, Werte über Weiß wurden begrenzt.", "The HDR image was converted to 16 bits per channel; values above white were clipped."),
+            Note::DuotoneAsGray => ("PSD-Dateien geben Duplex nur als Graustufen weiter, ohne die Druckfarben.", "PSD files pass duotones on as grayscale only, without the inks."),
             Note::EffectsSkipped => ("Ebenenstile aus der PSD wurden nicht übernommen.", "Layer styles in the PSD were not imported."),
             Note::StylesNotSaved => ("Ebenenstile sind in der PSD nur im Gesamtbild enthalten, nicht je Ebene.", "Layer styles are only in the PSD's merged image, not per layer."),
-            Note::AdjustmentsNotSaved => ("Einstellungsebenen sind in der PSD nur im Gesamtbild enthalten.", "Adjustment layers are only in the PSD's merged image."),
+            Note::AdjustmentsNotSaved => ("Einstellungsebenen sind nur im Gesamtbild enthalten.", "Adjustment layers are only in the merged image."),
         };
         if de { d } else { e }
     }
@@ -96,6 +114,20 @@ pub fn open_bytes(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
     }
     if data.starts_with(b"8BPS") {
         return psd::decode(data, name);
+    }
+    if data.starts_with(xcf::MAGIC) {
+        return xcf::decode(data, name);
+    }
+    if data.starts_with(pdn::MAGIC) {
+        return pdn::decode(data);
+    }
+    if data.starts_with(b"PK\x03\x04") {
+        let z = zip::Archive::open(data)?;
+        return match z.get("mimetype").as_deref().map(<[u8]>::trim_ascii) {
+            Some(ora::MIME) => ora::decode(&z, name),
+            Some(kra::MIME | b"application/x-kra") => kra::decode(&z, name),
+            _ => Err(Error::Unsupported("ZIP".into())),
+        };
     }
     if ext == "svg" || data.starts_with(b"<svg") || data.starts_with(b"<?xml") {
         return Ok(Opened { doc: flat::open_svg(data, name)?, notes: vec![] });

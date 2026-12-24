@@ -152,27 +152,17 @@ impl Tokens {
                 lines: false,
                 ..dark
             },
-            // Dasselbe reduzierte Konzept in Dunkel: neutrale Grautöne, heller Akzent, fast ohne Linien.
+            // Dasselbe reduzierte Konzept in den Grautönen von „Dark“: heller Akzent, fast ohne Linien.
             Theme::LiteDark => Tokens {
-                bg: c(0x1f1f1f),
-                panel: c(0x2a2a2a),
-                panel2: c(0x303030),
-                panel3: c(0x3a3a3a),
-                border: c(0x363636),
-                border2: c(0x505050),
-                text: c(0xe9e9e7),
-                muted: c(0xa8a8a5),
                 accent: c(0xdededb),
                 accent2: c(0xffffff),
                 soft: soft(0xffffff, 30),
                 danger: c(0xff7a70),
                 ok: c(0x6fcf9f),
-                bar1: c(0x2a2a2a),
-                bar2: c(0x2a2a2a),
-                view1: c(0x1b1b1b),
-                view2: c(0x1b1b1b),
-                check1: c(0x3a3a3a),
-                check2: c(0x474747),
+                bar1: dark.panel,
+                bar2: dark.panel,
+                view1: dark.view1,
+                view2: dark.view1,
                 radius: 4,
                 density: 0.86,
                 lines: false,
@@ -217,6 +207,14 @@ thread_local! {
 }
 pub fn tk() -> Tokens {
     CURRENT.with(|c| c.get())
+}
+
+/// Sucht für Zeichen, die der Oberflächenschrift fehlen, eine installierte Schrift.
+fn other_scripts(r: &epaint::text::FallbackRequest<'_>) -> Option<epaint::text::FontInsert> {
+    let c = r.cluster.chars().next()?;
+    let (data, index) = pixelflop_core::text::font_for(c)?;
+    let data = FontData { index, ..FontData::from_owned(data) };
+    Some(epaint::text::FontInsert::new(&format!("script-{:x}", c as u32), data, vec![]))
 }
 
 pub fn semibold(size: f32) -> FontId {
@@ -325,4 +323,6 @@ pub fn fonts(ctx: &Context) {
     }
     f.families.insert(FontFamily::Name("semibold".into()), semi);
     ctx.set_fonts(f);
+    ctx.set_font_providers(vec![Arc::new(other_scripts)]);
+    ctx.set_missing_glyph_policy(epaint::text::MissingGlyphPolicy::Tofu);
 }

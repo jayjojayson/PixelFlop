@@ -546,7 +546,7 @@ fn project_round_trip() {
     d.insert_above_active(Layer::raster("s", colorful(20, 20), 30, 20));
     d.to_smart(&Compositor::default());
     d.selection = Some(Arc::new(selection::rect(64, 48, IRect::new(1, 2, 9, 9))));
-    d.channels.push(Channel { name: "A1".into(), data: Arc::new(Mask::new(64, 48, 77)) });
+    d.channels.push(Channel { name: "A1".into(), spot: None, data: Arc::new(Mask::new(64, 48, 77)) });
     let v = project::encode(&d).unwrap();
     let e = project::decode(&v).unwrap();
     assert_eq!(flat(&d), flat(&e));
@@ -586,7 +586,7 @@ fn reads_projects_from_the_html_version() {
 fn psd_round_trip() {
     let d = rich_doc();
     let c = Compositor::default();
-    let (v, notes) = psd::encode(&d, &c).unwrap();
+    let (v, notes) = psd::encode(&d, &c, false).unwrap();
     assert!(notes.is_empty());
     let e = psd::decode(&v, "x").unwrap().doc;
     assert_eq!(e.dpi, 300.0);
@@ -612,7 +612,11 @@ fn flat_formats_round_trip() {
         if matches!(f, flat::Format::Png | flat::Format::Jpeg) {
             assert_eq!(o.dpi, 300.0);
         }
-        if !matches!(f, flat::Format::Jpeg | flat::Format::Gif) {
+        if f.only_float() {
+            let q = &o.layers[0].pixels;
+            assert_eq!(o.depth, 32);
+            assert!((0..30).all(|y| (0..40).all(|x| close(q.px(x, y), p.px(x, y), if f == flat::Format::Hdr { 16.0 } else { 0.1 }))), "{}", f.name());
+        } else if !matches!(f, flat::Format::Jpeg | flat::Format::Gif) {
             assert_eq!(*o.layers[0].pixels, p, "{}", f.name());
         }
     }
@@ -673,10 +677,10 @@ fn sixteen_bit_survives_compositing_and_files() {
         let o = flat::open(&v, "", "x").unwrap();
         assert_eq!(o.doc.depth, 16, "{f:?}");
         assert_eq!(o.doc.layers[0].pixels.to_u16(), src.to_u16(), "{f:?}");
-        let v = flat::encode(&src, &d.color, &flat::ExportOptions { format: f, deep: false, ..Default::default() }).unwrap();
+        let v = flat::encode(&src, &d.color, &flat::ExportOptions { format: f, depth: 8, ..Default::default() }).unwrap();
         assert_eq!(flat::open(&v, "", "x").unwrap().doc.depth, 8);
     }
-    let (v, _) = psd::encode(&d, &c).unwrap();
+    let (v, _) = psd::encode(&d, &c, false).unwrap();
     let o = psd::decode(&v, "x").unwrap().doc;
     assert_eq!((o.depth, o.layers[0].pixels.to_u16()), (16, src.to_u16()));
     let v = project::encode(&d).unwrap();
@@ -733,7 +737,7 @@ fn cmyk_document_round_trip() {
     };
     for depth in [8, 16] {
         d.set_depth(depth);
-        let o = psd::decode(&psd::encode(&d, &c).unwrap().0, "x").unwrap().doc;
+        let o = psd::decode(&psd::encode(&d, &c, false).unwrap().0, "x").unwrap().doc;
         assert_eq!((o.color.mode, o.depth), (Mode::Cmyk, depth));
         assert_eq!(o.color.profile().id(), color::coated().id());
         same(&c.flatten(&o), &flat_px, 0.01, "psd");
@@ -804,6 +808,157 @@ fn every_filter_and_mode_runs_in_deep_cmyk() {
     }
 }
 
+/// Zwei Ebenen, Gruppe, Maske und Alphakanal in jedem Farbmodus.
+fn layered(mode: Mode, depth: u8) -> Document {
+    let mut d = doc_of(picture());
+    let mut top = Layer::raster("Oben", PixelBuf::filled(20, 12, [200, 60, 40, 255]), 10, 9);
+    top.opacity = 0.6;
+    top.mask = Some(LayerMask { x: 10, y: 9, outside: 0, enabled: true, linked: true, data: Arc::new(Mask::new(20, 12, 180)) });
+    d.layers.push(Layer::group("Gruppe", vec![top]));
+    d.set_depth(16);
+    if mode != Mode::Rgb {
+        d.convert_profile(color::default_for(mode), Intent::Perceptual);
+    }
+    d.set_depth(depth);
+    d
+}
+
+#[test]
+fn every_mode_survives_files() {
+    let c = Compositor::default();
+    for (mode, depths) in [(Mode::Rgb, &[8, 16, 32][..]), (Mode::Gray, &[8, 16, 32]), (Mode::Lab, &[8, 16]), (Mode::Cmyk, &[8, 16])] {
+        for depth in depths {
+            let mut d = layered(mode, *depth);
+            d.channels.push(Channel { name: "Gold ä".into(), spot: Some(Spot { color: [200, 160, 40], solidity: 0.5 }), data: Arc::new(Mask::new(64, 48, 90)) });
+            d.channels.push(Channel { name: "Auswahl".into(), spot: None, data: Arc::new(Mask::new(64, 48, 33)) });
+            let want = c.view(&d, d.rect(), &Proof::default());
+            let what = format!("{mode:?} {depth}");
+            let same = |o: &Document, t: f32, what: String| {
+                assert_eq!((o.color.mode, o.depth), (mode, *depth), "{what}");
+                assert_eq!(o.all_layers().len(), 3, "{what}");
+                let mut o = o.clone();
+                if o.channels.is_empty() {
+                    o.channels = d.channels.clone();
+                }
+                let got = c.view(&o, o.rect(), &Proof::default());
+                for (x, y) in [(2, 2), (20, 12), (50, 40)] {
+                    assert!(close(want.px(x, y), got.px(x, y), t), "{what} {:?} {:?}", want.px(x, y), got.px(x, y));
+                }
+            };
+            for big in [false, true] {
+                let o = psd::decode(&psd::encode(&d, &c, big).unwrap().0, "x").unwrap().doc;
+                assert_eq!(o.channels.iter().map(|c| (c.name.as_str(), c.spot, c.data.data[7])).collect::<Vec<_>>(), d.channels.iter().map(|c| (c.name.as_str(), c.spot, c.data.data[7])).collect::<Vec<_>>());
+                same(&o, 1.0, format!("psd {big} {what}"));
+            }
+            let o = project::decode(&project::encode(&d).unwrap()).unwrap();
+            same(&o, 0.0, format!("projekt {what}"));
+            let v = flat::encode_layered(&d, &c).unwrap().0;
+            same(&flat::open(&v, "", "x").unwrap().doc, 1.0, format!("tiff {what}"));
+            for n in (0..v.len()).step_by(v.len() / 60 + 1) {
+                let _ = flat::open(&v[..n], "tif", "x");
+                let mut b = v.clone();
+                b[n] ^= 0xff;
+                let _ = flat::open(&b, "tif", "x");
+            }
+        }
+    }
+}
+
+#[test]
+fn lab_keeps_colors_and_blends_like_rgb() {
+    let c = Compositor::default();
+    let mut d = doc_of(picture());
+    d.layers.push(Layer::raster("b", PixelBuf::filled(64, 48, [120, 200, 90, 255]), 0, 0));
+    for blend in [BlendMode::Normal, BlendMode::Multiply, BlendMode::Luminosity] {
+        d.layers[1].blend = blend;
+        let rgb = c.view(&d, d.rect(), &Proof::default());
+        let mut l = d.clone();
+        l.set_depth(16);
+        l.convert_profile(color::default_for(Mode::Lab), Intent::Perceptual);
+        assert!(l.color.is_lab() && l.layers[0].pixels.lab);
+        let lab = c.view(&l, l.rect(), &Proof::default());
+        // Gemischt wird in einem größeren RGB-Raum, deshalb der Spielraum.
+        let t = if blend == BlendMode::Normal { 1.0 } else { 30.0 };
+        assert!(close(rgb.px(30, 20), lab.px(30, 20), t), "{blend:?} {:?} {:?}", rgb.px(30, 20), lab.px(30, 20));
+    }
+    d.convert_profile(color::default_for(Mode::Lab), Intent::Perceptual);
+    let white = d.color.tint([255; 4]).px;
+    assert!(close(white, [255.0, 128.0, 128.0, 255.0], 0.6), "{white:?}");
+    let before = c.flatten(&d);
+    d.adjust_active(&Adjustment::Invert);
+    d.settle();
+    d.adjust_active(&Adjustment::Invert);
+    d.settle();
+    assert!(close(before.px(30, 20), c.flatten(&d).px(30, 20), 3.0));
+}
+
+#[test]
+fn gray_and_duotone() {
+    let c = Compositor::default();
+    let mut d = layered(Mode::Gray, 8);
+    assert!(c.flatten(&d).is_grey());
+    // Farbige Pinselstriche und Filter bleiben grau.
+    d.select_layer(d.layers[0].id);
+    d.fill_active([255, 0, 0, 255], 1.0);
+    d.settle();
+    assert!(d.layers[0].pixels.is_grey());
+    for f in [flat::Format::Png, flat::Format::Jpeg, flat::Format::Tiff] {
+        let v = flat::encode(&c.flatten(&d), &d.color, &flat::ExportOptions { format: f, ..Default::default() }).unwrap();
+        assert_eq!(flat::open(&v, "", "x").unwrap().doc.color.mode, Mode::Gray, "{f:?}");
+    }
+    d.set_duotone(vec![color::DuoInk::new("Schwarz", [0, 0, 0]), color::DuoInk::new("Gold", [220, 170, 60])]);
+    let v = c.view(&d, d.rect(), &Proof::default()).px(50, 40);
+    assert!(v[0] > v[2] + 5.0, "{v:?}");
+    let o = project::decode(&project::encode(&d).unwrap()).unwrap();
+    assert_eq!(o.color.duo, d.color.duo);
+    d.convert_profile(color::srgb(), Intent::Perceptual);
+    assert!(close(c.flatten(&d).px(50, 40), v, 3.0), "{:?} {v:?}", c.flatten(&d).px(50, 40));
+}
+
+#[test]
+fn multichannel_splits_and_joins() {
+    let c = Compositor::default();
+    let mut d = layered(Mode::Cmyk, 8);
+    let want = c.view(&d, d.rect(), &Proof::default());
+    d.to_multichannel(&c, ["Cyan", "Magenta", "Gelb", "Schwarz", "Hintergrund"]);
+    assert_eq!((d.color.mode, d.channels.len(), d.layers.len()), (Mode::Multichannel, 4, 1));
+    let got = c.view(&d, d.rect(), &Proof::default());
+    assert!(close(want.px(50, 40), got.px(50, 40), 40.0), "{:?} {:?}", want.px(50, 40), got.px(50, 40));
+    let o = psd::decode(&psd::encode(&d, &c, false).unwrap().0, "x").unwrap().doc;
+    assert_eq!((o.color.mode, o.channels.len()), (Mode::Multichannel, 4));
+    assert!(close(c.view(&o, o.rect(), &Proof::default()).px(50, 40), got.px(50, 40), 1.0));
+    d.from_multichannel(&c, color::srgb(), "Bild");
+    assert_eq!((d.color.mode, d.channels.len()), (Mode::Rgb, 0));
+    assert!(close(c.flatten(&d).px(50, 40), got.px(50, 40), 1.0));
+}
+
+#[test]
+fn hdr_values_above_white() {
+    let c = Compositor::default();
+    let f: Vec<f32> = (0..64 * 4).flat_map(|i| { let v = (i % 64) as f32 * 20.0; [v, v * 0.5, 100.0, 255.0] }).collect();
+    let mut d = doc_of(PixelBuf::from_f32(64, 4, &f).unwrap());
+    d.depth = 32;
+    d.settle();
+    assert_eq!(c.flatten(&d).px(60, 2)[0], 1200.0);
+    d.adjust_active(&Adjustment::Exposure { exposure: -4.0, offset: 0.0, gamma: 1.0 });
+    let v = d.layers[0].pixels.px(60, 2);
+    assert!(v[0] < 400.0 && v[0] > 200.0, "{v:?}");
+    d.adjust_active(&Adjustment::Exposure { exposure: 4.0, offset: 0.0, gamma: 1.0 });
+    assert!((d.layers[0].pixels.px(60, 2)[0] - 1200.0).abs() < 2.0);
+    for f in [flat::Format::Exr, flat::Format::Hdr, flat::Format::Tiff] {
+        let v = flat::encode(&c.flatten(&d), &d.color, &flat::ExportOptions { format: f, ..Default::default() }).unwrap();
+        let o = flat::open(&v, "", "x").unwrap().doc;
+        assert_eq!(o.depth, 32);
+        assert!((o.layers[0].pixels.px(60, 2)[0] - 1200.0).abs() < 8.0, "{f:?} {:?}", o.layers[0].pixels.px(60, 2));
+    }
+    let mut soft = d.clone();
+    soft.tone_down(16, Tonemap::Compress { stops: 0.0 });
+    let q = &soft.layers[0].pixels;
+    assert!(q.depth() == 16 && q.px(40, 1)[0] < q.px(60, 1)[0] && q.px(63, 1)[0] <= 255.0, "{:?} {:?}", q.px(40, 1), q.px(60, 1));
+    d.set_depth(8);
+    assert_eq!(d.layers[0].pixels.px(60, 2)[0], 255.0);
+}
+
 /// Schreibt Beispieldateien zum Gegenprüfen mit anderen Programmen.
 #[test]
 #[ignore = "braucht PIXELFLOP_SAMPLES"]
@@ -815,12 +970,24 @@ fn write_samples() {
         d.convert_profile(p, Intent::Perceptual);
         for depth in [8, 16] {
             d.set_depth(depth);
-            std::fs::write(dir.join(format!("{name}{depth}.psd")), psd::encode(&d, &c).unwrap().0).unwrap();
+            std::fs::write(dir.join(format!("{name}{depth}.psd")), psd::encode(&d, &c, false).unwrap().0).unwrap();
             for f in [flat::Format::Tiff, flat::Format::Jpeg, flat::Format::Png] {
                 let v = flat::encode(&c.flatten(&d), &d.color, &flat::ExportOptions { format: f, ..Default::default() }).unwrap();
                 std::fs::write(dir.join(format!("{name}{depth}.{}", f.ext())), v).unwrap();
             }
         }
         std::fs::write(dir.join(format!("{name}-soll.png")), flat::encode(&c.view(&d, d.rect(), &Proof::default()), &Default::default(), &Default::default()).unwrap()).unwrap();
+    }
+    for (name, mode, depth) in [("lab", Mode::Lab, 8), ("lab", Mode::Lab, 16), ("gray", Mode::Gray, 8), ("gray", Mode::Gray, 16), ("gray", Mode::Gray, 32), ("float", Mode::Rgb, 32)] {
+        let mut d = doc_of(picture());
+        d.set_depth(depth);
+        if mode != Mode::Rgb {
+            d.convert_profile(color::default_for(mode), Intent::Perceptual);
+        }
+        std::fs::write(dir.join(format!("{name}{depth}.psd")), psd::encode(&d, &c, false).unwrap().0).unwrap();
+        std::fs::write(dir.join(format!("{name}{depth}.psb")), psd::encode(&d, &c, true).unwrap().0).unwrap();
+        let v = flat::encode(&c.flatten(&d), &d.color, &flat::ExportOptions { format: flat::Format::Tiff, depth, ..Default::default() }).unwrap();
+        std::fs::write(dir.join(format!("{name}{depth}.tif")), v).unwrap();
+        std::fs::write(dir.join(format!("{name}{depth}-soll.png")), flat::encode(&c.view(&d, d.rect(), &Proof::default()), &Default::default(), &Default::default()).unwrap()).unwrap();
     }
 }

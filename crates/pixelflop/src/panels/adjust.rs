@@ -113,7 +113,7 @@ fn levels_ui(ui: &mut Ui, l: &mut LevelsChannel, hist: Option<&Hist>, ch: usize)
     changed
 }
 
-fn curve_ui(ui: &mut Ui, pts: &mut Vec<[f32; 2]>, hist: Option<&Hist>, ch: usize) -> bool {
+pub fn curve_ui(ui: &mut Ui, pts: &mut Vec<[f32; 2]>, hist: Option<&Hist>, ch: usize) -> bool {
     let k = tk();
     let side = ui.available_width().min(260.0);
     let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::click_and_drag());

@@ -21,4 +21,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers fonts-dejavu-core
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - name: Tests
+        shell: bash
+        run: |
+          set -o pipefail
+          # Fehlschläge auch als Hinweis am Lauf zeigen, nicht nur im Protokoll.
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee test.log || {
+            grep -A3 "panicked at" test.log | head -40 | tr '\n' ' ' | sed 's/^/::error title=Tests::/'
+            exit 1
+          }

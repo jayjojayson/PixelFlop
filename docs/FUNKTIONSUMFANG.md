@@ -25,19 +25,28 @@ Diese Seite sagt offen, was PixelFlop kann und was noch fehlt.
 | Oberfläche | Fünf Themes, Deutsch und Englisch, Befehlssuche, Hilfslinien, Raster, Lineale, Einrasten |
 | Sicherheit | Automatische Sicherung, Wiederherstellung nach Absturz, Rückfrage vor dem Schließen |
 
-## Fehlt
+### Seit 0.2.1
 
-| Bereich | Was fehlt |
+| Bereich | Umfang |
 |---|---|
-| Farbe | Kein Lab, Graustufen-, Duplex- oder Mehrkanalmodus, keine Volltonfarben, keine 32 Bit. HDR und EXR werden beim Öffnen auf 16 Bit umgerechnet |
+| Farbe | Lab, Graustufen, Duplex, Mehrkanal, 32 Bit je Kanal, Volltonfarben |
 | Werkzeuge | Objektauswahl, Zeichenflächen, Slices, perspektivisches Freistellen, Ausbessern, inhaltsbasiertes Verschieben, Mischpinsel, Hintergrund-Radiergummi, Musterstempel, Notiz, Zählung |
 | Pinsel | Struktur, dualer Pinsel, Farbeinstellungen, nasse Kanten, eigene Pinselspitzen |
-| Ebenen | Vektormasken, Verknüpfen, Verkrümmen |
-| Vektoren | Formen miteinander verrechnen, mehrere gespeicherte Pfade |
-| Text | Nur ein Format je Textebene, keine Schrift von rechts nach links |
-| Formate | Schreiben von mehrlagigem TIFF und PSB, OpenRaster, XCF, Krita, PDN |
-| Automatisierung | Pinselstriche in Aktionen, Kommandozeile, MCP-Schnittstelle, Drucken |
-| Leistung | Die Ebenen berechnet der Prozessor, nicht die Grafikkarte. Das Bild wird nur angezeigt über die Grafikkarte |
+| Ebenen und Vektoren | Vektormasken, Verknüpfen, Verkrümmen, Formen verrechnen, mehrere gespeicherte Pfade |
+| Text | Mehrere Formate je Textebene, Schrift von rechts nach links |
+| Formate | OpenRaster, XCF und Krita lesen und schreiben, PDN lesen, PSB und TIFF mit Ebenen schreiben, PDF ausgeben |
+| Automatisierung | Pinselstriche in Aktionen, Kommandozeile (`pixelflop help`), MCP-Server (`pixelflop mcp`), Drucken |
+| Leistung | Ebenen werden für die Anzeige auf der Grafikkarte zusammengerechnet, gespeichert wird das Ergebnis des Prozessors |
+
+Unter Windows heißt das Programm für die Kommandozeile `pixelflop-cli.exe`.
+
+## Fehlt oder ungeprüft
+
+- PDN lässt sich nur lesen, nicht schreiben.
+- Einstellungsebenen stehen in PSD-Dateien nur im zusammengerechneten Bild.
+- OpenRaster, XCF, Krita und PDN sind nicht mit den Ursprungsprogrammen gegengeprüft.
+- Drucken ist noch nicht mit einem echten Drucker geprüft.
+- PSD und TIFF sind in RGB, CMYK, Lab und Graustufen mit der Bildanzeige von macOS gegengeprüft, bei RGB und Graustufen auch mit 32 Bit.
 
 ## Bekannte Grenzen je System
 

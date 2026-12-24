@@ -62,16 +62,13 @@ pub fn render_style(l: &Layer, doc: IRect) -> StyleRender {
     if r.is_empty() {
         return out;
     }
+    let veil = l.veil();
     let mut shape = Mask::new(r.w() as u32, r.h() as u32, 0);
     for y in 0..r.h() {
         for x in 0..r.w() {
             let a = l.pixels.get(x + r.x0 - l.x, y + r.y0 - l.y)[3] as u32;
             if a > 0 {
-                let k = match &l.mask {
-                    Some(m) if m.enabled => m.at(x + r.x0, y + r.y0) as u32,
-                    _ => 255,
-                };
-                shape.set(x, y, (a * k / 255) as u8);
+                shape.set(x, y, (a as f32 * veil.at(x + r.x0, y + r.y0)) as u8);
             }
         }
     }

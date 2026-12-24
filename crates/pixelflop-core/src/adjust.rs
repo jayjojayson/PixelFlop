@@ -256,11 +256,21 @@ impl Adjustment {
     /// Wie `compile`, Farben werden für das Farbmodell des Dokuments übersetzt.
     pub fn compile_for(&self, setup: &ColorSetup) -> Compiled {
         use Adjustment::*;
+        if setup.is_lab() {
+            // In Lab rechnen Korrekturen in einem sehr großen RGB-Raum, sonst hätten sie keinen Sinn.
+            let mut a = self.clone();
+            a.map_colors(&|c| crate::color::tint_to_wide(setup.tint(c)).px.map(|v| (v + 0.5) as u8));
+            return Compiled::Lab(Box::new(a.compile()));
+        }
+        if setup.is_gray() {
+            return Compiled::Gray(Box::new(self.compile_for(&ColorSetup { hdr: setup.hdr, ..Default::default() })));
+        }
+        let hdr = setup.hdr;
         let lut3 = |f: &dyn Fn(usize, f32) -> f32| {
             let mut t = Box::new([[0f32; 256]; 4]);
             for (c, row) in t.iter_mut().enumerate() {
                 for (i, v) in row.iter_mut().enumerate() {
-                    *v = f(c, i as f32 / 255.0).clamp(0.0, 1.0);
+                    *v = f(c, i as f32 / 255.0).clamp(0.0, if hdr { f32::MAX } else { 1.0 });
                 }
             }
             Compiled::Lut(t)
@@ -287,6 +297,7 @@ impl Adjustment {
                 let l: Vec<[f32; 256]> = ch.iter().map(|p| curve_lut(p)).collect();
                 lut3(&|c, v| sample_lut(&l[0], l.get(c + 1).map_or(v, |k| sample_lut(k, v))))
             }
+            Exposure { .. } if hdr => Compiled::Direct(self.clone()),
             Exposure { exposure, offset, gamma } => {
                 let e = 2f32.powf(*exposure);
                 lut3(&|_, v| {
@@ -325,13 +336,18 @@ pub enum Compiled {
     /// Verlauf über die Helligkeit, dazu der Schwarzanteil bei CMYK.
     LumaMap(Vec<[f32; 3]>, Vec<[f32; 3]>),
     Direct(Adjustment),
+    /// Umweg über einen großen RGB-Raum.
+    Lab(Box<Compiled>),
+    /// Ergebnis ist immer grau.
+    Gray(Box<Compiled>),
 }
 
 #[inline]
 fn sample_lut(l: &[f32; 256], v: f32) -> f32 {
-    let x = v.clamp(0.0, 1.0) * 255.0;
-    let i = x as usize;
-    if i >= 255 { l[255] } else { l[i] + (l[i + 1] - l[i]) * (x - i as f32) }
+    let x = v.max(0.0) * 255.0;
+    // Über Weiß (nur 32 Bit) läuft die Kurve mit ihrer letzten Steigung weiter.
+    let i = (x as usize).min(254);
+    l[i] + (l[i + 1] - l[i]) * (x - i as f32)
 }
 
 impl Compiled {
@@ -340,7 +356,13 @@ impl Compiled {
         match self {
             Compiled::Lut(t) => [sample_lut(&t[0], c[0]), sample_lut(&t[1], c[1]), sample_lut(&t[2], c[2])],
             Compiled::LumaMap(t, _) => map_luma(t, lum(c)),
+            Compiled::Direct(Adjustment::Exposure { exposure, offset, gamma }) => {
+                let e = 2f32.powf(*exposure);
+                c.map(|v| crate::color::encode_srgb((crate::color::decode_srgb(v) * e + offset).max(0.0).powf(1.0 / gamma.max(0.01))))
+            }
             Compiled::Direct(a) => direct(a, c).map(|v| v.clamp(0.0, 1.0)),
+            Compiled::Lab(i) => crate::color::wide_to_lab(i.apply(crate::color::lab_to_wide(c))),
+            Compiled::Gray(i) => [lum(i.apply(c)); 3],
         }
     }
     /// Dasselbe für CMYK: `c` sind die umgekehrten Buntfarben, `k` das umgekehrte Schwarz.
@@ -349,6 +371,7 @@ impl Compiled {
         match self {
             Compiled::Lut(t) => (self.apply(c), sample_lut(&t[3], k)),
             Compiled::LumaMap(t, b) => (map_luma(t, lum(c) * k), map_luma(b, lum(c) * k)[0]),
+            Compiled::Lab(_) | Compiled::Gray(_) => (self.apply(c), k),
             Compiled::Direct(a) => {
                 let all = c.map(|v| v * k);
                 match a {
@@ -575,6 +598,9 @@ pub fn apply_compiled(p: &PixelBuf, c: &Compiled) -> PixelBuf {
 
 /// Histogramm: Rot, Grün, Blau, Luminanz.
 pub fn histogram(p: &PixelBuf, sel: Option<&Mask>) -> [[u32; 256]; 4] {
+    if p.lab {
+        return histogram(&crate::color::lab_as_wide(p), sel);
+    }
     let mut h = [[0u32; 256]; 4];
     let use_sel = sel.filter(|m| m.w == p.w && m.h == p.h);
     for (i, px) in p.data.chunks_exact(4).enumerate() {
@@ -664,6 +690,11 @@ pub fn equalize(p: &PixelBuf, sel: Option<&Mask>) -> Adjustment {
 
 /// Tiefen/Lichter: hellt dunkle Umgebungen auf und holt helle zurück.
 pub fn shadows_highlights(p: &PixelBuf, shadows: f32, highlights: f32, radius: f32) -> PixelBuf {
+    if p.lab {
+        let mut o = crate::color::wide_as_lab(&shadows_highlights(&crate::color::lab_as_wide(p), shadows, highlights, radius));
+        o.set_depth(p.depth());
+        return o;
+    }
     let m = Mask::from_luma(p).blur(radius);
     p.each(&|p| {
         let mut o = p.clone();

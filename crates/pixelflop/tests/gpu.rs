@@ -1,0 +1,250 @@
+//! Vergleicht die Grafikkarte mit dem Prozessor. Ohne geeignete Grafikkarte wird übersprungen.
+
+use egui_kittest::Harness;
+use pixelflop::app::App;
+use pixelflop::settings::Settings;
+use pixelflop_core::adjust::*;
+use pixelflop_core::blend::BlendMode;
+use pixelflop_core::buffer::*;
+use pixelflop_core::color::{self, Intent, Mode};
+use pixelflop_core::compose::{Accelerator, Compositor};
+use pixelflop_core::document::*;
+use std::sync::Arc;
+
+const W: u32 = 1100;
+const H: u32 = 800;
+
+fn gpu() -> Option<Arc<pixelflop::gpu::Gpu>> {
+    static DIR: std::sync::Once = std::sync::Once::new();
+    DIR.call_once(|| pixelflop::settings::use_home(std::env::temp_dir().join(format!("pixelflop-gpu-{}", std::process::id()))));
+    let h: Harness<'_, App> = Harness::builder().wgpu().build_eframe(|cc| {
+        let mut a = App::new(&cc.egui_ctx, Settings::default());
+        a.use_gpu(cc.wgpu_render_state.as_ref());
+        a
+    });
+    let g = h.state().gpu.clone();
+    if g.is_none() {
+        println!("Keine geeignete Grafikkarte, übersprungen.");
+    }
+    g
+}
+/// Buntes Bild mit Verläufen, harten Kanten und wechselnder Deckkraft.
+fn picture(w: u32, h: u32, seed: u32, clear: bool) -> PixelBuf {
+    let mut b = PixelBuf::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let n = (x / 7 * 31 + y / 5 * 17 + seed * 101).wrapping_mul(2_654_435_761) >> 24;
+            let a = if clear { (x * 255 / w + n / 4).min(255) } else { 255 };
+            let c = [(x * 255 / w) as u8, (y * 255 / h) as u8, n as u8, a as u8];
+            b.set(x as i32, y as i32, if seed % 2 == 1 { [c[2], c[0], c[1], c[3]] } else { c });
+        }
+    }
+    b
+}
+fn mask() -> LayerMask {
+    let mut m = Mask::new(500, 400, 0);
+    for y in 0..400 {
+        for x in 0..500 {
+            m.set(x, y, ((x + y) % 256) as u8);
+        }
+    }
+    LayerMask { x: 180, y: 160, outside: 200, enabled: true, linked: true, data: Arc::new(m) }
+}
+fn base() -> Document {
+    let mut d = Document::new(W, H, 72.0, None, "Leer");
+    d.layers = vec![Layer::raster("Grund", picture(W, H, 0, false), 0, 0), Layer::raster("Halb", picture(700, 600, 3, true), -40, 300)];
+    d
+}
+/// Anteil der Bildpunkte, die um mehr als `tol` Tonstufen abweichen, und größte Abweichung.
+fn compare(name: &str, d: &Document, g: &Arc<pixelflop::gpu::Gpu>, region: IRect) -> (f64, f32) {
+    let fast = Compositor::with(Some(g.clone() as Arc<dyn Accelerator>));
+    let a = Compositor::default().render(d, region);
+    let before = g.runs();
+    let b = fast.preview(d, region);
+    assert_eq!(g.runs(), before + 1, "{name}: nicht auf der Grafikkarte gerechnet");
+    assert_eq!((a.w, a.h, a.depth(), a.k.is_some()), (b.w, b.h, b.depth(), b.k.is_some()), "{name}");
+    let (mut bad, mut max) = (0u64, 0f32);
+    for y in 0..a.h as i32 {
+        for x in 0..a.w as i32 {
+            let (p, q) = (a.px(x, y), b.px(x, y));
+            let k = p[3].min(q[3]) / 255.0;
+            let mut e = (p[3] - q[3]).abs();
+            (0..3).for_each(|i| e = e.max((p[i] - q[i]).abs() * k));
+            e = e.max((a.black(x, y) - b.black(x, y)).abs() * k);
+            max = max.max(e);
+            bad += u64::from(e > 1.01);
+        }
+    }
+    (bad as f64 / (a.w as f64 * a.h as f64), max)
+}
+fn check(name: &str, d: &Document, g: &Arc<pixelflop::gpu::Gpu>, share: f64) {
+    let (bad, max) = compare(name, d, g, d.rect());
+    println!("{name}: größte Abweichung {max:.2}, Anteil über 1: {bad:.6}");
+    assert!(bad <= share, "{name}: {:.4} % weichen ab, bis zu {max}", bad * 100.0);
+}
+fn into(mut d: Document, mode: Mode, depth: u8) -> Document {
+    d.set_depth(depth);
+    if mode != Mode::Rgb {
+        d.convert_profile(color::default_for(mode), Intent::Relative);
+    }
+    d
+}
+
+/// Modi mit Sprungstellen kippen bei Gleichstand durch Rundung im letzten Bit.
+fn jumps(m: BlendMode) -> bool {
+    use BlendMode::*;
+    matches!(m, HardMix | DarkerColor | LighterColor | Hue | Saturation | Divide | ColorBurn | ColorDodge | VividLight)
+}
+
+#[test]
+fn every_blend_mode_matches_the_processor() {
+    let Some(g) = gpu() else { return };
+    for (mode, depth) in [(Mode::Rgb, 8), (Mode::Rgb, 16), (Mode::Cmyk, 8), (Mode::Lab, 16), (Mode::Gray, 8)] {
+        for m in BlendMode::ALL.iter().filter(|m| **m != BlendMode::PassThrough) {
+            let mut d = base();
+            let mut l = Layer::raster("Oben", picture(900, 700, 1, true), 90, 60);
+            (l.blend, l.opacity, l.fill, l.mask) = (*m, 0.8, 0.9, Some(mask()));
+            d.layers.push(l);
+            check(&format!("{mode:?} {depth} {m:?}"), &into(d, mode, depth), &g, if jumps(*m) { 0.004 } else { 0.0 });
+        }
+    }
+}
+
+fn adjustments() -> Vec<Adjustment> {
+    use Adjustment::*;
+    let mut sel = [[0.0; 4]; 9];
+    for (i, r) in sel.iter_mut().enumerate() {
+        *r = [i as f32 * 9.0 - 30.0, 25.0, -40.0, 12.0];
+    }
+    let hue = [[20.0, 15.0, -5.0], [40.0, -30.0, 10.0], [0.0; 3], [-25.0, 40.0, -10.0], [0.0; 3], [60.0, 10.0, 0.0], [0.0, -80.0, 20.0]];
+    let n = 5;
+    let cube = (0..n * n * n).map(|i| [(i / (n * n)) as f32 / 4.0, (i % n) as f32 / 4.0, 1.0 - (i / n % n) as f32 / 4.0]).collect();
+    let mut v = vec![
+        BrightnessContrast { brightness: 30.0, contrast: 40.0 },
+        Exposure { exposure: 0.7, offset: 0.02, gamma: 1.2 },
+        Vibrance { vibrance: 60.0, saturation: -20.0 },
+        HueSaturation { ranges: hue, colorize: false },
+        HueSaturation { ranges: hue, colorize: true },
+        ColorBalance { tones: [[30.0, -20.0, 10.0], [-15.0, 25.0, 40.0], [10.0, 0.0, -35.0]], preserve_luminosity: true },
+        BlackWhite { weights: [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], tint: None },
+        BlackWhite { weights: [10.0, 90.0, 40.0, 120.0, -20.0, 80.0], tint: Some([200, 150, 90]) },
+        PhotoFilter { color: [236, 138, 0], density: 45.0, preserve_luminosity: true },
+        ChannelMixer { rows: [[70.0, 20.0, 10.0, 5.0], [0.0, 100.0, -10.0, 0.0], [30.0, 0.0, 60.0, -5.0]], monochrome: false },
+        ChannelMixer { rows: [[40.0, 40.0, 20.0, 0.0]; 3], monochrome: true },
+        SelectiveColor { ranges: sel, absolute: false },
+        SelectiveColor { ranges: sel, absolute: true },
+        ColorLookup(Some(Arc::new(Lut3D { name: "Probe".into(), size: n, data: cube }))),
+    ];
+    v.extend(Adjustment::catalog().into_iter().filter(|a| matches!(a, Invert | Posterize { .. } | Threshold { .. } | GradientMap { .. } | ColorLookup(None))));
+    v
+}
+
+#[test]
+fn every_adjustment_matches_the_processor() {
+    let Some(g) = gpu() else { return };
+    for (mode, depth) in [(Mode::Rgb, 8), (Mode::Rgb, 32), (Mode::Cmyk, 16), (Mode::Lab, 8), (Mode::Gray, 16)] {
+        for (i, a) in adjustments().into_iter().enumerate() {
+            let mut d = base();
+            let name = format!("{mode:?} {depth} Korrektur {i} {}", format!("{a:?}").split([' ', '(']).next().unwrap());
+            let mut l = Layer::new("Korrektur", LayerKind::Adjustment(a));
+            (l.opacity, l.mask) = (0.85, Some(mask()));
+            if i % 3 == 2 {
+                l.blend = BlendMode::SoftLight;
+            }
+            d.layers.push(l);
+            check(&name, &into(d, mode, depth), &g, 0.004);
+        }
+    }
+}
+
+/// Gruppen, Schnittmasken, Zeichenfläche, Füllungen und Ebenenstile in einem Bild.
+fn nested() -> Document {
+    let mut d = base();
+    let mut inner = Layer::raster("Innen", picture(500, 500, 5, true), 250, 150);
+    inner.blend = BlendMode::Multiply;
+    let mut st = LayerStyle::default();
+    (st.drop_shadow.on, st.outer_glow.on, st.stroke.on, st.inner_shadow.on) = (true, true, true, true);
+    inner.style = Some(Box::new(st));
+    let mut clip = Layer::raster("Beschnitten", picture(400, 300, 7, true), 300, 250);
+    (clip.clip, clip.opacity, clip.blend) = (true, 0.7, BlendMode::Screen);
+    let mut tone = Layer::new("Tonwert", LayerKind::Adjustment(Adjustment::Invert));
+    (tone.clip, tone.opacity) = (true, 0.5);
+    let grad = GradientSpec { kind: GradientKind::Radial, stops: vec![GradientStop { pos: 0.0, color: [255, 80, 0, 255] }, GradientStop { pos: 1.0, color: [0, 40, 200, 60] }], reverse: false, dither: false };
+    let mut fill = Layer::new("Verlauf", LayerKind::Fill(FillSpec::Gradient { gradient: grad, angle: 30.0, scale: 100.0 }));
+    (fill.opacity, fill.mask, fill.blend) = (0.6, Some(mask()), BlendMode::Overlay);
+    let mut through = Layer::new("Hindurch", LayerKind::Group { children: vec![inner, clip, tone, fill], open: true });
+    (through.opacity, through.mask) = (0.75, Some(mask()));
+    let mut solid = Layer::new("Farbe", LayerKind::Fill(FillSpec::Solid([40, 200, 120, 180])));
+    solid.mask = Some(mask());
+    let mut iso = Layer::new("Eigen", LayerKind::Group { children: vec![Layer::raster("A", picture(300, 300, 2, true), 600, 60), solid], open: true });
+    (iso.blend, iso.opacity) = (BlendMode::HardLight, 0.9);
+    let mut board = Layer::new("Fläche", LayerKind::Group { children: vec![Layer::raster("B", picture(400, 400, 9, true), 700, 450)], open: true });
+    board.board = Some(Board { rect: IRect::new(750, 500, 1000, 760), color: Some([250, 240, 220, 255]) });
+    d.layers.extend([through, iso, board]);
+    d
+}
+
+#[test]
+fn groups_clips_styles_and_fills_match_the_processor() {
+    let Some(g) = gpu() else { return };
+    for (mode, depth) in [(Mode::Rgb, 8), (Mode::Rgb, 16), (Mode::Rgb, 32), (Mode::Cmyk, 8), (Mode::Cmyk, 16), (Mode::Lab, 16), (Mode::Gray, 8)] {
+        let d = into(nested(), mode, depth);
+        check(&format!("Verschachtelt {mode:?} {depth}"), &d, &g, 0.0005);
+        // Ein Ausschnitt quer über das Kachelraster ergibt dasselbe.
+        let (bad, max) = compare("Ausschnitt", &d, &g, IRect::new(333, 77, 1090, 741));
+        assert!(bad <= 0.0005, "Ausschnitt {mode:?} {depth}: {bad} {max}");
+    }
+}
+
+#[test]
+fn edits_reach_the_graphics_card() {
+    let Some(g) = gpu() else { return };
+    let mut d = nested();
+    check("vorher", &d, &g, 0.0005);
+    // Pixel an Ort und Stelle ändern, ohne neuen Speicherbereich.
+    let p = Arc::make_mut(&mut d.layers[0].pixels);
+    (0..300).for_each(|i| p.set(i, i, [255, 0, 255, 255]));
+    check("nach Strich", &d, &g, 0.0005);
+    d.layers[1].x += 37;
+    check("nach Verschieben", &d, &g, 0.0005);
+    if let LayerKind::Group { children, .. } = &mut d.layers[2].kind {
+        let m = children[3].mask.as_mut().unwrap();
+        Arc::make_mut(&mut m.data).data.fill(30);
+        children[3].kind = LayerKind::Fill(FillSpec::Pattern { kind: 0, a: [255, 0, 0, 255], b: [0, 0, 255, 128], size: 24.0 });
+    }
+    check("nach Maske und Füllung", &d, &g, 0.0005);
+}
+
+/// Aufruf: `cargo test --release -p pixelflop --test gpu -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn timing_graphics_card() {
+    let Some(g) = gpu() else { return };
+    println!("{}", g.name);
+    for (mode, depth) in [(Mode::Rgb, 8), (Mode::Rgb, 16), (Mode::Cmyk, 16), (Mode::Lab, 16)] {
+        let mut d = Document::new(6000, 4000, 72.0, None, "Leer");
+        d.layers = vec![Layer::raster("Grund", picture(6000, 4000, 0, false), 0, 0)];
+        for i in 0..6 {
+            let mut l = Layer::raster("E", picture(4000, 3000, i + 1, true), 300 * i as i32, 150 * i as i32);
+            l.blend = [BlendMode::Multiply, BlendMode::SoftLight, BlendMode::Luminosity][i as usize % 3];
+            d.layers.push(l);
+        }
+        d.layers.push(Layer::new("K", LayerKind::Adjustment(Adjustment::Vibrance { vibrance: 40.0, saturation: 10.0 })));
+        let d = into(d, mode, depth);
+        let cpu = Compositor::default();
+        let fast = Compositor::with(Some(g.clone() as Arc<dyn Accelerator>));
+        let ms = |f: &dyn Fn() -> PixelBuf| {
+            let t = std::time::Instant::now();
+            let _ = f();
+            t.elapsed().as_secs_f64() * 1000.0
+        };
+        for (n, r) in [("ganzes Bild", d.rect()), ("Kachel 512", IRect::new(1024, 1024, 1536, 1536)), ("Fenster", IRect::new(1024, 1024, 3072, 2560))] {
+            cpu.render(&d, r);
+            let c = ms(&|| cpu.render(&d, r));
+            let before = g.runs();
+            let first = ms(&|| fast.preview(&d, r));
+            let next = ms(&|| fast.preview(&d, r));
+            println!("{mode:?} {depth} {n}: Prozessor {c:.0} ms, Grafikkarte zuerst {first:.0} ms, danach {next:.0} ms ({} Durchgänge)", g.runs() - before);
+        }
+    }
+}

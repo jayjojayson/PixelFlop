@@ -100,7 +100,7 @@ impl App {
         }
         let cur = self.profiles.get(*sel).map_or("", |p| p.name.as_str());
         ComboBox::from_id_salt("profile").width(width).selected_text(cur).truncate().height(320.0).show_ui(ui, |ui| {
-            for m in [Mode::Rgb, Mode::Cmyk].into_iter().filter(|m| only.is_none_or(|o| o == *m)) {
+            for m in [Mode::Rgb, Mode::Cmyk, Mode::Gray, Mode::Lab].into_iter().filter(|m| only.is_none_or(|o| o == *m)) {
                 if only.is_none() {
                     crate::widgets::section(ui, m.name());
                 }
@@ -141,10 +141,14 @@ impl App {
             }
             ProfileUse::Convert => {
                 let Some(d) = self.d() else { return };
-                let (mut doc, uid, id) = (d.doc.clone(), d.uid, d.hist.current().id);
+                if d.doc.depth == 32 && !matches!(p.mode, Mode::Rgb | Mode::Gray) {
+                    self.error(t("In 32 Bit geht das nicht. Bitte zuerst über Bild > Modus auf 16 Bit wechseln.", "Not possible in 32 bits. Please switch to 16 bits via Image > Mode first."));
+                    return;
+                }
+                let (mut doc, comp, uid, id) = (d.doc.clone(), d.comp.clone(), d.uid, d.hist.current().id);
                 let name = t("In Profil umwandeln", "Convert to Profile");
                 self.spawn(name, move || {
-                    doc.convert_profile(p, intent);
+                    doc.change_mode(p, intent, &comp, t("Hintergrund", "Background"));
                     Box::new(move |a: &mut App| a.replace_doc(uid, id, doc, name))
                 });
             }

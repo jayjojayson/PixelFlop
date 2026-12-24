@@ -4,6 +4,10 @@ use crate::buffer::{IRect, Mask, PixelBuf, Rgba};
 use crate::compose::fill_color;
 use crate::document::{FillSpec, StrokePos};
 use crate::paint::paint_over;
+use i_overlay::core::fill_rule::FillRule as FillRule2;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::simplify::SimplifyShape;
+use i_overlay::float::single::SingleFloatOverlay;
 use serde::{Deserialize, Serialize};
 pub use tiny_skia::{Path, PathSegment, Point};
 use tiny_skia::{FillRule, LineCap, LineJoin, PathBuilder, Rect, Stroke, StrokeDash, Transform};
@@ -24,6 +28,17 @@ impl Anchor {
 pub struct SubPath {
     pub anchors: Vec<Anchor>,
     pub closed: bool,
+    /// Beginnt hier ein neuer Bestandteil, wird er so mit allem davor verrechnet. Ohne Angabe gehört der Teilpfad zum vorigen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<BoolOp>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BoolOp {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+    Exclude,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,6 +109,163 @@ fn rounded(b: &mut PathBuilder, w: f32, h: f32, r: f32) {
     b.close();
 }
 
+/// Zerlegt einen Pfad in Teilpfade mit Ankerpunkten.
+pub fn subpaths(path: &Path) -> Vec<SubPath> {
+    use PathSegment as S;
+    let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut out: Vec<SubPath> = vec![];
+    let v = |p: Point| [p.x, p.y];
+    for s in path.segments() {
+        let cur = out.last_mut();
+        match (s, cur) {
+            (S::MoveTo(p), _) => out.push(SubPath { anchors: vec![Anchor::corner(v(p))], ..Default::default() }),
+            (S::LineTo(p), Some(c)) => c.anchors.push(Anchor::corner(v(p))),
+            (S::QuadTo(q, p), Some(c)) => {
+                let (q, p) = (v(q), v(p));
+                if let Some(a) = c.anchors.last_mut() {
+                    a.hout = [a.p[0] + (q[0] - a.p[0]) * 2.0 / 3.0, a.p[1] + (q[1] - a.p[1]) * 2.0 / 3.0];
+                }
+                c.anchors.push(Anchor { p, hin: [p[0] + (q[0] - p[0]) * 2.0 / 3.0, p[1] + (q[1] - p[1]) * 2.0 / 3.0], hout: p });
+            }
+            (S::CubicTo(a, b, p), Some(c)) => {
+                if let Some(l) = c.anchors.last_mut() {
+                    l.hout = v(a);
+                }
+                c.anchors.push(Anchor { p: v(p), hin: v(b), hout: v(p) });
+            }
+            (S::Close, Some(c)) => {
+                c.closed = true;
+                // Der letzte Punkt liegt oft auf dem ersten.
+                if c.anchors.len() > 1 && dist(c.anchors[0].p, c.anchors[c.anchors.len() - 1].p) < 0.01 {
+                    if let Some(l) = c.anchors.pop() {
+                        c.anchors[0].hin = l.hin;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Bildet einen Punkt samt Griffen ab.
+pub fn map_subs(subs: &mut [SubPath], f: &dyn Fn([f32; 2]) -> [f32; 2]) {
+    for a in subs.iter_mut().flat_map(|s| &mut s.anchors) {
+        *a = Anchor { p: f(a.p), hin: f(a.hin), hout: f(a.hout) };
+    }
+}
+
+type Rings = Vec<Vec<[f32; 2]>>;
+/// Kurven in feine Geradenzüge auflösen.
+fn rings(subs: &[SubPath], tol: f32) -> Rings {
+    let mut out = vec![];
+    for s in subs {
+        let n = s.anchors.len();
+        if n < 2 {
+            continue;
+        }
+        let mut v = vec![];
+        for i in 0..n {
+            let (a, b) = (&s.anchors[i], &s.anchors[(i + 1) % n]);
+            v.push(a.p);
+            let last = i + 1 == n;
+            if (last && !s.closed) || a.hout == a.p && b.hin == b.p {
+                continue;
+            }
+            let q = [a.p, a.hout, b.hin, b.p];
+            let len: f32 = q.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+            let m = ((len / tol.max(1e-3)).sqrt() * 0.6).ceil().clamp(2.0, 200.0) as i32;
+            for k in 1..m {
+                let t = k as f32 / m as f32;
+                let u = 1.0 - t;
+                let c = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                v.push([0, 1].map(|i| (0..4).map(|j| c[j] * q[j][i]).sum::<f32>()));
+            }
+        }
+        out.push(v);
+    }
+    out
+}
+
+/// Verrechnet die Bestandteile der Reihe nach. Ohne Verrechnung bleibt der Pfad mit seinen Kurven, wie er ist.
+pub fn combined(subs: &[SubPath]) -> Option<Path> {
+    if subs.iter().skip(1).all(|s| s.op.is_none()) {
+        return subpaths_to_path(subs);
+    }
+    let mut parts: Vec<(BoolOp, Vec<SubPath>)> = vec![];
+    for s in subs {
+        match (s.op, parts.last_mut()) {
+            (None, Some(p)) => p.1.push(s.clone()),
+            (op, _) => parts.push((op.unwrap_or_default(), vec![s.clone()])),
+        }
+    }
+    let tol = 0.02;
+    let mut it = parts.into_iter();
+    // Der erste Bestandteil ist immer die Grundfläche.
+    let base = rings(&it.next()?.1, tol);
+    let clean = |r: &Rings| -> Rings { r.simplify_shape(FillRule2::NonZero).into_iter().flatten().collect() };
+    let mut acc = clean(&base);
+    for (op, s) in it {
+        let b = clean(&rings(&s, tol));
+        let rule = match op {
+            BoolOp::Add => OverlayRule::Union,
+            BoolOp::Subtract => OverlayRule::Difference,
+            BoolOp::Intersect => OverlayRule::Intersect,
+            BoolOp::Exclude => OverlayRule::Xor,
+        };
+        acc = if acc.is_empty() {
+            if matches!(op, BoolOp::Add | BoolOp::Exclude) { b } else { vec![] }
+        } else if b.is_empty() {
+            if op == BoolOp::Intersect { vec![] } else { acc }
+        } else {
+            acc.overlay(&b, rule, FillRule2::EvenOdd).into_iter().flatten().collect()
+        };
+    }
+    let mut b = PathBuilder::new();
+    for r in &acc {
+        for (i, p) in r.iter().enumerate() {
+            if i == 0 { b.move_to(p[0], p[1]) } else { b.line_to(p[0], p[1]) }
+        }
+        b.close();
+    }
+    b.finish()
+}
+
+/// Vektormaske: begrenzt eine Ebene mit einem Pfad in Dokumentkoordinaten.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VectorMask {
+    pub path: Vec<SubPath>,
+    pub enabled: bool,
+    pub linked: bool,
+    /// Der gerasterte Pfad.
+    #[serde(skip)]
+    pub cover: Option<crate::document::LayerMask>,
+}
+impl VectorMask {
+    pub fn new(path: Vec<SubPath>) -> Self {
+        let mut v = Self { path, enabled: true, linked: true, cover: None };
+        v.refresh();
+        v
+    }
+    /// Muss nach jeder Änderung des Pfads laufen.
+    pub fn refresh(&mut self) {
+        let (m, x, y) = combined(&self.path).as_ref().and_then(rasterize_path).unwrap_or((Mask::new(1, 1, 0), 0, 0));
+        self.cover = Some(crate::document::LayerMask { x, y, ..crate::document::LayerMask::new(m) });
+    }
+    /// Um ganze Pixel verschieben, ohne neu zu rastern.
+    pub fn shift(&mut self, dx: i32, dy: i32) {
+        map_subs(&mut self.path, &|p| [p[0] + dx as f32, p[1] + dy as f32]);
+        if let Some(c) = &mut self.cover {
+            c.x += dx;
+            c.y += dy;
+        }
+    }
+    pub fn map(&mut self, f: &dyn Fn([f32; 2]) -> [f32; 2]) {
+        map_subs(&mut self.path, f);
+        self.refresh();
+    }
+}
+
 impl ShapeSpec {
     pub fn is_line(&self) -> bool {
         matches!(self.kind, ShapeKind::Line)
@@ -150,14 +322,31 @@ impl ShapeSpec {
                 b.line_to(w * 0.42, body - 1.0);
                 b.close();
             }
-            ShapeKind::Path(s) => return subpaths_to_path(s),
+            ShapeKind::Path(s) => return combined(s),
         }
         b.finish()
     }
 
     /// Pfad in Dokumentkoordinaten.
     pub fn doc_path(&self) -> Option<Path> {
+        if let ShapeKind::Path(s) = &self.kind {
+            // Erst abbilden, dann verrechnen: So bleiben Kurven auch vergrößert glatt.
+            let mut s = s.clone();
+            let m = self.matrix;
+            map_subs(&mut s, &|p| [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]]);
+            return combined(&s);
+        }
         self.path()?.transform(ts(self.matrix))
+    }
+    /// Alle Bestandteile in Dokumentkoordinaten, auch bei fertigen Formen.
+    pub fn doc_subs(&self) -> Vec<SubPath> {
+        let m = self.matrix;
+        let mut s = match &self.kind {
+            ShapeKind::Path(s) => s.clone(),
+            _ => self.path().map_or(vec![], |p| subpaths(&p)),
+        };
+        map_subs(&mut s, &|p| [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]]);
+        s
     }
 }
 
