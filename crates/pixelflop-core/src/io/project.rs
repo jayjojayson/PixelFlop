@@ -2,11 +2,13 @@
 //!
 //! Aufbau: `PIXELFLOP` | Version (1 Byte) | Länge des Kopfes (4 Byte, little endian) | Kopf als JSON | Datenblöcke.
 //! Version 1 stammt aus dem HTML-Entwurf und enthält je Ebene ein PNG. Version 2 legt Pixel und Masken als
-//! komprimierte Blöcke in der Reihenfolge ab, in der `visit` den Ebenenbaum durchläuft.
+//! komprimierte Blöcke in der Reihenfolge ab, in der `visit` den Ebenenbaum durchläuft. Version 3 ergänzt 16 Bit,
+//! CMYK und Farbprofile; ohne diese Inhalte schreibt PixelFlop weiter Version 2, damit ältere Fassungen mitlesen.
 
 use super::{Error, Result};
 use crate::blend::BlendMode;
 use crate::buffer::{Mask, PixelBuf};
+use crate::color::Profile;
 use crate::document::*;
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use rayon::prelude::*;
@@ -15,21 +17,32 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 
 pub const MAGIC: &[u8] = b"PIXELFLOP";
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
 struct Block {
     w: u32,
     h: u32,
-    /// Bytes je Pixel: 4 für Farbe, 1 für Masken.
+    /// Werte je Pixel: 4 für Farbe, 1 für Masken, 0 für das Farbprofil (`w` ist dann seine Länge).
     ch: u32,
+    /// Auf die oberen Bytes folgt eine zweite Fläche mit den unteren.
+    #[serde(default, skip_serializing_if = "is_false")]
+    deep: bool,
+    /// Danach kommt der Schwarzkanal, ein Wert je Pixel.
+    #[serde(default, skip_serializing_if = "is_false")]
+    ink: bool,
     len: u64,
+}
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 #[derive(Serialize, Deserialize)]
 struct Header {
     app: String,
     doc: Document,
     has_selection: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    has_profile: bool,
     blocks: Vec<Block>,
 }
 
@@ -88,24 +101,55 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>> {
         });
         Ok(())
     })?;
-    let packed: Vec<(Block, Vec<u8>)> = raws
+    let mut packed: Vec<(Block, Vec<u8>)> = raws
         .par_iter()
         .map(|r| {
-            let (w, h, ch, data): (u32, u32, u32, &[u8]) = match r {
-                Raw::P(p) => (p.w, p.h, 4, &p.data),
-                Raw::M(m) => (m.w, m.h, 1, &m.data),
-            };
             let mut e = ZlibEncoder::new(Vec::new(), Compression::fast());
-            e.write_all(&filter(data, w as usize * ch as usize, ch as usize))?;
+            let mut b = match r {
+                Raw::P(p) => {
+                    let row = p.w as usize * 4;
+                    e.write_all(&filter(&p.data, row, 4))?;
+                    if let Some(l) = &p.lo {
+                        e.write_all(l)?;
+                    }
+                    if let Some(k) = &p.k {
+                        let one = |d: &[u8]| -> Vec<u8> { d.iter().step_by(4).copied().collect() };
+                        e.write_all(&filter(&one(&k.data), p.w as usize, 1))?;
+                        if let Some(l) = &k.lo {
+                            e.write_all(&one(l))?;
+                        }
+                    }
+                    Block { w: p.w, h: p.h, ch: 4, deep: p.deep(), ink: p.k.is_some(), len: 0 }
+                }
+                Raw::M(m) => {
+                    e.write_all(&filter(&m.data, m.w as usize, 1))?;
+                    Block { w: m.w, h: m.h, ch: 1, deep: false, ink: false, len: 0 }
+                }
+            };
             let v = e.finish()?;
-            Ok((Block { w, h, ch, len: v.len() as u64 }, v))
+            b.len = v.len() as u64;
+            Ok((b, v))
         })
         .collect::<std::io::Result<_>>()?;
-    let header = Header { app: env!("CARGO_PKG_VERSION").into(), doc: d, has_selection: sel, blocks: packed.iter().map(|b| b.0).collect() };
+    let profile = d.color.profile.clone();
+    if let Some(p) = &profile {
+        let mut e = ZlibEncoder::new(Vec::new(), Compression::fast());
+        e.write_all(&p.icc)?;
+        let v = e.finish()?;
+        packed.push((Block { w: p.icc.len() as u32, h: 1, ch: 0, deep: false, ink: false, len: v.len() as u64 }, v));
+    }
+    let new = profile.is_some() || d.depth != 8 || d.color.is_cmyk() || packed.iter().any(|b| b.0.deep || b.0.ink);
+    let header = Header {
+        app: env!("CARGO_PKG_VERSION").into(),
+        doc: d,
+        has_selection: sel,
+        has_profile: profile.is_some(),
+        blocks: packed.iter().map(|b| b.0).collect(),
+    };
     let json = serde_json::to_vec(&header).map_err(|_| Error::Damaged("JSON"))?;
     let mut out = Vec::with_capacity(json.len() + 32 + packed.iter().map(|b| b.1.len()).sum::<usize>());
     out.extend_from_slice(MAGIC);
-    out.push(VERSION);
+    out.push(if new { VERSION } else { 2 });
     out.extend_from_slice(&(json.len() as u32).to_le_bytes());
     out.extend_from_slice(&json);
     packed.iter().for_each(|b| out.extend_from_slice(&b.1));
@@ -150,7 +194,7 @@ pub fn decode(data: &[u8]) -> Result<Document> {
 }
 
 fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
-    let Header { mut doc, has_selection, blocks, .. } = serde_json::from_slice(json).map_err(|_| Error::Damaged("JSON"))?;
+    let Header { mut doc, has_selection, has_profile, blocks, .. } = serde_json::from_slice(json).map_err(|_| Error::Damaged("JSON"))?;
     if !size_ok(doc.width, doc.height) {
         return Err(Error::TooLarge);
     }
@@ -158,7 +202,12 @@ fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
     let mut pos = 0usize;
     for b in &blocks {
         let end = pos.checked_add(b.len as usize).filter(|e| *e <= rest.len()).ok_or(Error::Damaged("Daten"))?;
-        if !(b.w == 0 || b.h == 0 || size_ok(b.w, b.h)) || !(b.ch == 1 || b.ch == 4) {
+        let ok = match b.ch {
+            0 => b.h == 1 && b.w <= 32 << 20,
+            1 | 4 => b.w == 0 || b.h == 0 || size_ok(b.w, b.h),
+            _ => false,
+        };
+        if !ok {
             return Err(Error::TooLarge);
         }
         parts.push((*b, &rest[pos..end]));
@@ -167,13 +216,21 @@ fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
     let bufs: Vec<(Block, Vec<u8>)> = parts
         .par_iter()
         .map(|(b, d)| {
-            let want = b.w as usize * b.h as usize * b.ch as usize;
+            let n = b.w as usize * b.h as usize;
+            let want = n * (b.ch.max(1) as usize + usize::from(b.ink)) * if b.deep { 2 } else { 1 };
             let mut v = Vec::with_capacity(want);
             ZlibDecoder::new(*d).take(want as u64 + 1).read_to_end(&mut v).map_err(|_| Error::Damaged("Daten"))?;
             if v.len() != want {
                 return Err(Error::Damaged("Daten"));
             }
-            unfilter(&mut v, b.w as usize * b.ch as usize, b.ch as usize);
+            if b.ch > 0 {
+                let c = b.ch as usize;
+                unfilter(&mut v[..n * c], b.w as usize * c, c);
+                if b.ink {
+                    let at = n * 4 * if b.deep { 2 } else { 1 };
+                    unfilter(&mut v[at..at + n], b.w as usize, 1);
+                }
+            }
             Ok((*b, v))
         })
         .collect::<Result<_>>()?;
@@ -181,12 +238,18 @@ fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
     visit_doc(&mut doc, has_selection, &mut |s| {
         let (b, data) = it.next().ok_or(Error::Damaged("Daten"))?;
         match s {
-            Slot::Pixels(p) if b.ch == 4 => *p = Arc::new(PixelBuf { w: b.w, h: b.h, data }),
+            Slot::Pixels(p) if b.ch == 4 => *p = Arc::new(unpack(&b, data)),
             Slot::Mask(m) if b.ch == 1 => *m = Arc::new(Mask { w: b.w, h: b.h, data }),
             _ => return Err(Error::Damaged("Daten")),
         }
         Ok(())
     })?;
+    if has_profile {
+        let (b, data) = it.next().ok_or(Error::Damaged("Farbprofil"))?;
+        let p = Profile::parse(&data).filter(|p| b.ch == 0 && p.mode == doc.color.mode);
+        doc.color.profile = Some(p.ok_or(Error::Damaged("Farbprofil"))?);
+    }
+    doc.depth = if doc.depth == 16 { 16 } else { 8 };
     let full = |m: &Mask| m.w == doc.width && m.h == doc.height;
     if doc.selection.as_ref().is_some_and(|s| !full(s)) || doc.channels.iter().any(|c| !full(&c.data)) {
         return Err(Error::Damaged("Auswahl"));
@@ -207,6 +270,23 @@ fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
     }
     doc.select_layer(id);
     Ok(doc)
+}
+
+fn unpack(b: &Block, mut data: Vec<u8>) -> PixelBuf {
+    let n = b.w as usize * b.h as usize;
+    let mut ink = data.split_off(n * 4 * if b.deep { 2 } else { 1 });
+    let lo = b.deep.then(|| data.split_off(n * 4));
+    let mut p = PixelBuf::of(b.w, b.h, data);
+    p.lo = lo;
+    if b.ink {
+        let low = b.deep.then(|| ink.split_off(n));
+        // Der Schwarzkanal trägt dieselbe Deckkraft wie die Farben.
+        let wide = |v: &[u8], a: &[u8]| -> Vec<u8> { v.iter().zip(a.chunks_exact(4)).flat_map(|(v, a)| [*v, *v, *v, a[3]]).collect() };
+        let mut k = PixelBuf::of(b.w, b.h, wide(&ink, &p.data));
+        k.lo = low.zip(p.lo.as_ref()).map(|(l, a)| wide(&l, a));
+        p.k = Some(Box::new(k));
+    }
+    p
 }
 
 #[derive(Deserialize)]
@@ -251,7 +331,7 @@ fn decode_v1(json: &[u8], rest: &[u8]) -> Result<Document> {
     let mut layers = vec![];
     for l in h.layers {
         let end = pos.checked_add(l.bytes).filter(|e| *e <= rest.len()).ok_or(Error::Damaged("Daten"))?;
-        let p = super::flat::decode_pixels(&rest[pos..end], "png")?.0;
+        let p = super::flat::decode_pixels(&rest[pos..end], "png")?.into_profile(&crate::color::srgb());
         pos = end;
         let mut n = Layer::raster(l.name.unwrap_or_else(|| "Ebene".into()), p, l.x.unwrap_or(0.0).round() as i32, l.y.unwrap_or(0.0).round() as i32);
         n.visible = l.visible.unwrap_or(true);

@@ -10,15 +10,19 @@ Menüs, Werkzeuge und Tastenkürzel liegen dort, wo man sie aus der Bildbearbeit
 - Ebenen, Masken, 16 Einstellungsebenen, Ebenenstile, Smartobjekte, Formen und Text
 - 46 Werkzeuge und 49 Filter mit Vorschau im Bild
 - Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
-- Vier Themes: Dark, Light, Lite und Modern
+- RGB und CMYK mit 8 oder 16 Bit, Farbprofile und Farbproof
+- Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden
+- Fünf Themes: Dark, Light, Lite, Lite Dark und Modern
 - Deutsch und Englisch
 - Aktualisiert sich nach Rückfrage selbst
 
 Was fehlt, steht offen in [docs/FUNKTIONSUMFANG.md](docs/FUNKTIONSUMFANG.md).
 
-| Light | Lite | Modern |
-|---|---|---|
-| ![](docs/bilder/light.jpg) | ![](docs/bilder/lite.jpg) | ![](docs/bilder/modern.jpg) |
+| Light | Lite |
+|---|---|
+| ![](docs/bilder/light.jpg) | ![](docs/bilder/lite.jpg) |
+| **Lite Dark** | **Modern** |
+| ![](docs/bilder/lite-dark.jpg) | ![](docs/bilder/modern.jpg) |
 
 ## Installieren und entfernen
 
@@ -39,6 +43,7 @@ cargo run --release -p pixelflop            # starten
 cargo test --workspace                      # alle Tests, auch die der Oberfläche
 ```
 
+- [Changelog](CHANGELOG.md)
 - [Architektur](docs/ARCHITEKTUR.md)
 - [Funktionsumfang und Annahmen](docs/FUNKTIONSUMFANG.md)
 - [Release veröffentlichen](docs/RELEASE.md)

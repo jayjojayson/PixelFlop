@@ -3,6 +3,7 @@
 pub mod adjust;
 pub mod blend;
 pub mod buffer;
+pub mod color;
 pub mod compose;
 pub mod document;
 pub mod filters;

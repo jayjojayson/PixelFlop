@@ -1,6 +1,6 @@
 # Ein Release veröffentlichen
 
-1. `version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), committen und pushen.
+1. In `CHANGELOG.md` die neue Version eintragen, `version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), committen und pushen.
 2. Auf GitHub ein Release mit dem Tag `v<Version>` veröffentlichen, zum Beispiel `v0.2.0`. Der Text erscheint in der App als Neuerungen.
 3. Der Workflow [`release.yml`](../.github/workflows/release.yml) baut die Pakete und hängt sie an:
 

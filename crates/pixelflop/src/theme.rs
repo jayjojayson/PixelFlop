@@ -1,4 +1,4 @@
-//! Farben und Maße der vier Themes und ihre Übertragung auf egui.
+//! Farben und Maße der Themes und ihre Übertragung auf egui.
 
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
@@ -11,15 +11,17 @@ pub enum Theme {
     Dark,
     Light,
     Lite,
+    LiteDark,
     Modern,
 }
 impl Theme {
-    pub const ALL: [Theme; 4] = [Theme::Dark, Theme::Light, Theme::Lite, Theme::Modern];
+    pub const ALL: [Theme; 5] = [Theme::Dark, Theme::Light, Theme::Lite, Theme::LiteDark, Theme::Modern];
     pub fn name(self) -> &'static str {
         match self {
             Theme::Dark => "Dark",
             Theme::Light => "Light",
             Theme::Lite => "Lite",
+            Theme::LiteDark => "Lite Dark",
             Theme::Modern => "Modern",
         }
     }
@@ -73,25 +75,25 @@ impl Tokens {
     pub fn of(t: Theme) -> Tokens {
         let dark = Tokens {
             dark: true,
-            bg: c(0x17181c),
-            panel: c(0x212329),
-            panel2: c(0x26282f),
-            panel3: c(0x2c2f37),
-            border: c(0x34373f),
-            border2: c(0x3e424c),
-            text: c(0xe7e9ee),
-            muted: c(0x9aa0ad),
+            bg: c(0x2b2c30),
+            panel: c(0x383a3f),
+            panel2: c(0x404247),
+            panel3: c(0x4a4c52),
+            border: c(0x4b4d53),
+            border2: c(0x5c5f66),
+            text: c(0xeeeff2),
+            muted: c(0xb4b8c0),
             accent: c(0x4f8cff),
-            accent2: c(0x6ea3ff),
+            accent2: c(0x8fb7ff),
             soft: soft(0x4f8cff, 41),
             danger: c(0xff5f56),
             ok: c(0x3ecf8e),
-            bar1: c(0x24262d),
-            bar2: c(0x1e2026),
-            view1: c(0x20232b),
-            view2: c(0x17181c),
-            check1: c(0x2b2d33),
-            check2: c(0x33363d),
+            bar1: c(0x3c3e43),
+            bar2: c(0x35373b),
+            view1: c(0x2f3034),
+            view2: c(0x28292c),
+            check1: c(0x5a5c61),
+            check2: c(0x6a6c72),
             radius: 8,
             gap: 0.0,
             density: 1.0,
@@ -145,6 +147,32 @@ impl Tokens {
                 view2: c(0xe8e8e5),
                 check1: c(0xffffff),
                 check2: c(0xe4e4e0),
+                radius: 4,
+                density: 0.86,
+                lines: false,
+                ..dark
+            },
+            // Dasselbe reduzierte Konzept in Dunkel: neutrale Grautöne, heller Akzent, fast ohne Linien.
+            Theme::LiteDark => Tokens {
+                bg: c(0x1f1f1f),
+                panel: c(0x2a2a2a),
+                panel2: c(0x303030),
+                panel3: c(0x3a3a3a),
+                border: c(0x363636),
+                border2: c(0x505050),
+                text: c(0xe9e9e7),
+                muted: c(0xa8a8a5),
+                accent: c(0xdededb),
+                accent2: c(0xffffff),
+                soft: soft(0xffffff, 30),
+                danger: c(0xff7a70),
+                ok: c(0x6fcf9f),
+                bar1: c(0x2a2a2a),
+                bar2: c(0x2a2a2a),
+                view1: c(0x1b1b1b),
+                view2: c(0x1b1b1b),
+                check1: c(0x3a3a3a),
+                check2: c(0x474747),
                 radius: 4,
                 density: 0.86,
                 lines: false,
@@ -226,7 +254,7 @@ pub fn apply(ctx: &Context, theme: Theme) {
     v.window_fill = k.panel;
     v.panel_fill = k.panel;
     v.window_stroke = Stroke::new(1.0, k.border2);
-    v.window_corner_radius = CornerRadius::same(if theme == Theme::Lite { 6 } else { 14 });
+    v.window_corner_radius = CornerRadius::same(if matches!(theme, Theme::Lite | Theme::LiteDark) { 6 } else { 14 });
     v.menu_corner_radius = k.rad(1.0);
     let shade = Color32::from_black_alpha(if k.dark { 130 } else { 50 });
     v.window_shadow = Shadow { offset: [0, 16], blur: 48, spread: 0, color: shade };

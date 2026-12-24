@@ -60,8 +60,7 @@ pub struct Opened {
 pub enum Note {
     TextAsPixels,
     AdjustmentsSkipped,
-    ReducedTo8Bit,
-    CmykConverted,
+    ReducedTo16Bit,
     EffectsSkipped,
     StylesNotSaved,
     AdjustmentsNotSaved,
@@ -71,8 +70,7 @@ impl Note {
         let (d, e) = match self {
             Note::TextAsPixels => ("Text und Formen wurden als Pixel übernommen.", "Text and shapes were imported as pixels."),
             Note::AdjustmentsSkipped => ("Einstellungsebenen aus der PSD wurden nicht übernommen.", "Adjustment layers in the PSD were not imported."),
-            Note::ReducedTo8Bit => ("Das Bild wurde auf 8 Bit je Kanal reduziert.", "The image was reduced to 8 bits per channel."),
-            Note::CmykConverted => ("CMYK wurde ohne Farbprofil nach RGB umgerechnet, Farben können abweichen.", "CMYK was converted to RGB without a profile; colors may differ."),
+            Note::ReducedTo16Bit => ("Das HDR-Bild wurde auf 16 Bit je Kanal umgerechnet, Werte über Weiß wurden begrenzt.", "The HDR image was converted to 16 bits per channel; values above white were clipped."),
             Note::EffectsSkipped => ("Ebenenstile aus der PSD wurden nicht übernommen.", "Layer styles in the PSD were not imported."),
             Note::StylesNotSaved => ("Ebenenstile sind in der PSD nur im Gesamtbild enthalten, nicht je Ebene.", "Layer styles are only in the PSD's merged image, not per layer."),
             Note::AdjustmentsNotSaved => ("Einstellungsebenen sind in der PSD nur im Gesamtbild enthalten.", "Adjustment layers are only in the PSD's merged image."),

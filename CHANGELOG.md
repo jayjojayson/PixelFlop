@@ -1,0 +1,40 @@
+# Changelog
+
+Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
+Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
+
+## [0.2.0] – 2026-12-24
+
+### Neu
+- **16 Bit je Kanal:** Umschalten unter Bild › Modus. Ebenen, Korrekturen, Filter, Pinsel und Dateien rechnen durchgehend mit 16 Bit.
+- **CMYK:** echte CMYK-Dokumente mit eigenem Schwarzkanal, Druckauszüge im Paneel „Kanäle“ und CMYK-Felder im Farbwähler. Reines Schwarz wird nur mit Schwarz gedruckt.
+- **Farbprofile (ICC):** eingebettete Profile lesen und schreiben, Profil zuweisen, in ein Profil umwandeln, installierte Profile verwenden und eigene aus einer Datei laden.
+- **Farbproof:** Druckbild am Bildschirm simulieren und Farben markieren, die das Zielprofil nicht erreicht (Ansicht-Menü).
+- **Aktionen:** Arbeitsschritte aufzeichnen, einzeln abschalten, abspielen und als Datei weitergeben. Drei Aktionen liegen bei.
+- **Stapelverarbeitung:** eine Aktion auf alle Bilder eines Ordners anwenden. Originale und vorhandene Dateien bleiben unverändert.
+- PSD, TIFF und PNG mit 16 Bit, PSD, TIFF und JPEG in CMYK, jeweils mit Farbprofil.
+- „Neues Bild“ fragt Farbmodus, Bittiefe und Profil ab, der Export bietet 16 Bit, Umwandlung in sRGB und Einbetten des Profils.
+- Die Statusleiste zeigt Farbmodus, Bittiefe und Profil.
+- Theme „Lite Dark“: die ruhige, flache Gestaltung von „Lite“ in dunklen Grautönen.
+
+### Geändert
+- Theme „Dark“ ist deutlich grauer statt fast schwarz.
+- Themes stehen im Menü nur noch mit ihrem Namen, ohne den Vorsatz „Theme“.
+- Projekte mit 16 Bit, CMYK oder eigenem Farbprofil lassen sich erst ab 0.2.0 öffnen. Alle anderen Projekte bleiben auch für 0.1.0 lesbar.
+
+### Behoben
+- macOS: Im Dock erscheint das PixelFlop-Symbol statt eines fremden Standardsymbols.
+- Farbwähler: Die Farbtonleiste zeigt wieder alle Farbtöne. In 0.1.0 war sie durchgehend rot.
+
+## [0.1.0] – 2026-12-24
+
+Erste Version als eigenständiges Desktop-Programm in Rust. Der vollständige Umfang steht in [docs/FUNKTIONSUMFANG.md](docs/FUNKTIONSUMFANG.md).
+
+### Neu
+- Bildkern mit Ebenen, Gruppen, Masken, Mischmodi, Ebenenstilen, Einstellungsebenen, Smartobjekten, Text und Formen.
+- Werkzeuge, Menüs und Tastenkürzel in vertrauter Anordnung, Oberfläche auf Deutsch und Englisch.
+- Themes „Dark“, „Light“, „Lite“ und „Modern“.
+- Eigenes Projektformat `.pixelflop`, das alle Ebenen bearbeitbar speichert.
+- Öffnen und Speichern von PSD sowie Export in gängige Bildformate.
+- Update-Hinweis bei neuen GitHub-Releases mit Installation und Neustart aus der App.
+- Installationspakete für macOS (`.dmg`), Windows (`.exe`) und Linux (AppImage, `.deb`), gebaut über GitHub Actions.

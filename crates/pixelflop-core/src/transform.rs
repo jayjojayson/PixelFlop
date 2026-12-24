@@ -5,7 +5,7 @@ use crate::document::*;
 use rayon::prelude::*;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Resample {
     Nearest,
     Bilinear,
@@ -42,15 +42,18 @@ fn kernel(m: Resample, x: f32) -> f32 {
 
 /// Skaliert mit einem Filterkern; Farben werden nach Deckkraft gewichtet.
 pub fn resample(b: &PixelBuf, w: u32, h: u32, m: Resample) -> PixelBuf {
+    b.each(&|b| resample_plane(b, w, h, m))
+}
+fn resample_plane(b: &PixelBuf, w: u32, h: u32, m: Resample) -> PixelBuf {
     if (w, h) == (b.w, b.h) || b.w == 0 || b.h == 0 || w == 0 || h == 0 {
-        return if (w, h) == (b.w, b.h) { b.clone() } else { PixelBuf::new(w, h) };
+        return if (w, h) == (b.w, b.h) { b.clone() } else { b.plane_like(w, h) };
     }
     if m == Resample::Nearest {
-        let mut o = PixelBuf::new(w, h);
-        o.data.par_chunks_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
+        let mut o = b.plane_like(w, h);
+        o.rows(|y, row| {
             let sy = ((y as f32 + 0.5) * b.h as f32 / h as f32) as i32;
-            for (x, p) in row.chunks_exact_mut(4).enumerate() {
-                p.copy_from_slice(&b.get_clamped(((x as f32 + 0.5) * b.w as f32 / w as f32) as i32, sy));
+            for x in 0..row.len() {
+                row.put(x, b.px_clamped(((x as f32 + 0.5) * b.w as f32 / w as f32) as i32, sy));
             }
         });
         return o;
@@ -82,32 +85,32 @@ pub fn resample(b: &PixelBuf, w: u32, h: u32, m: Resample) -> PixelBuf {
     };
     let (wx, wy) = (weights(b.w, w), weights(b.h, h));
     let mut mid = vec![0f32; w as usize * b.h as usize * 4];
-    mid.par_chunks_mut(w as usize * 4).zip(b.data.par_chunks(b.w as usize * 4)).for_each(|(o, s)| {
+    mid.par_chunks_mut(w as usize * 4).enumerate().for_each(|(y, o)| {
+        let s = y * b.w as usize;
         for (o, (lo, v)) in o.chunks_exact_mut(4).zip(&wx) {
             for (k, wt) in v.iter().enumerate() {
-                let p = &s[(lo + k) * 4..(lo + k) * 4 + 4];
-                let a = p[3] as f32 * wt;
-                o[0] += p[0] as f32 * a;
-                o[1] += p[1] as f32 * a;
-                o[2] += p[2] as f32 * a;
+                let p = b.at((s + lo + k) * 4);
+                let a = p[3] * wt;
+                o[0] += p[0] * a;
+                o[1] += p[1] * a;
+                o[2] += p[2] * a;
                 o[3] += a;
             }
         }
     });
-    let mut out = PixelBuf::new(w, h);
+    let mut out = b.plane_like(w, h);
     let stride = w as usize * 4;
-    out.data.par_chunks_mut(stride).zip(wy.par_iter()).for_each(|(o, (lo, v))| {
+    let min = if b.deep() { 0.002 } else { 0.25 };
+    out.rows(|y, o| {
+        let (lo, v) = &wy[y];
         let mut acc = vec![0f32; stride];
         for (k, wt) in v.iter().enumerate() {
             let s = &mid[(lo + k) * stride..(lo + k + 1) * stride];
             acc.iter_mut().zip(s).for_each(|(a, s)| *a += s * wt);
         }
-        for (o, a) in o.chunks_exact_mut(4).zip(acc.chunks_exact(4)) {
-            if a[3] > 0.25 {
-                for i in 0..3 {
-                    o[i] = (a[i] / a[3] + 0.5).clamp(0.0, 255.0) as u8;
-                }
-                o[3] = (a[3] + 0.5).min(255.0) as u8;
+        for (x, a) in acc.chunks_exact(4).enumerate() {
+            if a[3] > min {
+                o.put(x, [a[0] / a[3], a[1] / a[3], a[2] / a[3], a[3]].map(|v| v.clamp(0.0, 255.0)));
             }
         }
     });
@@ -218,15 +221,15 @@ pub fn warp_quad(src: &PixelBuf, quad: &[[f32; 2]; 4]) -> (PixelBuf, i32, i32) {
         src
     };
     let Some(inv) = invert(&rect_to_quad(src.w as f32, src.h as f32, quad)) else { return empty };
-    let mut out = PixelBuf::new(r.w() as u32, r.h() as u32);
-    out.data.par_chunks_mut(r.w() as usize * 4).enumerate().for_each(|(y, row)| {
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+    let out = src.each(&|src| {
+        let mut out = src.plane_like(r.w() as u32, r.h() as u32);
+        out.rows(|y, row| for x in 0..row.len() {
             let s = map(&inv, [x as f32 + r.x0 as f32 + 0.5, y as f32 + r.y0 as f32 + 0.5]);
             if s[0] > -1.0 && s[1] > -1.0 && s[0] < src.w as f32 + 1.0 && s[1] < src.h as f32 + 1.0 {
-                let c = src.sample(s[0], s[1], false);
-                p.copy_from_slice(&c.map(|v| (v + 0.5) as u8));
+                row.put(x, src.sample(s[0], s[1], false));
             }
-        }
+        });
+        out
     });
     (out, r.x0, r.y0)
 }
@@ -252,7 +255,7 @@ pub fn transform_layer(l: &mut Layer, h: &Homography) {
         let q = rect_quad(IRect::from_size(m.x, m.y, m.data.w, m.data.h)).map(|p| map(h, p));
         // Deckkraft trägt den Maskenwert, damit Ränder sauber auslaufen.
         let inv = m.outside == 255;
-        let src = PixelBuf { w: m.data.w, h: m.data.h, data: m.data.data.iter().flat_map(|v| [255, 255, 255, if inv { 255 - *v } else { *v }]).collect() };
+        let src = PixelBuf::of(m.data.w, m.data.h, m.data.data.iter().flat_map(|v| [255, 255, 255, if inv { 255 - *v } else { *v }]).collect());
         let (b, x, y) = warp_quad(&src, &q);
         let mut n = Mask::from_alpha(&b);
         if inv {

@@ -2,6 +2,7 @@
 
 use eframe::egui::*;
 use pixelflop_core::buffer::{IRect, Mask, PixelBuf};
+use pixelflop_core::color::{self, Intent, Profile, Proof};
 use pixelflop_core::compose::Compositor;
 use pixelflop_core::document::{Document, LayerId, LayerKind};
 use pixelflop_core::history::History;
@@ -23,7 +24,7 @@ pub enum Target {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Show {
     Image,
-    /// Einer der drei Farbkanäle.
+    /// Ein Farbkanal in Dokumentwerten, bei CMYK ein Druckauszug.
     Color(usize),
     /// Alphakanal des Dokuments.
     Alpha(usize),
@@ -101,18 +102,36 @@ impl Tiles {
             }
         }
     }
-    fn compose(&mut self, r: IRect, doc: &Document, c: &Compositor) {
+    /// Rechnet Veraltetes neu. Das Zwischenbild ist fertig für den Bildschirm: 8 Bit sRGB.
+    fn compose(&mut self, r: IRect, doc: &Document, c: &Compositor, show: Show, proof: &Proof) {
         let cells = self.cells(r);
         let need = cells.iter().fold(IRect::EMPTY, |a, i| if self.stale[*i].is_empty() { a } else if a.is_empty() { self.stale[*i] } else { a.union(&self.stale[*i]) });
         if need.is_empty() {
             return;
         }
-        let b = c.render(doc, need);
+        let b = match show {
+            Show::Color(ch) => plate(&c.render(doc, need), ch),
+            _ => c.view(doc, need, proof),
+        };
         self.comp.blit(&b, need.x0, need.y0);
         for i in cells {
             self.stale[i] = IRect::EMPTY;
         }
     }
+}
+
+/// Ein Kanal als Graubild. Bei Druckauszügen heißt Schwarz volle Farbe.
+fn plate(b: &PixelBuf, ch: usize) -> PixelBuf {
+    let mut o = PixelBuf::new(b.w, b.h);
+    o.rows(|y, r| {
+        for x in 0..r.len() {
+            let (x0, y0) = (x as i32, y as i32);
+            let p = b.px(x0, y0);
+            let v = if ch == 3 { b.black(x0, y0) } else { p[ch.min(2)] };
+            r.put(x, [v, v, v, p[3]]);
+        }
+    });
+    o
 }
 
 /// Verkleinert einen Ausschnitt um den Faktor 2^level.
@@ -183,10 +202,15 @@ pub struct Doc {
     over: Option<(u64, TextureHandle)>,
     /// Schritt für den Protokollpinsel.
     pub brush_source: usize,
+    /// Farbproof: Zielprofil und Umrechnung, dazu ob er an ist und ob er Unerreichbares markiert.
+    pub proof_for: (Arc<Profile>, Intent),
+    pub proofing: bool,
+    pub gamut: bool,
 }
 
 impl Doc {
-    pub fn new(doc: Document, title: String, path: Option<PathBuf>, first: &str, steps: usize) -> Self {
+    pub fn new(mut doc: Document, title: String, path: Option<PathBuf>, first: &str, steps: usize) -> Self {
+        doc.settle();
         let mut hist = History::new(first, doc.clone());
         hist.max_steps = steps;
         let saved = path.is_some().then_some(0);
@@ -213,7 +237,13 @@ impl Doc {
             thumbs: HashMap::new(),
             over: None,
             brush_source: 0,
+            proof_for: (color::coated(), Intent::Relative),
+            proofing: false,
+            gamut: false,
         }
+    }
+    pub fn proof(&self) -> Proof {
+        Proof { target: self.proofing.then(|| self.proof_for.0.clone()), intent: self.proof_for.1, gamut: self.gamut }
     }
     pub fn shown(&self) -> &Document {
         self.preview.as_ref().unwrap_or(&self.doc)
@@ -238,16 +268,27 @@ impl Doc {
         self.tiles.retexture(IRect::new(0, 0, i32::MAX / 2, i32::MAX / 2));
     }
     pub fn commit(&mut self, name: &str) {
+        self.doc.settle();
         self.hist.push(name, &self.doc);
         self.after_change();
     }
     pub fn commit_merged(&mut self, name: &str) {
+        self.doc.settle();
         self.hist.push_merged(name, &self.doc);
         // Der zusammengefasste Schritt kann der gespeicherte gewesen sein; seine Kennung ist neu.
         self.after_change();
     }
     pub fn goto(&mut self, i: usize) {
+        let inks = std::mem::take(&mut self.doc.color.inks);
         self.doc = self.hist.goto(i);
+        if self.doc.color.is_cmyk() {
+            // Einmal gewählte Druckfarben bleiben auch nach dem Rückgängigmachen bekannt.
+            for i in inks {
+                if !self.doc.color.inks.iter().any(|o| o.0 == i.0) {
+                    self.doc.color.inks.push(i);
+                }
+            }
+        }
         self.preview = None;
         self.after_change();
         self.touch_all();
@@ -262,7 +303,8 @@ impl Doc {
         let ok = match self.show {
             Show::Mask(id) => self.doc.layer(id).is_some_and(|l| l.mask.is_some()),
             Show::Alpha(i) => i < self.doc.channels.len(),
-            _ => true,
+            Show::Color(c) => c < 3 || self.doc.color.is_cmyk(),
+            Show::Image => true,
         };
         if !ok {
             self.show = Show::Image;
@@ -275,6 +317,9 @@ impl Doc {
         self.brush_source = self.brush_source.min(self.hist.entries.len() - 1);
     }
     pub fn select_layer(&mut self, id: LayerId) {
+        if let Some(l) = self.doc.layer(id).filter(|_| self.doc.active != id) {
+            crate::actions::note(crate::actions::Step::Layer(l.name.clone()));
+        }
         self.doc.select_layer(id);
         // Einstellungsebenen haben keine Pixel, dort malt man in die Maske.
         let l = self.doc.layer(id);
@@ -311,19 +356,28 @@ impl Doc {
                 return Some(t.tex.id());
             }
         }
-        let mut data = Vec::with_capacity(tw * th * 4);
+        let mut out = l.pixels.like(tw as u32, th as u32);
         for y in 0..th {
             for x in 0..tw {
                 let (dx, dy) = (((x as f32 + 0.5) / k) as i32, ((y as f32 + 0.5) / k) as i32);
                 if let (Some(m), true) = (&l.mask, mask) {
                     let v = m.at(dx, dy);
-                    data.extend([v, v, v, 255]);
+                    out.set(x as i32, y as i32, [v, v, v, 255]);
                 } else {
-                    data.extend(l.pixels.get(dx - l.x, dy - l.y));
+                    let (sx, sy) = (dx - l.x, dy - l.y);
+                    out.put(x as i32, y as i32, l.pixels.px(sx, sy));
+                    if let (Some(k), Some(s)) = (&mut out.k, &l.pixels.k) {
+                        k.put(x as i32, y as i32, s.px(sx, sy));
+                    }
                 }
             }
         }
-        let img = ColorImage::from_rgba_unmultiplied([tw, th], &data);
+        // Text und Formen in CMYK-Dokumenten liegen schon in sRGB vor.
+        let setup = &self.shown().color;
+        if !mask && setup.is_cmyk() == out.k.is_some() {
+            out = color::to_screen(out, setup, &Proof::default());
+        }
+        let img = ColorImage::from_rgba_unmultiplied([tw, th], &out.data);
         let tex = ctx.load_texture("thumb", img, TextureOptions::LINEAR);
         let tid = tex.id();
         self.thumbs.insert((id, mask), Thumb { key, tex });
@@ -334,7 +388,7 @@ impl Doc {
     pub fn overview(&mut self, ctx: &Context) -> Option<TextureId> {
         let id = self.hist.current().id;
         if self.over.as_ref().is_none_or(|o| o.0 != id) {
-            let b = self.comp.flatten(&self.doc);
+            let b = self.comp.view(&self.doc, self.doc.rect(), &Proof::default());
             let level = (b.w.max(b.h) as f32 / 500.0).log2().ceil().max(0.0) as u32;
             let s = shrink(&b, b.rect(), level);
             let img = ColorImage::from_rgba_unmultiplied([s.w as usize, s.h as usize], &s.data);
@@ -346,6 +400,7 @@ impl Doc {
     /// Zeichnet das Bild. `to_screen` bildet Dokumentpunkte auf Bildschirmpunkte ab.
     /// Gibt zurück, ob noch Kacheln fehlen.
     pub fn paint(&mut self, p: &Painter, to_screen: &dyn Fn([f32; 2]) -> Pos2, visible: IRect, zoom: f32) -> bool {
+        let proof = self.proof();
         let doc = self.preview.as_ref().unwrap_or(&self.doc);
         self.tiles.fit(doc.width, doc.height);
         let full = doc.rect();
@@ -371,7 +426,7 @@ impl Doc {
                 }
                 done += 1;
                 let r = IRect::new(x * s, y * s, (x + 1) * s, (y + 1) * s).intersect(&full);
-                self.tiles.compose(r, doc, &self.comp);
+                self.tiles.compose(r, doc, &self.comp, self.show, &proof);
                 let mut b = shrink(&self.tiles.comp, r, level);
                 overlay(&mut b, r, level, doc, self.show, self.quick);
                 let img = ColorImage::from_rgba_unmultiplied([b.w as usize, b.h as usize], &b.data);
@@ -434,11 +489,7 @@ fn overlay(b: &mut PixelBuf, r: IRect, level: u32, doc: &Document, show: Show, q
         }
     };
     match show {
-        Show::Image => {}
-        Show::Color(c) => b.data.chunks_exact_mut(4).for_each(|p| {
-            let v = p[c];
-            p[0..3].fill(v);
-        }),
+        Show::Image | Show::Color(_) => {}
         Show::Alpha(i) => {
             if let Some(c) = doc.channels.get(i) {
                 grey(&|x, y| c.data.get(x, y));

@@ -234,8 +234,8 @@ pub fn render(s: &ShapeSpec) -> (PixelBuf, i32, i32) {
                         a *= if s.stroke_pos == StrokePos::Inside { k } else { 1.0 - k };
                     }
                     let (ox, oy) = (dx - r.x0, dy - r.y0);
-                    let o = paint_over(out.get(ox, oy), c, a, false);
-                    out.set(ox, oy, o);
+                    let o = paint_over(out.px(ox, oy), c.map(f32::from), a, false);
+                    out.put(ox, oy, o);
                 }
             }
         }

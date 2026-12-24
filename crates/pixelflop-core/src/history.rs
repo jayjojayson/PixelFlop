@@ -62,7 +62,7 @@ impl History {
         for e in &self.entries {
             for l in e.doc.all_layers() {
                 if seen.insert(Arc::as_ptr(&l.pixels) as usize) {
-                    n += l.pixels.data.len();
+                    n += l.pixels.bytes();
                 }
                 if let Some(m) = &l.mask {
                     if seen.insert(Arc::as_ptr(&m.data) as usize) {

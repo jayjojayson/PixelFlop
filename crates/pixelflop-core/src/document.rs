@@ -3,6 +3,7 @@
 use crate::adjust::{Adjustment, GradientStop};
 use crate::blend::BlendMode;
 use crate::buffer::{IRect, Mask, PixelBuf, Rgba};
+use crate::color::{self, ColorSetup, Intent, Mode, Profile};
 use crate::shape::ShapeSpec;
 use crate::text::TextSpec;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,15 @@ pub enum FillSpec {
     Gradient { gradient: GradientSpec, angle: f32, scale: f32 },
     /// Muster: 0 Schachbrett, 1 Linien, 2 Punkte, 3 Raster.
     Pattern { kind: u8, a: Rgba, b: Rgba, size: f32 },
+}
+impl FillSpec {
+    pub fn map_colors(&mut self, f: &dyn Fn(Rgba) -> Rgba) {
+        match self {
+            FillSpec::Solid(c) => *c = f(*c),
+            FillSpec::Gradient { gradient, .. } => gradient.stops.iter_mut().for_each(|s| s.color = f(s.color)),
+            FillSpec::Pattern { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -245,6 +255,22 @@ impl Default for LayerStyle {
     }
 }
 impl LayerStyle {
+    pub fn map_colors(&mut self, f: &dyn Fn(Rgba) -> Rgba) {
+        for c in [
+            &mut self.drop_shadow.color,
+            &mut self.inner_shadow.color,
+            &mut self.outer_glow.color,
+            &mut self.inner_glow.color,
+            &mut self.bevel.highlight,
+            &mut self.bevel.shadow,
+            &mut self.satin.color,
+            &mut self.stroke.color,
+        ] {
+            let n = f([c[0], c[1], c[2], 255]);
+            *c = [n[0], n[1], n[2]];
+        }
+        [&mut self.color, &mut self.gradient, &mut self.pattern].into_iter().for_each(|o| o.fill.map_colors(f));
+    }
     pub fn any(&self) -> bool {
         self.drop_shadow.on
             || self.inner_shadow.on
@@ -354,6 +380,28 @@ impl Layer {
         self.y = y;
     }
 
+    /// Übersetzt alle Farben, die nicht in den Pixeln, sondern in Beschreibungen stecken.
+    fn map_colors(&mut self, f: &dyn Fn(Rgba) -> Rgba) {
+        if let Some(s) = &mut self.style {
+            s.map_colors(f);
+        }
+        match &mut self.kind {
+            LayerKind::Adjustment(a) => a.map_colors(f),
+            LayerKind::Fill(s) => s.map_colors(f),
+            LayerKind::Text(t) => t.color = f(t.color),
+            LayerKind::Shape(s) => {
+                if let Some(c) = &mut s.fill {
+                    c.map_colors(f);
+                }
+                if let Some(c) = &mut s.stroke {
+                    *c = f(*c);
+                }
+            }
+            LayerKind::Smart(s) => s.filters.iter_mut().for_each(|s| (s.fg, s.bg) = (f(s.fg), f(s.bg))),
+            LayerKind::Raster | LayerKind::Group { .. } => {}
+        }
+    }
+
     pub fn is_group(&self) -> bool {
         matches!(self.kind, LayerKind::Group { .. })
     }
@@ -422,7 +470,7 @@ impl Layer {
         if u == cur || r.is_empty() {
             return;
         }
-        let mut n = PixelBuf::new(u.w() as u32, u.h() as u32);
+        let mut n = self.pixels.like(u.w() as u32, u.h() as u32);
         n.blit(&self.pixels, self.x - u.x0, self.y - u.y0);
         self.pixels = Arc::new(n);
         self.x = u.x0;
@@ -495,6 +543,15 @@ pub struct Document {
     pub guides_h: Vec<f32>,
     pub guides_v: Vec<f32>,
     pub name_seq: u32,
+    /// Farbmodell, Profil und eigene Druckfarben.
+    #[serde(default)]
+    pub color: ColorSetup,
+    /// Bit je Kanal: 8 oder 16.
+    #[serde(default = "eight")]
+    pub depth: u8,
+}
+fn eight() -> u8 {
+    8
 }
 
 /// Größte erlaubte Kantenlänge; schützt vor Speicherüberlauf bei beschädigten Dateien.
@@ -527,10 +584,110 @@ impl Document {
             guides_h: vec![],
             guides_v: vec![],
             name_seq: 0,
+            color: ColorSetup::default(),
+            depth: 8,
         }
     }
     pub fn rect(&self) -> IRect {
         IRect::from_size(0, 0, self.width, self.height)
+    }
+    pub fn deep(&self) -> bool {
+        self.depth == 16
+    }
+    /// Leeres Bild mit Farbtiefe und Kanälen dieses Dokuments.
+    pub fn blank(&self, w: u32, h: u32) -> PixelBuf {
+        let mut p = PixelBuf::new(w, h);
+        p.set_deep(self.deep());
+        if self.color.is_cmyk() {
+            p.k = Some(Box::new(p.clone()));
+        }
+        p
+    }
+    /// Bringt Pixel beliebiger Herkunft auf Farbmodell und Farbtiefe dieses Dokuments.
+    pub fn adopt(&self, p: &mut Arc<PixelBuf>) {
+        if p.w == 0 || p.h == 0 {
+            if p.deep() != self.deep() || p.k.is_some() != self.color.is_cmyk() {
+                *p = Arc::new(self.blank(p.w, p.h));
+            }
+            return;
+        }
+        if self.color.is_cmyk() != p.k.is_some() {
+            *p = Arc::new(if self.color.is_cmyk() {
+                self.color.import(p)
+            } else {
+                color::convert(&color::coated(), &self.color.profile(), Intent::Perceptual).buf(p)
+            });
+        }
+        if p.deep() != self.deep() {
+            Arc::make_mut(p).set_deep(self.deep());
+        }
+    }
+    /// Rechnet ein fremdes Bild samt seinem Profil in die Farben dieses Dokuments um.
+    pub fn take(&self, p: &PixelBuf, from: &Profile) -> PixelBuf {
+        if from.is_srgb() {
+            // Hier bleiben reines Schwarz und gewählte Druckfarben erhalten.
+            if self.color.is_cmyk() {
+                return self.color.import(p);
+            }
+        }
+        color::convert(from, &self.color.profile(), Intent::Perceptual).buf(p)
+    }
+    /// Nach jedem Schritt: Rasterebenen passen danach zu Farbmodell und Farbtiefe.
+    pub fn settle(&mut self) {
+        let shell = Document { layers: vec![], selection: None, channels: vec![], ..self.clone() };
+        for l in &mut self.layers {
+            l.walk_mut(&mut |l| if l.is_raster() { shell.adopt(&mut l.pixels) });
+        }
+    }
+    pub fn set_depth(&mut self, depth: u8) {
+        self.depth = if depth == 16 { 16 } else { 8 };
+        self.settle();
+    }
+    /// Deutet die vorhandenen Zahlen nach einem anderen Profil. Das Bild sieht danach anders aus.
+    pub fn assign_profile(&mut self, p: Arc<Profile>) -> bool {
+        let ok = p.mode == self.color.mode;
+        if ok {
+            self.color.profile = Some(p);
+        }
+        ok
+    }
+    /// Rechnet alles in ein anderes Profil um, auch über Farbmodelle hinweg. Das Aussehen bleibt möglichst gleich.
+    pub fn convert_profile(&mut self, to: Arc<Profile>, intent: Intent) {
+        let from = self.color.profile();
+        let c = color::convert(&from, &to, intent);
+        let srgb = color::srgb();
+        // Farben in Beschreibungen gelten bei RGB im Dokumentprofil, bei CMYK in sRGB.
+        let space = |p: &Arc<Profile>| if p.mode == Mode::Cmyk { srgb.clone() } else { p.clone() };
+        let colors = color::convert(&space(&from), &space(&to), Intent::Relative);
+        let map = |v: Rgba| {
+            let n = colors.one(v.into()).px;
+            [(n[0] + 0.5) as u8, (n[1] + 0.5) as u8, (n[2] + 0.5) as u8, v[3]]
+        };
+        let old = self.color.clone();
+        self.color.mode = to.mode;
+        self.color.profile = Some(to);
+        if !self.color.is_cmyk() {
+            self.color.inks.clear();
+        }
+        let color = &self.color;
+        for l in &mut self.layers {
+            l.walk_mut(&mut |l| {
+                l.map_colors(&map);
+                let conv = |p: &PixelBuf| match (old.is_cmyk(), p.k.is_some()) {
+                    // Eingebettete RGB-Bilder in CMYK-Dokumenten sind in sRGB.
+                    (true, false) if !color.is_cmyk() => color::convert(&srgb, &color.profile(), intent).buf(p),
+                    (true, false) => p.clone(),
+                    _ => c.buf(p),
+                };
+                match &mut l.kind {
+                    LayerKind::Raster => l.pixels = Arc::new(conv(&l.pixels)),
+                    LayerKind::Smart(s) => s.source = Arc::new(conv(&s.source)),
+                    _ => {}
+                }
+                l.rerender();
+            });
+        }
+        self.settle();
     }
 
     /// Weg durch den Baum: Index je Ebene der Verschachtelung.

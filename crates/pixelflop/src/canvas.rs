@@ -1,6 +1,7 @@
 //! Leinwand: Ansicht, Mausbedienung aller Werkzeuge und Einblendungen über dem Bild.
 
 use crate::app::App;
+use crate::actions::{self, Step};
 use crate::commands::Cmd;
 use crate::doc::{Doc, Target, View, full_mask};
 use crate::lang::t;
@@ -10,6 +11,7 @@ use crate::widgets::checker;
 use eframe::egui::*;
 use pixelflop_core::adjust::GradientStop;
 use pixelflop_core::buffer::{IRect, Mask, PixelBuf, luma};
+use pixelflop_core::color::{Proof, to_screen};
 use pixelflop_core::document::{Document, FillSpec, GradientSpec, Layer, LayerId, LayerKind, size_ok};
 use pixelflop_core::paint::{self, PaintKind, Stroke as Brushing};
 use pixelflop_core::selection::{self, Combine};
@@ -206,12 +208,14 @@ impl App {
     pub fn sample_image(&self, all: bool) -> Option<PixelBuf> {
         let d = self.d()?;
         if all {
-            return Some(d.comp.flatten(&d.doc));
+            return Some(d.comp.view(&d.doc, d.doc.rect(), &Proof::default()));
         }
         let l = d.doc.active_layer()?;
-        let mut b = PixelBuf::new(d.doc.width, d.doc.height);
-        b.blit(&l.pixels, l.x, l.y);
-        Some(b)
+        let mut b = d.doc.blank(d.doc.width, d.doc.height);
+        let mut p = l.pixels.clone();
+        d.doc.adopt(&mut p);
+        b.blit(&p, l.x, l.y);
+        Some(to_screen(b, &d.doc.color, &Proof::default()))
     }
     fn pick(&mut self, p: P, back: bool) {
         let n = self.opt.sample;
@@ -221,17 +225,27 @@ impl App {
             return;
         }
         let b = d.comp.render(&d.doc, r);
-        let (mut s, mut a) = ([0u32; 3], 0u32);
-        for q in b.data.chunks_exact(4) {
-            for c in 0..3 {
-                s[c] += q[c] as u32 * q[3] as u32;
+        let (mut s, mut a) = ([0f32; 4], 0f32);
+        for (x, y) in (0..b.h as i32).flat_map(|y| (0..b.w as i32).map(move |x| (x, y))) {
+            let q = b.px(x, y);
+            for (s, v) in s.iter_mut().zip([q[0], q[1], q[2], b.black(x, y)]) {
+                *s += v * q[3];
             }
-            a += q[3] as u32;
+            a += q[3];
         }
-        if a == 0 {
+        if a <= 0.0 {
             return;
         }
-        let c = [(s[0] / a) as u8, (s[1] / a) as u8, (s[2] / a) as u8, 255];
+        let v = s.map(|v| v / a);
+        let c = if d.doc.color.is_cmyk() {
+            // Beim Loslassen werden die genauen Druckanteile gemerkt.
+            let ink = v.map(|v| (255.0 - v) / 2.55);
+            let c = d.doc.color.rgb_of(ink);
+            self.picked = Some((back, ink));
+            [c[0], c[1], c[2], 255]
+        } else {
+            [(v[0] + 0.5) as u8, (v[1] + 0.5) as u8, (v[2] + 0.5) as u8, 255]
+        };
         if back { self.bg = c } else { self.fg = c }
     }
 
@@ -261,14 +275,7 @@ impl App {
             l.ensure_covers(f.rect());
             let (ox, oy) = (f.x - l.x, f.y - l.y);
             let p = Arc::make_mut(&mut l.pixels);
-            for y in 0..f.pixels.h as i32 {
-                for x in 0..f.pixels.w as i32 {
-                    let c = f.pixels.get(x, y);
-                    if c[3] > 0 {
-                        p.set(x + ox, y + oy, paint::paint_over(p.get(x + ox, y + oy), c, 1.0, false));
-                    }
-                }
-            }
+            paint::stamp(p, &f.pixels, (ox, oy), false, &|_, _| 1.0);
         }
         doc.select_layer(src);
     }
@@ -462,6 +469,8 @@ impl App {
         }
         if let Some(f) = mv.float {
             Self::drop_float(&mut d.doc, f);
+        } else if !mv.copy {
+            actions::note_change(&d.hist.current().doc, &d.doc);
         }
         d.commit(if mv.copy { t("Kopie verschieben", "Move Copy") } else { t("Verschieben", "Move") });
         d.touch_all();
@@ -582,7 +591,8 @@ impl App {
                 }
                 return;
             };
-            let mut s = Brushing::new(kind, brush, fg, l.pixels.clone());
+            let c = self.d().map_or(fg.into(), |d| d.doc.color.tint(fg));
+            let mut s = Brushing::new(kind, brush, c, l.pixels.clone());
             s.lock_alpha = l.lock_alpha;
             s.selection = self.d().and_then(|d| d.doc.selection.as_ref()).map(|s| s.crop(l.rect(), 0));
             self.act = Act::Paint(Painting { stroke: s, mask: None, quick: false, name, last: p });
@@ -672,6 +682,8 @@ impl App {
         if let Some(f) = x.float {
             Self::drop_float(&mut d.doc, f);
             d.doc.selection = None;
+        } else {
+            actions::note(Step::Transform(x.matrix()));
         }
         d.commit(t("Frei transformieren", "Free Transform"));
         d.touch_all();
@@ -804,6 +816,7 @@ impl App {
         let del = self.opt.crop_delete;
         let changed = self.d().is_some_and(|d| d.doc.rect() != r);
         if changed {
+            actions::note(Step::Crop { rect: [r.x0, r.y0, r.x1, r.y1], delete: del });
             self.edit(t("Freistellen", "Crop"), |d, _| {
                 d.set_canvas(r, del);
                 d.selection = None;
@@ -867,6 +880,10 @@ impl App {
                 d.goto(d.hist.pos);
             }
         } else if d.doc != d.hist.current().doc {
+            match (d.hist.current().doc.layer(id), d.doc.layer(id)) {
+                (None, Some(l)) => actions::note(Step::Add { name: l.name.clone(), kind: l.kind.clone() }),
+                _ => actions::note_change(&d.hist.current().doc, &d.doc),
+            }
             d.commit("Text");
         }
         d.touch_all();
@@ -959,6 +976,7 @@ impl App {
         let name = self.tool.name();
         match self.opt.shape_mode {
             ShapeMode::Layer => {
+                actions::note(Step::Add { name: name.into(), kind: LayerKind::Shape(s.clone()) });
                 self.edit(name, |d, _| {
                     d.insert_above_active(Layer::shape(name, s));
                     true
@@ -966,7 +984,8 @@ impl App {
             }
             ShapeMode::Pixels => {
                 self.edit_pixels(name, |d, _| {
-                    let l = Layer::shape("", s);
+                    let mut l = Layer::shape("", s);
+                    d.adopt(&mut l.pixels);
                     let r = d.rect();
                     let sel = d.selection.clone();
                     let Some(t) = d.active_mut().filter(|t| t.is_raster() && !t.lock_pixels) else { return false };
@@ -975,12 +994,7 @@ impl App {
                     }
                     let (ox, oy, la) = (l.x - t.x, l.y - t.y, t.lock_alpha);
                     let p = Arc::make_mut(&mut t.pixels);
-                    for y in 0..l.pixels.h as i32 {
-                        for x in 0..l.pixels.w as i32 {
-                            let k = sel.as_ref().map_or(1.0, |s| s.get(x + l.x, y + l.y) as f32 / 255.0);
-                            p.set(x + ox, y + oy, paint::paint_over(p.get(x + ox, y + oy), l.pixels.get(x, y), k, la));
-                        }
-                    }
+                    paint::stamp(p, &l.pixels, (ox, oy), la, &|x, y| sel.as_ref().map_or(1.0, |s| s.get(x + l.x, y + l.y) as f32 / 255.0));
                     true
                 });
             }
@@ -1602,6 +1616,11 @@ impl App {
             return;
         }
         let _ = pos;
+        if let (Some((back, ink)), Some(d)) = (self.picked.take(), self.dm()) {
+            let c = d.doc.color.remember(ink);
+            let c = [c[0], c[1], c[2], 255];
+            if back { self.bg = c } else { self.fg = c }
+        }
         match std::mem::replace(&mut self.act, Act::None) {
             Act::Paint(pt) => self.end_paint(pt),
             Act::ZoomDrag { from, moved: false, .. } => {
@@ -1623,6 +1642,7 @@ impl App {
                 } else {
                     selection::rect(w, h, IRect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32))
                 };
+                actions::note(Step::Select { ellipse: self.tool == Tool::MarqueeEllipse, rect: r, mode });
                 self.select(self.tool.name(), mask, mode);
             }
             Act::Lasso { pts, mode, .. } => self.finish_polygon(pts, mode),

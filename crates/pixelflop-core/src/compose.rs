@@ -3,8 +3,9 @@
 //! Gerechnet wird in Streifen, die unabhängig voneinander auf allen Prozessorkernen laufen.
 
 use crate::adjust::{Compiled, gradient_at};
-use crate::blend::{BlendMode, blend};
+use crate::blend::{BlendMode, blend, blend_black};
 use crate::buffer::{IRect, PixelBuf};
+use crate::color::{ColorSetup, Proof, to_screen};
 use crate::document::*;
 use crate::style::{Piece, StyleRender, render_style};
 use rayon::prelude::*;
@@ -13,6 +14,9 @@ use std::sync::{Arc, Mutex};
 
 const BAND: i32 = 48;
 
+/// Vormultiplizierter Bildpunkt: drei Farben, Deckkraft und Schwarz (nur bei CMYK von Belang).
+type Px = [f32; 5];
+
 struct CacheEntry {
     pixels: Arc<PixelBuf>,
     x: i32,
@@ -20,6 +24,8 @@ struct CacheEntry {
     mask: Option<LayerMask>,
     style: Box<LayerStyle>,
     doc: IRect,
+    /// Kennzahl der Farbeinstellungen, siehe `ColorSetup::key`.
+    color: u64,
     render: Arc<StyleRender>,
 }
 
@@ -27,19 +33,21 @@ struct CacheEntry {
 #[derive(Default)]
 pub struct Compositor {
     cache: Mutex<HashMap<LayerId, CacheEntry>>,
+    /// Für CMYK übersetzte Pixel von Text, Formen und Smartobjekten.
+    inks: Mutex<HashMap<LayerId, (Arc<PixelBuf>, u64, Arc<PixelBuf>)>>,
 }
 
 /// Vormultiplizierte Farben eines Streifens.
 struct Band {
     r: IRect,
-    px: Vec<[f32; 4]>,
+    px: Vec<Px>,
 }
 impl Band {
     fn new(r: IRect) -> Self {
-        Self { r, px: vec![[0.0; 4]; r.w() as usize * r.h() as usize] }
+        Self { r, px: vec![[0.0; 5]; r.w() as usize * r.h() as usize] }
     }
     #[inline]
-    fn row(&mut self, y: i32) -> &mut [[f32; 4]] {
+    fn row(&mut self, y: i32) -> &mut [Px] {
         let w = self.r.w() as usize;
         let o = (y - self.r.y0) as usize * w;
         &mut self.px[o..o + w]
@@ -50,6 +58,8 @@ struct Ctx<'a> {
     doc: IRect,
     styles: &'a HashMap<LayerId, Arc<StyleRender>>,
     adj: &'a HashMap<LayerId, Compiled>,
+    inks: &'a HashMap<LayerId, Arc<PixelBuf>>,
+    setup: &'a ColorSetup,
 }
 
 #[inline]
@@ -63,7 +73,7 @@ fn noise(x: i32, y: i32) -> f32 {
 
 /// Mischt eine vormultiplizierte Quelle auf den vormultiplizierten Hintergrund.
 #[inline]
-fn over(b: &mut [f32; 4], s: [f32; 4], k: f32, mode: BlendMode, x: i32, y: i32) {
+fn over(b: &mut Px, s: Px, k: f32, mode: BlendMode, x: i32, y: i32) {
     let mut sa = s[3] * k;
     if sa <= 0.0 {
         return;
@@ -78,7 +88,7 @@ fn over(b: &mut [f32; 4], s: [f32; 4], k: f32, mode: BlendMode, x: i32, y: i32) 
     }
     let ba = b[3];
     if matches!(mode, BlendMode::Normal | BlendMode::Dissolve | BlendMode::PassThrough) || ba <= 0.0 {
-        for i in 0..3 {
+        for i in [0, 1, 2, 4] {
             b[i] = s[i] * k + b[i] * (1.0 - sa);
         }
     } else {
@@ -88,15 +98,17 @@ fn over(b: &mut [f32; 4], s: [f32; 4], k: f32, mode: BlendMode, x: i32, y: i32) 
         for i in 0..3 {
             b[i] = cs[i] * sa * (1.0 - ba) + b[i] * (1.0 - sa) + sa * ba * m[i];
         }
+        let sk = s[4] / s[3];
+        b[4] = sk * sa * (1.0 - ba) + b[4] * (1.0 - sa) + sa * ba * blend_black(mode, b[4] / ba, sk);
     }
     b[3] = sa + ba * (1.0 - sa);
 }
 
 #[inline]
-fn premul(p: [u8; 4]) -> [f32; 4] {
-    let a = p[3] as f32 / 255.0;
+fn premul(p: [f32; 4], black: f32) -> Px {
+    let a = p[3] / 255.0;
     let k = a / 255.0;
-    [p[0] as f32 * k, p[1] as f32 * k, p[2] as f32 * k, a]
+    [p[0] * k, p[1] * k, p[2] * k, a, black * k]
 }
 
 /// Position 0 bis 1 im Verlauf für Start und Ende in Pixeln.
@@ -190,7 +202,7 @@ impl Ctx<'_> {
                     let x0 = acc.r.x0;
                     for (k, (a, b)) in acc.row(y).iter_mut().zip(t.row(y).iter()).enumerate() {
                         let m = masked.map_or(1.0, |m| m.at(x0 + k as i32, y) as f32 / 255.0) * l.opacity;
-                        for c in 0..4 {
+                        for c in 0..5 {
                             a[c] += (b[c] - a[c]) * m;
                         }
                     }
@@ -240,6 +252,7 @@ impl Ctx<'_> {
                 }
             }
             LayerKind::Fill(f) => {
+                let (f, black) = self.setup.split_fill(f);
                 let mask = l.mask.as_ref().filter(|m| m.enabled);
                 for y in t.r.y0..t.r.y1 {
                     let x0 = t.r.x0;
@@ -247,9 +260,10 @@ impl Ctx<'_> {
                         let x = x0 + i as i32;
                         let k = mask.map_or(1.0, |m| m.at(x, y) as f32 / 255.0);
                         if k > 0.0 {
-                            let c = fill_color(f, x, y, self.doc);
+                            let c = fill_color(&f, x, y, self.doc);
                             let a = c[3] * k;
-                            *p = [c[0] * a, c[1] * a, c[2] * a, a];
+                            let b = black.as_ref().map_or(1.0, |b| fill_color(b, x, y, self.doc)[0]);
+                            *p = [c[0] * a, c[1] * a, c[2] * a, a, b * a];
                         }
                     }
                 }
@@ -261,22 +275,24 @@ impl Ctx<'_> {
 
     fn pixels(&self, l: &Layer, k: f32, mode: BlendMode, acc: &mut Band) {
         let r = l.rect().intersect(&acc.r);
+        let src = self.inks.get(&l.id).unwrap_or(&l.pixels);
         let mask = l.mask.as_ref().filter(|m| m.enabled);
         if r.is_empty() {
             return;
         }
         for y in r.y0..r.y1 {
             let bx = acc.r.x0;
-            let s = l.pixels.idx((r.x0 - l.x) as u32, (y - l.y) as u32);
-            let src = &l.pixels.data[s..s + r.w() as usize * 4];
+            let s = src.idx((r.x0 - l.x) as u32, (y - l.y) as u32);
             let row = &mut acc.row(y)[(r.x0 - bx) as usize..(r.x1 - bx) as usize];
-            for (i, (b, p)) in row.iter_mut().zip(src.chunks_exact(4)).enumerate() {
-                if p[3] == 0 {
+            for (i, b) in row.iter_mut().enumerate() {
+                let at = s + i * 4;
+                // Fast durchsichtige 16-Bit-Werte stecken nur im unteren Byte.
+                if src.data[at + 3] == 0 && src.lo.as_ref().is_none_or(|l| l[at + 3] == 0) {
                     continue;
                 }
                 let x = r.x0 + i as i32;
                 let k = mask.map_or(k, |m| k * m.at(x, y) as f32 / 255.0);
-                over(b, premul([p[0], p[1], p[2], p[3]]), k, mode, x, y);
+                over(b, premul(src.at(at), src.k.as_ref().map_or(255.0, |k| k.at(at)[0])), k, mode, x, y);
             }
         }
     }
@@ -287,9 +303,9 @@ impl Ctx<'_> {
             let bx = acc.r.x0;
             let row = acc.row(y);
             for x in r.x0..r.x1 {
-                let s = p.buf.get(x - p.x, y - p.y);
-                if s[3] != 0 {
-                    over(&mut row[(x - bx) as usize], premul(s), k * p.opacity, p.blend, x, y);
+                let s = p.buf.px(x - p.x, y - p.y);
+                if s[3] > 0.0 {
+                    over(&mut row[(x - bx) as usize], premul(s, p.buf.black(x - p.x, y - p.y)), k * p.opacity, p.blend, x, y);
                 }
             }
         }
@@ -311,8 +327,19 @@ impl Ctx<'_> {
                     continue;
                 }
                 let cb = [b[0] / a, b[1] / a, b[2] / a];
-                let mut n = c.apply(cb);
-                if !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough) {
+                let normal = matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough);
+                let mut n = if self.setup.is_cmyk() {
+                    let kb = b[4] / a;
+                    let (n, mut kn) = c.apply_ink(cb, kb);
+                    if !normal {
+                        kn = blend_black(l.blend, kb, kn);
+                    }
+                    b[4] = (kb + (kn - kb) * k) * a;
+                    n
+                } else {
+                    c.apply(cb)
+                };
+                if !normal {
                     n = blend(l.blend, cb, n);
                 }
                 for q in 0..3 {
@@ -344,9 +371,9 @@ impl Ctx<'_> {
                 if a <= 0.0 || s[3] <= 0.0 {
                     continue;
                 }
-                let mut o = [b[0] / a, b[1] / a, b[2] / a, 1.0];
+                let mut o = [b[0] / a, b[1] / a, b[2] / a, 1.0, b[4] / a];
                 over(&mut o, *s, k, l.blend, x0 + i as i32, y);
-                for q in 0..3 {
+                for q in [0, 1, 2, 4] {
                     b[q] = o[q] * a;
                 }
             }
@@ -356,7 +383,7 @@ impl Ctx<'_> {
 
 impl Compositor {
     fn styles(&self, doc: &Document) -> HashMap<LayerId, Arc<StyleRender>> {
-        let rect = doc.rect();
+        let (rect, color) = (doc.rect(), doc.color.key());
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = HashMap::new();
         for l in doc.all_layers() {
@@ -369,12 +396,16 @@ impl Compositor {
                 _ => false,
             };
             let hit = cache.get(&l.id).filter(|e| {
-                Arc::ptr_eq(&e.pixels, &l.pixels) && e.x == l.x && e.y == l.y && e.doc == rect && same_mask(&e.mask) && e.style == *st
+                Arc::ptr_eq(&e.pixels, &l.pixels) && e.x == l.x && e.y == l.y && e.doc == rect && e.color == color && same_mask(&e.mask) && e.style == *st
             });
             let render = match hit {
                 Some(e) => e.render.clone(),
                 None => {
-                    let render = Arc::new(render_style(l, rect));
+                    let mut render = render_style(l, rect);
+                    if doc.color.is_cmyk() {
+                        render.below.iter_mut().chain(&mut render.above).for_each(|p| p.buf = doc.color.import(&p.buf));
+                    }
+                    let render = Arc::new(render);
                     cache.insert(
                         l.id,
                         CacheEntry {
@@ -384,6 +415,7 @@ impl Compositor {
                             mask: l.mask.clone(),
                             style: st.clone(),
                             doc: rect,
+                            color,
                             render: render.clone(),
                         },
                     );
@@ -396,7 +428,34 @@ impl Compositor {
         out
     }
 
-    /// Rendert einen Ausschnitt des Dokuments.
+    /// Pixel ohne Schwarzkanal für CMYK übersetzen und bis zur nächsten Änderung vorhalten.
+    fn inks_for(&self, doc: &Document, layers: &[Layer]) -> HashMap<LayerId, Arc<PixelBuf>> {
+        let mut out = HashMap::new();
+        let mut cache = self.inks.lock().unwrap_or_else(|e| e.into_inner());
+        if doc.color.is_cmyk() {
+            let key = doc.color.key();
+            let mut all = vec![];
+            layers.iter().for_each(|l| l.walk(&mut |l| all.push(l)));
+            for l in all.into_iter().filter(|l| l.has_pixels() && l.pixels.w > 0 && l.pixels.k.is_none()) {
+                let hit = cache.get(&l.id).filter(|c| Arc::ptr_eq(&c.0, &l.pixels) && c.1 == key).map(|c| c.2.clone());
+                let p = hit.unwrap_or_else(|| {
+                    let p = Arc::new(doc.color.import(&l.pixels));
+                    cache.insert(l.id, (l.pixels.clone(), key, p.clone()));
+                    p
+                });
+                out.insert(l.id, p);
+            }
+        }
+        cache.retain(|k, _| out.contains_key(k));
+        out
+    }
+
+    /// Ausschnitt für den Bildschirm: 8 Bit sRGB, auf Wunsch mit simuliertem Druck.
+    pub fn view(&self, doc: &Document, region: IRect, proof: &Proof) -> PixelBuf {
+        to_screen(self.render(doc, region), &doc.color, proof)
+    }
+
+    /// Rendert einen Ausschnitt des Dokuments in dessen eigenen Farbwerten.
     pub fn render(&self, doc: &Document, region: IRect) -> PixelBuf {
         self.render_layers(doc, &doc.layers, region)
     }
@@ -407,28 +466,31 @@ impl Compositor {
         for l in layers {
             l.walk(&mut |l| {
                 if let LayerKind::Adjustment(a) = &l.kind {
-                    adj.insert(l.id, a.compile());
+                    adj.insert(l.id, a.compile_for(&doc.color));
                 }
             });
         }
-        let ctx = Ctx { doc: doc.rect(), styles: &styles, adj: &adj };
-        let mut out = PixelBuf::new(region.w() as u32, region.h() as u32);
+        let inks = self.inks_for(doc, layers);
+        let ctx = Ctx { doc: doc.rect(), styles: &styles, adj: &adj, inks: &inks, setup: &doc.color };
+        let mut out = doc.blank(region.w() as u32, region.h() as u32);
         if region.is_empty() {
             return out;
         }
-        let stride = region.w() as usize * 4;
-        out.data.par_chunks_mut(stride * BAND as usize).enumerate().for_each(|(i, chunk)| {
+        out.planes().par_chunks_mut(BAND as usize).enumerate().for_each(|(i, rows)| {
             let y0 = region.y0 + i as i32 * BAND;
-            let r = IRect::new(region.x0, y0, region.x1, (y0 + BAND).min(region.y1));
+            let r = IRect::new(region.x0, y0, region.x1, y0 + rows.len() as i32);
             let mut acc = Band::new(r);
             ctx.list(layers, &mut acc);
-            for (o, p) in chunk.chunks_exact_mut(4).zip(&acc.px) {
-                if p[3] > 0.0 {
-                    let k = 255.0 / p[3];
-                    o[0] = (p[0] * k + 0.5).clamp(0.0, 255.0) as u8;
-                    o[1] = (p[1] * k + 0.5).clamp(0.0, 255.0) as u8;
-                    o[2] = (p[2] * k + 0.5).clamp(0.0, 255.0) as u8;
-                    o[3] = (p[3] * 255.0 + 0.5).min(255.0) as u8;
+            for (y, (row, black)) in rows.iter_mut().enumerate() {
+                for (x, p) in acc.row(y0 + y as i32).iter().enumerate() {
+                    if p[3] > 0.0 {
+                        let k = 255.0 / p[3];
+                        let a = (p[3] * 255.0).min(255.0);
+                        row.put(x, [p[0] * k, p[1] * k, p[2] * k, a]);
+                        if let Some(b) = black {
+                            b.put(x, [p[4] * k, p[4] * k, p[4] * k, a]);
+                        }
+                    }
                 }
             }
         });

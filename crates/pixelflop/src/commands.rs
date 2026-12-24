@@ -1,8 +1,9 @@
 //! Alle Befehle: Namen, Tastenkürzel, Menüs und Ausführung an einer Stelle.
 
+use crate::actions::{Step, note};
 use crate::app::App;
 use crate::canvas::Act;
-use crate::dialogs::{Dialog, LiveOp, Op};
+use crate::dialogs::{Dialog, LiveOp, Op, ProfileUse};
 use crate::doc::{Doc, Show, Target, full_mask};
 use crate::lang::{de, t};
 use crate::theme::{Theme, tk};
@@ -11,12 +12,13 @@ use eframe::egui::*;
 use pixelflop_core::adjust::{Adjustment, Auto, auto_levels, equalize};
 use pixelflop_core::blend::BlendMode;
 use pixelflop_core::buffer::{IRect, Mask};
+use pixelflop_core::color::{Intent, Mode};
 use pixelflop_core::document::{Channel, FillSpec, Layer, LayerKind, LayerMask};
 use pixelflop_core::ops::AlignTo;
 use pixelflop_core::{filters, paint, selection, transform};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Modify {
     Feather,
     Grow,
@@ -33,10 +35,11 @@ pub enum FillKind {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Cmd {
-    New, Open, Place, Save, SaveAs, SavePsd, Export, Close, CloseAll, Quit, Recent(usize),
+    New, Open, Place, Save, SaveAs, SavePsd, Export, Batch, Record, PlayAction, Close, CloseAll, Quit, Recent(usize),
     Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform,
     LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs,
     Adjust(usize), AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights,
+    ModeRgb, ModeCmyk, Depth8, Depth16, AssignProfile, ConvertProfile, ProofColors, GamutWarning, ProofSetup,
     ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny, FlipH, FlipV, CropSel, Trim, DuplicateDoc,
     NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, NewGroup, GroupSel, Ungroup, AdjLayer(usize), FillLayer(FillKind),
     Styles, CopyStyle, PasteStyle, ClearStyle, MaskReveal, MaskHide, MaskDelete, MaskApply, MaskInvert, MaskToggle,
@@ -73,6 +76,9 @@ impl Cmd {
             SaveAs => t("Speichern unter …", "Save As…"),
             SavePsd => t("Kopie als PSD speichern …", "Save a Copy as PSD…"),
             Export => t("Exportieren als …", "Export As…"),
+            Batch => t("Stapelverarbeitung …", "Batch…"),
+            Record => t("Aktion aufzeichnen/beenden", "Record/Stop Action"),
+            PlayAction => t("Gewählte Aktion abspielen", "Play Selected Action"),
             Close => t("Schließen", "Close"),
             CloseAll => t("Alle schließen", "Close All"),
             Quit => t("PixelFlop beenden", "Quit PixelFlop"),
@@ -105,6 +111,15 @@ impl Cmd {
             AutoColor => t("Auto-Farbe", "Auto Color"),
             Equalize => t("Tonwertangleichung", "Equalize"),
             ShadowsHighlights => t("Tiefen/Lichter …", "Shadows/Highlights…"),
+            ModeRgb => t("RGB-Farbe", "RGB Color"),
+            ModeCmyk => t("CMYK-Farbe", "CMYK Color"),
+            Depth8 => t("8 Bit/Kanal", "8 Bits/Channel"),
+            Depth16 => t("16 Bit/Kanal", "16 Bits/Channel"),
+            AssignProfile => t("Profil zuweisen …", "Assign Profile…"),
+            ConvertProfile => t("In Profil umwandeln …", "Convert to Profile…"),
+            ProofColors => t("Farbproof", "Proof Colors"),
+            GamutWarning => t("Farbumfang-Warnung", "Gamut Warning"),
+            ProofSetup => t("Farbproof einrichten …", "Proof Setup…"),
             ImageSize => t("Bildgröße …", "Image Size…"),
             CanvasSize => t("Arbeitsfläche …", "Canvas Size…"),
             RotCw => t("90° im Uhrzeigersinn", "90° Clockwise"),
@@ -190,7 +205,7 @@ impl Cmd {
             ClearGuides => t("Hilfslinien löschen", "Clear Guides"),
             HidePanels => t("Paneele ein-/ausblenden", "Show/Hide Panels"),
             Fullscreen => t("Vollbild", "Full Screen"),
-            SetTheme(th) => return format!("{} {}", t("Theme", "Theme"), th.name()),
+            SetTheme(th) => return th.name().into(),
             German => "Deutsch",
             English => "English",
             Palette => t("Befehl suchen …", "Find Command…"),
@@ -220,6 +235,7 @@ impl Cmd {
             CopyMerged => (cs(), Key::C),
             Paste => (C, Key::V),
             Clear => (N, Key::Delete),
+            PlayAction => (N, Key::F9),
             Fill => (S, Key::F5),
             FillFg => (Modifiers::ALT, Key::Backspace),
             FillBg => (C, Key::Backspace),
@@ -234,6 +250,8 @@ impl Cmd {
             AutoTone => (cs(), Key::L),
             AutoContrast => (csa(), Key::L),
             AutoColor => (cs(), Key::B),
+            ProofColors => (C, Key::Y),
+            GamutWarning => (cs(), Key::Y),
             ImageSize => (ca(), Key::I),
             CanvasSize => (ca(), Key::C),
             NewLayer => (cs(), Key::N),
@@ -280,8 +298,8 @@ impl Cmd {
     pub fn all() -> Vec<Cmd> {
         use Cmd::*;
         let mut v = vec![
-            New, Open, Place, Save, SaveAs, SavePsd, Export, Close, CloseAll, Quit, Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform,
-            LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs, AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights, ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny,
+            New, Open, Place, Save, SaveAs, SavePsd, Export, Batch, Record, PlayAction, Close, CloseAll, Quit, Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform,
+            LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs, AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights, ModeRgb, ModeCmyk, Depth8, Depth16, AssignProfile, ConvertProfile, ProofColors, GamutWarning, ProofSetup, ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny,
             FlipH, FlipV, CropSel, Trim, DuplicateDoc, NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, NewGroup, GroupSel, Ungroup, FillLayer(FillKind::Solid), FillLayer(FillKind::Gradient),
             FillLayer(FillKind::Pattern), Styles, CopyStyle, PasteStyle, ClearStyle, MaskReveal, MaskHide, MaskDelete, MaskApply, MaskInvert, MaskToggle, Clip, Rasterize, ToSmart, Merge,
             MergeVisible, Flatten, Stamp, LayerUp, LayerDown, LayerFront, LayerBack, AlignL, AlignCH, AlignR, AlignT, AlignCV, AlignB, DistH, DistV, RenameLayer, SelAll, Deselect, Reselect,
@@ -294,9 +312,31 @@ impl Cmd {
         v.extend(filters::FILTERS.iter().map(|f| Filter(f.id)));
         v
     }
+    /// Wirkt sofort und ohne Rückfrage auf das Bild und gehört deshalb als Schritt in eine Aktion.
+    pub fn records(self) -> bool {
+        use Cmd::*;
+        match self {
+            Adjust(i) => i == INVERT,
+            Filter(id) => filters::find(id).is_some_and(|f| f.params.is_empty()),
+            Cut | Copy | CopyMerged | Clear | FillFg | FillBg | ContentFill | LayerFlipH | LayerFlipV | LayerCw | LayerCcw | Layer180 | AutoTone | AutoContrast | AutoColor | Equalize | ModeRgb | ModeCmyk
+            | Depth8 | Depth16 | RotCw | RotCcw | Rot180 | FlipH | FlipV | CropSel | Trim | NewLayer | ViaCopy | ViaCut | DupLayer | DelLayer | NewGroup | GroupSel | Ungroup | AdjLayer(_) | FillLayer(_)
+            | PasteStyle | ClearStyle | MaskReveal | MaskHide | MaskDelete | MaskApply | MaskInvert | MaskToggle | Clip | Rasterize | ToSmart | Merge | MergeVisible | Flatten | Stamp | LayerUp | LayerDown
+            | LayerFront | LayerBack | AlignL | AlignCH | AlignR | AlignT | AlignCV | AlignB | DistH | DistV | SelAll | Deselect | Reselect | Inverse | SelFromLayer | SelFromMask | SaveSel | LoadSel(_)
+            | ClearGuides => true,
+            _ => false,
+        }
+    }
+    /// Schreibweise in Aktionsdateien.
+    pub fn key(self) -> String {
+        format!("{self:?}")
+    }
+    pub fn from_key(k: &str) -> Option<Cmd> {
+        let n = Adjustment::catalog().len();
+        Cmd::all().into_iter().chain((0..n).map(Cmd::AdjLayer)).chain((0..32).map(Cmd::LoadSel)).find(|c| c.records() && c.key() == k)
+    }
     pub fn needs_doc(self) -> bool {
         use Cmd::*;
-        !matches!(self, New | Open | Quit | Recent(_) | Prefs | Paste | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | German | English | Palette | Shortcuts | CheckUpdate | Website | About)
+        !matches!(self, New | Open | Batch | Record | Quit | Recent(_) | Prefs | Paste | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | German | English | Palette | Shortcuts | CheckUpdate | Website | About)
     }
 }
 
@@ -447,12 +487,23 @@ impl App {
     }
 
     pub fn run(&mut self, c: Cmd) {
+        self.nested += 1;
+        self.execute(c);
+        self.nested -= 1;
+        if self.nested == 0 && c.records() && self.d().is_some() {
+            if matches!(c, Cmd::FillFg | Cmd::FillBg | Cmd::FillLayer(_)) {
+                self.note_colors();
+            }
+            note(Step::Cmd(c.key()));
+        }
+    }
+    fn execute(&mut self, c: Cmd) {
         use Cmd::*;
         if c.needs_doc() && self.d().is_none() {
             return;
         }
         // Befehle, die nur die Ansicht betreffen, lassen laufende Modi in Ruhe.
-        let quiet = matches!(c, ZoomIn | ZoomOut | Fit | Zoom100 | Zoom200 | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | German | English);
+        let quiet = matches!(c, ZoomIn | ZoomOut | Fit | Zoom100 | Zoom200 | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | ProofColors | GamutWarning | SetTheme(_) | German | English);
         if !quiet {
             if let (Undo, Some(_)) = (c, &self.xf) {
                 self.cancel_transform();
@@ -476,6 +527,16 @@ impl App {
             }
             SavePsd => self.save_psd_copy(),
             Export => self.dialog = Some(Dialog::export(self)),
+            Batch => {
+                if self.actions.recording.is_none() && !self.actions.playing() && !self.actions.batching() {
+                    self.dialog = Some(crate::actions::batch_dialog(self));
+                }
+            }
+            Record => {
+                self.record();
+                self.ui.tabs[2] = 4;
+            }
+            PlayAction => self.play(self.actions.sel),
             Close => self.close(self.cur),
             CloseAll => self.close_all(false),
             Quit => self.close_all(true),
@@ -547,6 +608,35 @@ impl App {
                 });
             }
             ShadowsHighlights => self.open_live(Op::ShadowsHighlights([35.0, 0.0, 30.0])),
+            ModeRgb | ModeCmyk => {
+                let mode = if c == ModeRgb { Mode::Rgb } else { Mode::Cmyk };
+                if self.d().is_some_and(|d| d.doc.color.mode != mode) {
+                    self.use_profile(ProfileUse::Convert, pixelflop_core::color::default_for(mode), Intent::Perceptual);
+                }
+            }
+            Depth8 | Depth16 => {
+                let n = if c == Depth16 { 16 } else { 8 };
+                self.edit(&name, |d, _| {
+                    let ok = d.depth != n;
+                    d.set_depth(n);
+                    ok
+                });
+            }
+            AssignProfile => self.open_profile(ProfileUse::Assign),
+            ConvertProfile => self.open_profile(ProfileUse::Convert),
+            ProofSetup => self.open_profile(ProfileUse::Proof),
+            ProofColors | GamutWarning => {
+                if let Some(d) = self.dm() {
+                    if c == ProofColors {
+                        d.proofing = !d.proofing;
+                        d.gamut &= d.proofing;
+                    } else {
+                        d.gamut = !d.gamut;
+                        d.proofing |= d.gamut;
+                    }
+                    d.touch_all();
+                }
+            }
             ImageSize => self.dialog = Dialog::image_size(self),
             CanvasSize => self.dialog = Dialog::canvas_size(self),
             RotCw | RotCcw | Rot180 => {
@@ -900,7 +990,10 @@ impl App {
             LastFilter => match self.last_filter.clone() {
                 Some((id, v)) => {
                     let n = filters::find(&id).map_or("", |f| if de() { f.de } else { f.en });
-                    self.apply_live(Op::Filter { id, v }, n.into());
+                    let op = Op::Filter { id, v };
+                    self.note_colors();
+                    note(Step::Op(op.clone()));
+                    self.apply_live(op, n.into());
                 }
                 None => self.toast(t("Es wurde noch kein Filter benutzt.", "No filter has been used yet.")),
             },
@@ -952,7 +1045,7 @@ impl App {
         }
     }
 
-    fn need_selection(&mut self) -> bool {
+    pub fn need_selection(&mut self) -> bool {
         let ok = self.d().is_some_and(|d| d.doc.selection.is_some());
         if !ok {
             self.toast(t("Dafür braucht es zuerst eine Auswahl.", "This needs a selection first."));
@@ -1129,6 +1222,11 @@ impl App {
             Snap => Some(s.set.snap),
             PixelGrid => Some(s.set.pixel_grid),
             QuickMask => Some(s.d().is_some_and(|d| d.quick)),
+            Record => Some(s.actions.recording.is_some()),
+            ModeRgb | ModeCmyk => Some(s.d().is_some_and(|d| d.doc.color.is_cmyk() == (c == ModeCmyk))),
+            Depth8 | Depth16 => Some(s.d().is_some_and(|d| d.doc.deep() == (c == Depth16))),
+            ProofColors => Some(s.d().is_some_and(|d| d.proofing)),
+            GamutWarning => Some(s.d().is_some_and(|d| d.gamut)),
             SetTheme(x) => Some(s.set.theme == x),
             German => Some(de()),
             English => Some(!de()),
@@ -1159,6 +1257,10 @@ impl App {
                     item(ui, c);
                 }
                 ui.separator();
+                for c in [Batch, Record, PlayAction] {
+                    item(ui, c);
+                }
+                ui.separator();
                 for c in [Close, CloseAll] {
                     item(ui, c);
                 }
@@ -1185,6 +1287,13 @@ impl App {
             });
             ui.menu_button(t("Bild", "Image"), |ui| {
                 wide(ui);
+                ui.menu_button(t("Modus", "Mode"), |ui| {
+                    items!(ui, ModeRgb, ModeCmyk);
+                    ui.separator();
+                    items!(ui, Depth8, Depth16);
+                    ui.separator();
+                    items!(ui, AssignProfile, ConvertProfile);
+                });
                 ui.menu_button(t("Korrekturen", "Adjustments"), |ui| {
                     wide(ui);
                     for i in 0..cat {
@@ -1252,6 +1361,8 @@ impl App {
                 wide(ui);
                 items!(ui, ZoomIn, ZoomOut, Fit, Zoom100, Zoom200);
                 ui.separator();
+                items!(ui, ProofSetup, ProofColors, GamutWarning);
+                ui.separator();
                 items!(ui, Rulers, Grid, PixelGrid, Guides, Snap, NewGuide, ClearGuides);
                 ui.separator();
                 items!(ui, HidePanels, Fullscreen);
@@ -1279,7 +1390,7 @@ impl App {
     pub fn show(&mut self, s: Show) {
         if let Some(d) = self.dm() {
             d.show = if d.show == s { Show::Image } else { s };
-            d.retexture();
+            d.touch_all();
         }
     }
 }

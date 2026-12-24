@@ -46,7 +46,7 @@ impl App {
         let groups: [&[&str]; 3] = [
             &[t("Farbe", "Color"), t("Felder", "Swatches"), t("Navigator", "Navigator"), t("Histogramm", "Histogram")],
             &[t("Eigenschaften", "Properties"), t("Korrekturen", "Adjustments"), t("Pinsel", "Brushes")],
-            &[t("Ebenen", "Layers"), t("Kanäle", "Channels"), t("Pfade", "Paths"), t("Protokoll", "History")],
+            &[t("Ebenen", "Layers"), t("Kanäle", "Channels"), t("Pfade", "Paths"), t("Protokoll", "History"), t("Aktionen", "Actions")],
         ];
         for (gi, names) in groups.iter().enumerate() {
             let gh = match gi {
@@ -124,7 +124,8 @@ impl App {
         ScrollArea::vertical().id_salt(("scroll", gi, tab)).auto_shrink(false).show(ui, |ui| {
             match (gi, tab) {
                 (0, 0) => {
-                    let h = (ui.available_height() - 74.0).clamp(60.0, 200.0);
+                    let rows = if color::cmyk() { 100.0 } else { 74.0 };
+                    let h = (ui.available_height() - rows).clamp(60.0, 200.0);
                     color::picker(ui, &mut self.fg, h, false);
                 }
                 (0, 1) => self.swatches_panel(ui),
@@ -138,6 +139,7 @@ impl App {
                 }
                 (2, 1) => self.channels_panel(ui),
                 (2, 2) => self.paths_panel(ui),
+                (2, 4) => self.actions_panel(ui),
                 _ => self.history_panel(ui),
             }
             ui.add_space(6.0);
@@ -203,7 +205,8 @@ impl App {
         let d = self.docs.get(self.cur)?;
         let key = d.hist.current().id ^ d.uid << 32;
         if self.ui.hist.as_ref().is_none_or(|h| h.0 != key) {
-            let img = d.comp.flatten(&d.doc);
+            // Bei CMYK zeigt das Histogramm die Bildschirmfarben.
+            let img = if d.doc.color.is_cmyk() { d.comp.view(&d.doc, d.doc.rect(), &Default::default()) } else { d.comp.flatten(&d.doc) };
             self.ui.hist = Some((key, Box::new(pixelflop_core::adjust::histogram(&img, d.doc.selection.as_deref()))));
         }
         self.ui.hist.as_ref().map(|h| &*h.1)
@@ -328,7 +331,13 @@ impl App {
         let cur = d.show;
         let names: Vec<String> = d.doc.channels.iter().map(|c| c.name.clone()).collect();
         let mask = d.doc.active_layer().filter(|l| l.mask.is_some()).map(|l| (l.id, l.name.clone()));
-        let mut rows = vec![(Show::Image, "RGB".to_string(), k.text), (Show::Color(0), t("Rot", "Red").into(), Color32::from_rgb(235, 80, 80)), (Show::Color(1), t("Grün", "Green").into(), Color32::from_rgb(70, 190, 100)), (Show::Color(2), t("Blau", "Blue").into(), Color32::from_rgb(80, 130, 250))];
+        let mut rows = vec![(Show::Image, d.doc.color.mode.name().to_string(), k.text)];
+        let plates: &[(&str, [u8; 3])] = if d.doc.color.is_cmyk() {
+            &[("Cyan", [0, 174, 224]), ("Magenta", [225, 40, 135]), (t("Gelb", "Yellow"), [245, 205, 30]), (t("Schwarz", "Black"), [70, 72, 78])]
+        } else {
+            &[(t("Rot", "Red"), [235, 80, 80]), (t("Grün", "Green"), [70, 190, 100]), (t("Blau", "Blue"), [80, 130, 250])]
+        };
+        rows.extend(plates.iter().enumerate().map(|(i, (n, c))| (Show::Color(i), (*n).to_string(), Color32::from_rgb(c[0], c[1], c[2]))));
         if let Some((id, n)) = mask {
             rows.push((Show::Mask(id), format!("{} {n}", t("Maske:", "Mask:")), k.muted));
         }

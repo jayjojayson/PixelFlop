@@ -1,7 +1,8 @@
 //! Farbkorrekturen. Dieselbe Beschreibung dient als Einstellungsebene und als direkte Korrektur.
 
 use crate::blend::{lum, set_lum};
-use crate::buffer::{IRect, Mask, PixelBuf};
+use crate::buffer::{Mask, PixelBuf};
+use crate::color::ColorSetup;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -211,6 +212,20 @@ impl Adjustment {
         ]
     }
 
+    /// Übersetzt enthaltene Farben, etwa beim Wechsel des Farbmodells.
+    pub fn map_colors(&mut self, f: &dyn Fn([u8; 4]) -> [u8; 4]) {
+        let rgb = |c: &mut [u8; 3]| {
+            let n = f([c[0], c[1], c[2], 255]);
+            *c = [n[0], n[1], n[2]];
+        };
+        match self {
+            Adjustment::GradientMap { stops, .. } => stops.iter_mut().for_each(|s| s.color = f(s.color)),
+            Adjustment::PhotoFilter { color, .. } => rgb(color),
+            Adjustment::BlackWhite { tint: Some(c), .. } => rgb(c),
+            _ => {}
+        }
+    }
+
     pub fn name(&self, de: bool) -> &'static str {
         use Adjustment::*;
         let (d, e) = match self {
@@ -236,9 +251,13 @@ impl Adjustment {
 
     /// Bereitet Tabellen vor, damit die Berechnung je Pixel schnell ist.
     pub fn compile(&self) -> Compiled {
+        self.compile_for(&ColorSetup::default())
+    }
+    /// Wie `compile`, Farben werden für das Farbmodell des Dokuments übersetzt.
+    pub fn compile_for(&self, setup: &ColorSetup) -> Compiled {
         use Adjustment::*;
         let lut3 = |f: &dyn Fn(usize, f32) -> f32| {
-            let mut t = Box::new([[0f32; 256]; 3]);
+            let mut t = Box::new([[0f32; 256]; 4]);
             for (c, row) in t.iter_mut().enumerate() {
                 for (i, v) in row.iter_mut().enumerate() {
                     *v = f(c, i as f32 / 255.0).clamp(0.0, 1.0);
@@ -263,10 +282,10 @@ impl Adjustment {
                     }
                 })
             }
-            Levels(ch) => lut3(&|c, v| ch[0].eval(ch[c + 1].eval(v))),
+            Levels(ch) => lut3(&|c, v| ch[0].eval(ch.get(c + 1).map_or(v, |k| k.eval(v)))),
             Curves(ch) => {
                 let l: Vec<[f32; 256]> = ch.iter().map(|p| curve_lut(p)).collect();
-                lut3(&|c, v| sample_lut(&l[0], sample_lut(&l[c + 1], v)))
+                lut3(&|c, v| sample_lut(&l[0], l.get(c + 1).map_or(v, |k| sample_lut(k, v))))
             }
             Exposure { exposure, offset, gamma } => {
                 let e = 2f32.powf(*exposure);
@@ -281,14 +300,19 @@ impl Adjustment {
                 lut3(&|_, v| ((v * n).floor().min(n - 1.0)) / (n - 1.0))
             }
             GradientMap { stops, reverse } => {
-                let t = (0..256)
+                let (stops, black) = setup.split_stops(stops);
+                let ramp = |stops: &[GradientStop]| (0..256)
                     .map(|i| {
                         let v = i as f32 / 255.0;
                         let c = gradient_at(stops, if *reverse { 1.0 - v } else { v });
                         [c[0], c[1], c[2]]
                     })
-                    .collect();
-                Compiled::LumaMap(t)
+                    .collect::<Vec<_>>();
+                Compiled::LumaMap(ramp(&stops), ramp(&black))
+            }
+            PhotoFilter { color, density, preserve_luminosity } => {
+                let t = setup.tint([color[0], color[1], color[2], 255]).px;
+                Compiled::Direct(PhotoFilter { color: [t[0] as u8, t[1] as u8, t[2] as u8], density: *density, preserve_luminosity: *preserve_luminosity })
             }
             other => Compiled::Direct(other.clone()),
         }
@@ -296,8 +320,10 @@ impl Adjustment {
 }
 
 pub enum Compiled {
-    Lut(Box<[[f32; 256]; 3]>),
-    LumaMap(Vec<[f32; 3]>),
+    /// Rot, Grün, Blau und als viertes Schwarz (nur Gesamtkurve).
+    Lut(Box<[[f32; 256]; 4]>),
+    /// Verlauf über die Helligkeit, dazu der Schwarzanteil bei CMYK.
+    LumaMap(Vec<[f32; 3]>, Vec<[f32; 3]>),
     Direct(Adjustment),
 }
 
@@ -313,9 +339,61 @@ impl Compiled {
     pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
         match self {
             Compiled::Lut(t) => [sample_lut(&t[0], c[0]), sample_lut(&t[1], c[1]), sample_lut(&t[2], c[2])],
-            Compiled::LumaMap(t) => t[(lum(c).clamp(0.0, 1.0) * 255.0 + 0.5) as usize],
+            Compiled::LumaMap(t, _) => map_luma(t, lum(c)),
             Compiled::Direct(a) => direct(a, c).map(|v| v.clamp(0.0, 1.0)),
         }
+    }
+    /// Dasselbe für CMYK: `c` sind die umgekehrten Buntfarben, `k` das umgekehrte Schwarz.
+    #[inline]
+    pub fn apply_ink(&self, c: [f32; 3], k: f32) -> ([f32; 3], f32) {
+        match self {
+            Compiled::Lut(t) => (self.apply(c), sample_lut(&t[3], k)),
+            Compiled::LumaMap(t, b) => (map_luma(t, lum(c) * k), map_luma(b, lum(c) * k)[0]),
+            Compiled::Direct(a) => {
+                let all = c.map(|v| v * k);
+                match a {
+                    Adjustment::Threshold { .. } => ([1.0; 3], direct(a, all)[0]),
+                    Adjustment::BlackWhite { tint: None, .. } => ([1.0; 3], direct(a, all)[0].clamp(0.0, 1.0)),
+                    Adjustment::BlackWhite { .. } => (self.apply(all), 1.0),
+                    Adjustment::SelectiveColor { ranges, absolute } => {
+                        let (mut o, mut kk) = (c, 1.0 - k);
+                        for (i, r) in ranges.iter().enumerate().filter(|r| *r.1 != [0.0; 4]) {
+                            let w = range_weight(i, all).clamp(0.0, 1.0);
+                            for q in 0..3 {
+                                let ink = 1.0 - o[q];
+                                o[q] -= (r[q] / 100.0 * if *absolute { 1.0 } else { ink }).clamp(-ink, 1.0 - ink) * w;
+                            }
+                            kk += (r[3] / 100.0 * if *absolute { 1.0 } else { kk }).clamp(-kk, 1.0 - kk) * w;
+                        }
+                        (o, 1.0 - kk)
+                    }
+                    _ => (self.apply(c), k),
+                }
+            }
+        }
+    }
+}
+fn map_luma(t: &[[f32; 3]], l: f32) -> [f32; 3] {
+    let x = l.clamp(0.0, 1.0) * 255.0;
+    let i = (x as usize).min(254);
+    let f = x - i as f32;
+    [0, 1, 2].map(|k| t[i][k] + (t[i + 1][k] - t[i][k]) * f)
+}
+/// Wie stark eine Farbe zu einem der neun Bereiche der selektiven Farbkorrektur gehört.
+fn range_weight(i: usize, c: [f32; 3]) -> f32 {
+    let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let md = c[0] + c[1] + c[2] - mx - mn;
+    let on = |b: bool, v: f32| if b { v } else { 0.0 };
+    match i {
+        0 => on(c[0] == mx, mx - md),
+        1 => on(c[2] == mn, md - mn),
+        2 => on(c[1] == mx, mx - md),
+        3 => on(c[0] == mn, md - mn),
+        4 => on(c[2] == mx, mx - md),
+        5 => on(c[1] == mn, md - mn),
+        6 => on(mn > 0.5, mn * 2.0 - 1.0),
+        7 => 1.0 - ((mx - 0.5).abs() + (mn - 0.5).abs()),
+        _ => on(mx < 0.5, 1.0 - mx * 2.0),
     }
 }
 
@@ -446,27 +524,12 @@ fn direct(a: &Adjustment, c: [f32; 3]) -> [f32; 3] {
             if *monochrome { [f(&rows[0]); 3] } else { [f(&rows[0]), f(&rows[1]), f(&rows[2])] }
         }
         SelectiveColor { ranges, absolute } => {
-            let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
-            let md = c[0] + c[1] + c[2] - mx - mn;
-            let w = |i: usize| -> f32 {
-                match i {
-                    0 => if c[0] == mx { mx - md } else { 0.0 },
-                    1 => if c[2] == mn { md - mn } else { 0.0 },
-                    2 => if c[1] == mx { mx - md } else { 0.0 },
-                    3 => if c[0] == mn { md - mn } else { 0.0 },
-                    4 => if c[2] == mx { mx - md } else { 0.0 },
-                    5 => if c[1] == mn { md - mn } else { 0.0 },
-                    6 => if mn > 0.5 { mn * 2.0 - 1.0 } else { 0.0 },
-                    7 => 1.0 - ((mx - 0.5).abs() + (mn - 0.5).abs()),
-                    _ => if mx < 0.5 { 1.0 - mx * 2.0 } else { 0.0 },
-                }
-            };
             let mut o = c;
             for (i, r) in ranges.iter().enumerate() {
                 if *r == [0.0; 4] {
                     continue;
                 }
-                let wt = w(i).clamp(0.0, 1.0);
+                let wt = range_weight(i, c).clamp(0.0, 1.0);
                 for k in 0..3 {
                     let ink = 1.0 - c[k];
                     let d = r[k] / 100.0;
@@ -485,15 +548,26 @@ fn direct(a: &Adjustment, c: [f32; 3]) -> [f32; 3] {
 
 /// Wendet eine Korrektur direkt auf Pixel an.
 pub fn apply_to_pixels(p: &PixelBuf, a: &Adjustment) -> PixelBuf {
-    let c = a.compile();
+    apply_compiled(p, &a.compile())
+}
+pub fn apply_compiled(p: &PixelBuf, c: &Compiled) -> PixelBuf {
     let mut o = p.clone();
-    o.data.par_chunks_exact_mut(4).with_min_len(4096).for_each(|px| {
-        if px[3] == 0 {
-            return;
-        }
-        let r = c.apply([px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0]);
-        for i in 0..3 {
-            px[i] = (r[i] * 255.0 + 0.5) as u8;
+    o.planes().par_iter_mut().for_each(|(row, kr)| {
+        for x in 0..row.len() {
+            let q = row.px(x);
+            if q[3] == 0.0 {
+                continue;
+            }
+            let v = [q[0] / 255.0, q[1] / 255.0, q[2] / 255.0];
+            let r = match kr {
+                None => c.apply(v),
+                Some(kr) => {
+                    let (r, k) = c.apply_ink(v, kr.px(x)[0] / 255.0);
+                    kr.put(x, [k * 255.0, k * 255.0, k * 255.0, q[3]]);
+                    r
+                }
+            };
+            row.put(x, [r[0] * 255.0, r[1] * 255.0, r[2] * 255.0, q[3]]);
         }
     });
     o
@@ -591,52 +665,55 @@ pub fn equalize(p: &PixelBuf, sel: Option<&Mask>) -> Adjustment {
 /// Tiefen/Lichter: hellt dunkle Umgebungen auf und holt helle zurück.
 pub fn shadows_highlights(p: &PixelBuf, shadows: f32, highlights: f32, radius: f32) -> PixelBuf {
     let m = Mask::from_luma(p).blur(radius);
-    let mut o = p.clone();
-    o.data.par_chunks_exact_mut(4).zip(m.data.par_iter()).with_min_len(4096).for_each(|(px, l)| {
-        let l = *l as f32 / 255.0;
-        let s = shadows / 100.0 * (1.0 - l * 2.0).max(0.0);
-        let h = highlights / 100.0 * (l * 2.0 - 1.0).max(0.0);
-        for c in px.iter_mut().take(3) {
-            let v = *c as f32 / 255.0;
-            let v = v.powf(1.0 / (1.0 + s * 1.5));
-            let v = 1.0 - (1.0 - v).powf(1.0 / (1.0 + h * 1.5));
-            *c = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        }
-    });
-    o
+    p.each(&|p| {
+        let mut o = p.clone();
+        o.rows(|y, r| {
+            for x in 0..r.len() {
+                let l = m.get(x as i32, y as i32) as f32 / 255.0;
+                let s = shadows / 100.0 * (1.0 - l * 2.0).max(0.0);
+                let h = highlights / 100.0 * (l * 2.0 - 1.0).max(0.0);
+                let f = |v: f32| {
+                    let v = (v / 255.0).powf(1.0 / (1.0 + s * 1.5));
+                    (1.0 - (1.0 - v).powf(1.0 / (1.0 + h * 1.5))) * 255.0
+                };
+                let c = r.px(x);
+                r.put(x, [f(c[0]), f(c[1]), f(c[2]), c[3]]);
+            }
+        });
+        o
+    })
 }
 
 /// Mischt `new` über `old`, begrenzt auf eine Auswahl in Ebenenkoordinaten.
 pub fn mix_selected(old: &PixelBuf, new: &PixelBuf, sel: &Mask, off: (i32, i32)) -> PixelBuf {
-    let mut o = new.clone();
-    let r: IRect = o.rect();
-    for y in r.y0..r.y1 {
-        for x in r.x0..r.x1 {
-            let s = sel.get(x + off.0, y + off.1);
-            if s == 255 {
-                continue;
-            }
-            let (a, b) = (old.get(x, y), new.get(x, y));
-            o.set(x, y, lerp_px(a, b, s as f32 / 255.0));
+    let mut o = new.plane_like(new.w, new.h);
+    o.rows(|y, r| {
+        for x in 0..r.len() {
+            let (px, py) = (x as i32, y as i32);
+            let s = sel.get(px + off.0, py + off.1);
+            r.put(x, if s == 255 { new.px(px, py) } else { lerp_px(old.px(px, py), new.px(px, py), s as f32 / 255.0) });
         }
+    });
+    if let (Some(a), Some(b)) = (&old.k, &new.k) {
+        o.k = Some(Box::new(mix_selected(a, b, sel, off)));
     }
     o
 }
 
-/// Übergang zwischen zwei Farben mit Gewichtung nach Deckkraft.
+/// Übergang zwischen zwei Farben mit Gewichtung nach Deckkraft, Werte 0 bis 255.
 #[inline]
-pub fn lerp_px(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+pub fn lerp_px(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     if t <= 0.0 {
         return a;
     }
     if t >= 1.0 {
         return b;
     }
-    let (wa, wb) = (a[3] as f32 * (1.0 - t), b[3] as f32 * t);
+    let (wa, wb) = (a[3] * (1.0 - t), b[3] * t);
     let al = wa + wb;
     if al <= 0.0 {
-        return [b[0], b[1], b[2], 0];
+        return [b[0], b[1], b[2], 0.0];
     }
-    let f = |i: usize| ((a[i] as f32 * wa + b[i] as f32 * wb) / al + 0.5) as u8;
-    [f(0), f(1), f(2), (al + 0.5) as u8]
+    let f = |i: usize| (a[i] * wa + b[i] * wb) / al;
+    [f(0), f(1), f(2), al]
 }

@@ -7,6 +7,7 @@ use crate::lang::{de, t};
 use crate::settings::dirs;
 use eframe::egui::{ColorImage, ViewportCommand};
 use pixelflop_core::buffer::PixelBuf;
+use pixelflop_core::color::{self, Proof};
 use pixelflop_core::document::{Document, Layer, size_ok};
 use pixelflop_core::io::{self, project, psd, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -170,10 +171,10 @@ impl App {
         self.spawn(t("Platziere Bild", "Placing image"), move || {
             let r = io::open(&p).map(|o| {
                 let c = pixelflop_core::compose::Compositor::default();
-                c.flatten(&o.doc)
+                (c.flatten(&o.doc), o.doc.color.profile())
             });
             Box::new(move |a: &mut App| {
-                let buf = match r {
+                let (buf, profile) = match r {
                     Ok(b) => b,
                     Err(e) => return a.error(e.message(de())),
                 };
@@ -182,6 +183,7 @@ impl App {
                 }
                 let name = stem(&file_name(&p));
                 let ok = a.edit(t("Platzieren", "Place"), |d, c| {
+                    let buf = d.take(&buf, &profile);
                     let (x, y) = ((d.width as i32 - buf.w as i32) / 2, (d.height as i32 - buf.h as i32) / 2);
                     d.insert_above_active(Layer::raster(name, buf, x, y));
                     d.to_smart(c)
@@ -360,30 +362,37 @@ impl App {
         self.finish_modes();
         let Some(d) = self.d() else { return };
         let r = if merged { d.doc.copy_merged(&d.comp) } else { d.doc.copy_pixels() };
-        let Some((buf, x, y)) = r.filter(|b| b.0.w > 0 && b.0.h > 0) else {
+        let r = r.filter(|b| b.0.w > 0 && b.0.h > 0).map(|(b, x, y)| {
+            let mut b = Arc::new(b);
+            d.doc.adopt(&mut b);
+            let seen = color::to_screen((*b).clone(), &d.doc.color, &Proof::default());
+            Clip { buf: Arc::unwrap_or_clone(b), profile: d.doc.color.profile(), seen, x, y }
+        });
+        let Some(c) = r else {
             self.toast(t("Hier gibt es nichts zu kopieren.", "There is nothing to copy here."));
             return;
         };
-        self.ctx.copy_image(ColorImage::from_rgba_unmultiplied([buf.w as usize, buf.h as usize], &buf.data));
-        self.clip = Some(Clip { buf, x, y });
+        self.ctx.copy_image(ColorImage::from_rgba_unmultiplied([c.seen.w as usize, c.seen.h as usize], &c.seen.data));
+        self.clip = Some(c);
         self.toast(t("Kopiert.", "Copied."));
     }
     /// Fügt ein Bild ein. Stammt es von uns selbst, kommt es an seine alte Stelle.
     pub fn paste(&mut self, img: Option<Arc<ColorImage>>) {
-        let own = self.clip.as_ref().map(|c| (c.buf.clone(), c.x, c.y));
-        let (buf, at) = match (img, own) {
+        crate::actions::note(crate::actions::Step::Paste);
+        let own = self.clip.as_ref();
+        let (buf, at, profile) = match (img, own) {
             (Some(i), own) => {
                 let [w, h] = i.resolution();
                 match own {
-                    Some((b, x, y)) if b.w as usize == w && b.h as usize == h && same(&b, &i) => (b, Some((x, y))),
+                    Some(c) if c.seen.w as usize == w && c.seen.h as usize == h && same(&c.seen, &i) => (c.buf.clone(), Some((c.x, c.y)), c.profile.clone()),
                     _ => {
                         let data: Vec<u8> = i.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
                         let Some(b) = PixelBuf::from_raw(w as u32, h as u32, data) else { return };
-                        (b, None)
+                        (b, None, color::srgb())
                     }
                 }
             }
-            (None, Some((b, x, y))) => (b, Some((x, y))),
+            (None, Some(c)) => (c.buf.clone(), Some((c.x, c.y)), c.profile.clone()),
             (None, None) => {
                 self.toast(t("In der Zwischenablage liegt kein Bild.", "The clipboard holds no image."));
                 return;
@@ -394,7 +403,11 @@ impl App {
         }
         if self.docs.is_empty() {
             let (w, h) = (buf.w, buf.h);
-            let doc = Document::from_layers(w, h, 72.0, vec![Layer::raster(t("Ebene 1", "Layer 1"), buf, 0, 0)]);
+            let depth = if buf.deep() { 16 } else { 8 };
+            let mut doc = Document::from_layers(w, h, 72.0, vec![Layer::raster(t("Ebene 1", "Layer 1"), buf, 0, 0)]);
+            doc.depth = depth;
+            doc.color.mode = profile.mode;
+            doc.color.profile = Some(profile);
             self.add_doc(doc, t("Zwischenablage", "Clipboard").into(), None, t("Einfügen", "Paste"));
             return;
         }
@@ -408,6 +421,7 @@ impl App {
                 (c[0] as i32 - w / 2, c[1] as i32 - h / 2)
             });
             let n = d.next_name(t("Ebene", "Layer"));
+            let buf = d.take(&buf, &profile);
             d.insert_above_active(Layer::raster(n, buf, x, y));
             d.selection = None;
             true

@@ -1,4 +1,4 @@
-//! Farbwähler: Fläche für Sättigung und Helligkeit, Farbtonleiste, Hex und RGB.
+//! Farbwähler: Fläche für Sättigung und Helligkeit, Farbtonleiste, Hex, RGB und bei Druckbildern CMYK.
 
 use crate::icons::Icon;
 use crate::lang::t;
@@ -6,9 +6,75 @@ use crate::theme::tk;
 use crate::widgets::{checker, h_gradient, icon_button};
 use eframe::egui::*;
 use pixelflop_core::adjust::{hsv_to_rgb, rgb_to_hsv};
+use pixelflop_core::color::ColorSetup;
+use std::cell::RefCell;
 
+thread_local! {
+    /// Farbeinstellungen des vorderen Dokuments und ob der Wähler darin Druckfarben ergänzt hat.
+    static DOC: RefCell<(Option<ColorSetup>, bool)> = const { RefCell::new((None, false)) };
+}
+/// Zu Beginn eines Bildes: Welche Farben gelten im vorderen Dokument?
+pub fn begin(c: Option<&ColorSetup>) {
+    DOC.with_borrow_mut(|d| {
+        if d.0.as_ref() != c {
+            d.0 = c.cloned();
+        }
+        d.1 = false;
+    });
+}
+/// Am Ende eines Bildes: neue Druckfarben, falls welche gewählt wurden.
+pub fn changed() -> Option<Vec<([u8; 3], [f32; 4])>> {
+    DOC.with_borrow(|d| d.0.as_ref().filter(|_| d.1).map(|c| c.inks.clone()))
+}
+pub fn cmyk() -> bool {
+    DOC.with_borrow(|d| d.0.as_ref().is_some_and(ColorSetup::is_cmyk))
+}
+
+/// Vier Felder für die Druckanteile in Prozent.
+fn ink_row(ui: &mut Ui, c: &mut [u8; 4], id: Id) {
+    let rgb = [c[0], c[1], c[2]];
+    let mut ink = DOC.with_borrow(|d| d.0.as_ref().map_or([0.0; 4], |s| s.cmyk_of(rgb))).map(|v| (v * 10.0).round() / 10.0);
+    let mut ch = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding = vec2(4.0, 1.0);
+        ui.spacing_mut().interact_size.x = ((ui.available_width() - 12.0) / 4.0 - 18.0).clamp(30.0, 60.0);
+        for (v, n) in ink.iter_mut().zip(["C", "M", "Y", "K"]) {
+            ui.label(RichText::new(n).size(11.0).color(tk().muted));
+            ch |= ui.add(DragValue::new(v).range(0.0..=100.0).speed(0.5).max_decimals(0).suffix("%")).changed();
+        }
+    });
+    // Während eines Zugs entsteht nur ein Eintrag, nicht einer je Zwischenwert.
+    let id = id.with("ink");
+    let down = ui.input(|i| i.pointer.any_down());
+    let last: Option<[u8; 3]> = ui.data(|d| d.get_temp(id)).filter(|_| down);
+    if ch {
+        DOC.with_borrow_mut(|d| {
+            if let Some(s) = &mut d.0 {
+                if let Some(l) = last {
+                    s.inks.retain(|i| i.0 != l);
+                }
+                let n = s.remember(ink);
+                (c[0], c[1], c[2]) = (n[0], n[1], n[2]);
+                d.1 = true;
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, [c[0], c[1], c[2]]));
+    } else if !down {
+        ui.data_mut(|d| d.remove_temp::<[u8; 3]>(id));
+    }
+}
+
+/// Hier laufen alle drei Werte von 0 bis 1, im Kern zählt der Farbton in Grad.
+fn to_hsv(c: [u8; 3]) -> [f32; 3] {
+    let v = rgb_to_hsv(c.map(|v| v as f32 / 255.0));
+    [v[0] / 360.0, v[1], v[2]]
+}
+fn from_hsv(v: [f32; 3]) -> [u8; 3] {
+    hsv_to_rgb([v[0] * 360.0, v[1], v[2]]).map(|v| (v * 255.0 + 0.5) as u8)
+}
 fn hsv(h: f32, s: f32, v: f32) -> Color32 {
-    let c = hsv_to_rgb([h, s, v]).map(|v| (v * 255.0 + 0.5) as u8);
+    let c = from_hsv([h, s, v]);
     Color32::from_rgb(c[0], c[1], c[2])
 }
 pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
@@ -32,7 +98,7 @@ pub fn picker(ui: &mut Ui, c: &mut [u8; 4], height: f32, alpha: bool) -> bool {
     let mut v = match stored {
         Some((v, rgb)) if rgb == [c[0], c[1], c[2]] => v,
         _ => {
-            let mut v = rgb_to_hsv([c[0], c[1], c[2]].map(|v| v as f32 / 255.0));
+            let mut v = to_hsv([c[0], c[1], c[2]]);
             if let Some((o, _)) = stored {
                 if v[1] == 0.0 || v[2] == 0.0 {
                     v[0] = o[0];
@@ -93,7 +159,7 @@ pub fn picker(ui: &mut Ui, c: &mut [u8; 4], height: f32, alpha: bool) -> bool {
     if picked {
         // Der Rand der Leiste ist wieder Rot; knapp darunter bleibt die Marke dort stehen.
         v[0] = v[0].min(0.9999);
-        let o = hsv_to_rgb(v).map(|v| (v * 255.0 + 0.5) as u8);
+        let o = from_hsv(v);
         (c[0], c[1], c[2]) = (o[0], o[1], o[2]);
     }
     if alpha {
@@ -130,8 +196,11 @@ pub fn picker(ui: &mut Ui, c: &mut [u8; 4], height: f32, alpha: bool) -> bool {
             ui.ctx().copy_text(format!("#{now}"));
         }
     });
+    if cmyk() {
+        ink_row(ui, c, id);
+    }
     if [c[0], c[1], c[2]] != [before[0], before[1], before[2]] && !picked {
-        let n = rgb_to_hsv([c[0], c[1], c[2]].map(|v| v as f32 / 255.0));
+        let n = to_hsv([c[0], c[1], c[2]]);
         v = if n[1] == 0.0 { [v[0], n[1], n[2]] } else { n };
     }
     ui.data_mut(|d| d.insert_temp(id, (v, [c[0], c[1], c[2]])));
@@ -140,7 +209,14 @@ pub fn picker(ui: &mut Ui, c: &mut [u8; 4], height: f32, alpha: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_hex;
+    use super::*;
+    #[test]
+    fn hue_covers_the_whole_circle() {
+        assert_eq!([0.0, 1.0 / 3.0, 2.0 / 3.0].map(|h| from_hsv([h, 1.0, 1.0])), [[255, 0, 0], [0, 255, 0], [0, 0, 255]]);
+        for c in [[12, 200, 99], [240, 3, 180], [77, 78, 200]] {
+            assert_eq!(from_hsv(to_hsv(c)), c);
+        }
+    }
     #[test]
     fn hex_input() {
         assert_eq!(parse_hex("#4f8cff"), Some([0x4f, 0x8c, 0xff]));

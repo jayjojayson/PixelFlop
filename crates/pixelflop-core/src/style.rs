@@ -38,7 +38,7 @@ fn spread(m: &mut Mask, pct: f32) {
 }
 
 fn colorize(m: &Mask, c: [u8; 3]) -> PixelBuf {
-    PixelBuf { w: m.w, h: m.h, data: m.data.iter().flat_map(|a| [c[0], c[1], c[2], *a]).collect() }
+    PixelBuf::of(m.w, m.h, m.data.iter().flat_map(|a| [c[0], c[1], c[2], *a]).collect())
 }
 
 fn combine(a: &Mask, b: &Mask, f: impl Fn(u32, u32) -> u32) -> Mask {

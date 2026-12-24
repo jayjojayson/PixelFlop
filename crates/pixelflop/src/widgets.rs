@@ -36,7 +36,9 @@ pub fn paint_icon_button(ui: &Ui, r: Rect, resp: &Response, icon: Icon, active: 
 /// Hauptknopf eines Dialogs.
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
     let k = tk();
-    let g = ui.painter().layout_no_wrap(text.into(), semibold(12.5), Color32::WHITE);
+    // Auf hellem Akzent, etwa bei „Lite Dark“, ist die Schrift dunkel.
+    let ink = if !k.gradient && k.accent.intensity() > 0.6 { k.bg } else { Color32::WHITE };
+    let g = ui.painter().layout_no_wrap(text.into(), semibold(12.5), ink);
     let (r, resp) = ui.allocate_exact_size(vec2((g.size().x + 28.0).max(84.0), 29.0 * k.density.max(0.9)), Sense::click());
     let on = ui.is_enabled();
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, on, text));
@@ -50,7 +52,7 @@ pub fn primary(ui: &mut Ui, text: &str) -> Response {
     if resp.has_focus() {
         p.rect_stroke(r.expand(2.0), round, Stroke::new(1.5, k.accent2), StrokeKind::Outside);
     }
-    p.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+    p.galley(r.center() - g.size() / 2.0, g, ink);
     resp
 }
 

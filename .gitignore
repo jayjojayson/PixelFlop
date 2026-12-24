@@ -1,5 +1,3 @@
 .DS_Store
-# Git-Daten eines anderen Projekts (Hermes-Portal), nur beiseitegelegt
-/_hermes-portal-git/
 /target/
 /dist/

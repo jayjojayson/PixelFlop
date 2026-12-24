@@ -13,8 +13,10 @@ fn main() -> eframe::Result {
     // macOS hängt beim Start aus dem Finder manchmal eigene Schalter an.
     let files: Vec<PathBuf> = args.iter().filter(|a| !a.to_string_lossy().starts_with('-')).map(PathBuf::from).collect();
     let mut view = egui::ViewportBuilder::default().with_title("PixelFlop").with_app_id("pixelflop").with_inner_size([1440.0, 900.0]).with_min_inner_size([900.0, 600.0]).with_drag_and_drop(true);
-    // Auf dem Mac kommt das Symbol aus dem App-Paket.
-    if !cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
+        // Das Symbol kommt aus dem App-Paket. Ohne diese Angabe legt eframe sein eigenes darüber.
+        view = view.with_icon(egui::IconData::default());
+    } else {
         if let Ok(i) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
             view = view.with_icon(i);
         }

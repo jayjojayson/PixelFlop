@@ -1,5 +1,6 @@
 //! Alle Dialoge. Filter und Korrekturen rechnen ihre Vorschau im Hintergrund.
 
+use crate::actions::{BatchSetup, Step, note, silent};
 use crate::app::App;
 use crate::commands::{Cmd, Modify};
 use crate::files::Backup;
@@ -15,6 +16,7 @@ use crate::widgets::*;
 use eframe::egui::*;
 use pixelflop_core::adjust::{self, Adjustment};
 use pixelflop_core::buffer::{IRect, Mask, PixelBuf};
+use pixelflop_core::color::{ColorSetup, Intent, Mode};
 use pixelflop_core::document::{Bevel, Document, Glow, LayerId, LayerStyle, Overlay, Satin, Shadow, StrokeFx, StrokePos, size_ok};
 use pixelflop_core::io::flat::{self, ExportOptions, Format};
 use pixelflop_core::selection;
@@ -32,7 +34,7 @@ pub enum After {
     Update,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Op {
     Filter { id: String, v: Vec<f32> },
     Adjust(Adjustment),
@@ -40,7 +42,7 @@ pub enum Op {
     ShadowsHighlights([f32; 3]),
 }
 impl Op {
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match self {
             Op::Filter { id, .. } => filters::find(id).map_or(id.as_str(), |f| if de() { f.de } else { f.en }).into(),
             Op::Adjust(a) => a.name(de()).into(),
@@ -142,7 +144,7 @@ impl MaskEdit {
     fn new(a: &App, base: Option<Arc<Mask>>) -> Option<Self> {
         let d = a.d()?;
         Some(Self {
-            img: Arc::new(d.comp.flatten(&d.doc)),
+            img: Arc::new(d.comp.view(&d.doc, d.doc.rect(), &Default::default())),
             base,
             color: a.fg,
             fuzz: 40.0,
@@ -195,18 +197,22 @@ pub struct ExportState {
     job: Job,
     size: Option<usize>,
     flat: Arc<PixelBuf>,
+    color: ColorSetup,
     dpi: f32,
+    deep: bool,
+    srgb: bool,
+    embed: bool,
 }
 impl ExportState {
     fn options(&self) -> ExportOptions {
-        ExportOptions { format: self.format, quality: self.quality as u8, transparency: self.transparency, matte: self.matte, dpi: self.dpi }
+        ExportOptions { format: self.format, quality: self.quality as u8, transparency: self.transparency, matte: self.matte, dpi: self.dpi, deep: self.deep, srgb: self.srgb, embed: self.embed }
     }
     fn dims(&self) -> (u32, u32) {
         let k = self.scale / 100.0;
         (((self.flat.w as f32 * k).round() as u32).max(1), ((self.flat.h as f32 * k).round() as u32).max(1))
     }
     fn encode(&self) -> impl FnOnce() -> pixelflop_core::io::Result<Vec<u8>> + Send + 'static {
-        let (o, f, (w, h)) = (self.options(), self.flat.clone(), self.dims());
+        let (o, f, color, (w, h)) = (self.options(), self.flat.clone(), self.color.clone(), self.dims());
         move || {
             if !size_ok(w, h) {
                 return Err(pixelflop_core::io::Error::TooLarge);
@@ -218,24 +224,33 @@ impl ExportState {
                 r = resample(&f, w, h, Resample::Lanczos);
                 &r
             };
-            flat::encode(p, &o)
+            flat::encode(p, &color, &o)
         }
     }
 }
 
 pub struct SizeEdit {
-    w: f32,
-    h: f32,
-    old: [f32; 2],
-    lock: bool,
-    dpi: f32,
-    how: Resample,
-    unit: usize,
-    anchor: usize,
+    pub w: f32,
+    pub h: f32,
+    pub old: [f32; 2],
+    pub lock: bool,
+    pub dpi: f32,
+    pub how: Resample,
+    pub unit: usize,
+    pub anchor: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProfileUse {
+    Assign,
+    Convert,
+    Proof,
 }
 
 pub enum Dialog {
-    New { name: String, w: f32, h: f32, unit: usize, dpi: f32, bg: usize, color: [u8; 4] },
+    New { name: String, w: f32, h: f32, unit: usize, dpi: f32, bg: usize, color: [u8; 4], mode: Mode, depth: u8, profile: usize },
+    /// Farbprofil zuweisen, umwandeln oder für den Proof wählen.
+    Profile { what: ProfileUse, sel: usize, intent: Intent },
     Export(Box<ExportState>),
     Fill { what: usize, color: [u8; 4], opacity: f32 },
     Stroke { width: f32, color: [u8; 4], pos: usize },
@@ -252,6 +267,8 @@ pub enum Dialog {
     Shortcuts,
     About,
     Live(Box<LiveOp>),
+    Batch(BatchSetup),
+    BatchRun,
     Unsaved { uid: u64, after: After },
     Recovery { files: Vec<Backup>, dirs: Vec<PathBuf> },
     Update,
@@ -272,12 +289,14 @@ impl Dialog {
     pub fn new_doc(a: &App) -> Dialog {
         // Liegt ein Bild in der eigenen Zwischenablage, passt dessen Größe am besten.
         let (w, h) = a.clip.as_ref().map_or((1920.0, 1080.0), |c| (c.buf.w as f32, c.buf.h as f32));
-        Dialog::New { name: format!("{} {}", t("Unbenannt", "Untitled"), a.docs.len() + 1), w, h, unit: 0, dpi: 72.0, bg: 0, color: a.bg }
+        Dialog::New { name: format!("{} {}", t("Unbenannt", "Untitled"), a.docs.len() + 1), w, h, unit: 0, dpi: 72.0, bg: 0, color: a.bg, mode: Mode::Rgb, depth: 8, profile: usize::MAX }
     }
     pub fn export(a: &App) -> Dialog {
-        let (flat, dpi) = a.d().map_or((PixelBuf::new(1, 1), 72.0), |d| (d.comp.flatten(&d.doc), d.doc.dpi));
+        let (flat, color, dpi) = a.d().map_or((PixelBuf::new(1, 1), ColorSetup::default(), 72.0), |d| (d.comp.flatten(&d.doc), d.doc.color.clone(), d.doc.dpi));
+        // Bildschirmbilder am besten in sRGB, Druckbilder in ihren eigenen Farben.
+        let srgb = !color.is_cmyk();
         let last = a.ctx.data(|d| d.get_temp::<(Format, f32)>(Id::unique("last-export"))).unwrap_or((Format::Png, 90.0));
-        Dialog::Export(Box::new(ExportState { format: last.0, quality: last.1, transparency: true, matte: [255; 4], scale: 100.0, job: Job { running: false, stale: true }, size: None, flat: Arc::new(flat), dpi }))
+        Dialog::Export(Box::new(ExportState { format: last.0, quality: last.1, transparency: true, matte: [255; 4], scale: 100.0, job: Job { running: false, stale: true }, size: None, flat: Arc::new(flat), color, dpi, deep: true, srgb, embed: true }))
     }
     fn size(a: &App, anchor: usize) -> Option<SizeEdit> {
         let d = &a.d()?.doc;
@@ -307,6 +326,12 @@ impl Dialog {
         match self {
             Dialog::New { .. } => t("Neues Bild", "New Image").into(),
             Dialog::Export(_) => t("Exportieren", "Export").into(),
+            Dialog::Profile { what, .. } => match what {
+                ProfileUse::Assign => t("Profil zuweisen", "Assign Profile"),
+                ProfileUse::Convert => t("In Profil umwandeln", "Convert to Profile"),
+                ProfileUse::Proof => t("Farbproof einrichten", "Proof Setup"),
+            }
+            .into(),
             Dialog::Fill { .. } => t("Fläche füllen", "Fill").into(),
             Dialog::Stroke { .. } => t("Kontur füllen", "Stroke").into(),
             Dialog::Prefs => t("Einstellungen", "Preferences").into(),
@@ -320,6 +345,7 @@ impl Dialog {
             Dialog::Guide { .. } => t("Neue Hilfslinie", "New Guide").into(),
             Dialog::Shortcuts => t("Tastenkürzel", "Keyboard Shortcuts").into(),
             Dialog::Live(l) => l.op.name(),
+            Dialog::Batch(_) | Dialog::BatchRun => t("Stapelverarbeitung", "Batch").into(),
             Dialog::Unsaved { .. } => t("Änderungen sichern?", "Save changes?").into(),
             Dialog::Recovery { .. } => t("Arbeit wiederherstellen", "Recover Work").into(),
             Dialog::Palette { .. } | Dialog::About | Dialog::Update => String::new(),
@@ -334,8 +360,8 @@ impl Dialog {
             Dialog::New { .. } | Dialog::Shortcuts => 560.0,
             Dialog::Style(_) => 500.0,
             Dialog::Palette { .. } | Dialog::Update => 480.0,
-            Dialog::Prefs => 500.0,
-            Dialog::Export(_) | Dialog::Unsaved { .. } | Dialog::Recovery { .. } | Dialog::About => 400.0,
+            Dialog::Prefs => 602.0,
+            Dialog::Export(_) | Dialog::Profile { .. } | Dialog::Batch(_) | Dialog::BatchRun | Dialog::Unsaved { .. } | Dialog::Recovery { .. } | Dialog::About => 400.0,
             _ => 320.0,
         }
     }
@@ -417,14 +443,14 @@ impl App {
                 let h = ctx.content_rect().height() - 90.0;
                 ScrollArea::vertical().max_height(h).min_scrolled_height(h).show(ui, |ui| body(self, ui));
             });
-            if m.should_close() && !matches!(dlg, Dialog::Unsaved { .. } | Dialog::Recovery { .. }) {
+            if m.should_close() && !matches!(dlg, Dialog::BatchRun | Dialog::Unsaved { .. } | Dialog::Recovery { .. }) {
                 end = End::Cancel;
             }
         }
         if !popup && end == End::Open && self.dialog.is_none() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) && !matches!(dlg, Dialog::Recovery { .. }) {
                 end = End::Cancel;
-            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(dlg, Dialog::Shortcuts | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
+            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(dlg, Dialog::Shortcuts | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
                 end = End::Ok;
             }
         }
@@ -551,13 +577,71 @@ impl App {
         match dlg {
             Dialog::Live(_) | Dialog::Style(_) => self.end_preview(None),
             Dialog::ColorRange(m) | Dialog::Refine(m) => self.end_preview(Some(m.quick_before)),
+            Dialog::BatchRun => {
+                // Läuft noch etwas, wird nach dem laufenden Bild angehalten.
+                self.stop_batch();
+                if self.actions.batching() {
+                    self.dialog = Some(Dialog::BatchRun);
+                }
+            }
             _ => {}
         }
     }
 
-    fn dialog_ok(&mut self, dlg: Dialog) {
+    /// Was von einem bestätigten Dialog in eine Aktion gehört.
+    fn note_dialog(&mut self, dlg: &Dialog) {
+        let px = |s: &SizeEdit| {
+            let k = per_unit(s.unit, s.dpi);
+            ((s.w * k).round().max(1.0) as u32, (s.h * k).round().max(1.0) as u32)
+        };
+        let s = match dlg {
+            Dialog::Fill { what, color, opacity } if *what < 6 => Step::Fill { color: self.fill_color(*what, *color), opacity: *opacity },
+            Dialog::Fill { .. } => Step::Cmd(Cmd::ContentFill.key()),
+            Dialog::Stroke { width, color, pos } => Step::Stroke { width: *width, color: *color, pos: *pos },
+            Dialog::ImageSize(s) => Step::ImageSize { w: px(s).0, h: px(s).1, dpi: s.dpi, how: s.how, fit: s.lock },
+            Dialog::CanvasSize(s) => Step::CanvasSize { w: px(s).0, h: px(s).1, anchor: s.anchor },
+            Dialog::Rotate { deg } => Step::Rotate(*deg),
+            Dialog::Style(s) => Step::Style(s.style.any().then(|| s.style.clone())),
+            Dialog::Modify { kind, px } => Step::Modify { kind: *kind, px: *px },
+            Dialog::Live(l) => {
+                self.note_colors();
+                Step::Op(l.op.clone())
+            }
+            Dialog::Profile { what, sel, intent } if *what != ProfileUse::Proof => match self.profile_at(*sel) {
+                Some(p) => Step::Profile { assign: *what == ProfileUse::Assign, name: p.name.clone(), intent: *intent },
+                None => return,
+            },
+            _ => return,
+        };
+        note(s);
+    }
+    fn fill_color(&self, what: usize, own: [u8; 4]) -> [u8; 4] {
+        match what {
+            0 => self.fg,
+            1 => self.bg,
+            2 => own,
+            3 => [255; 4],
+            4 => [128, 128, 128, 255],
+            _ => [0, 0, 0, 255],
+        }
+    }
+
+    pub fn dialog_ok(&mut self, dlg: Dialog) {
+        if self.actions.recording.is_some() {
+            self.note_dialog(&dlg);
+            silent(|| self.confirm(dlg));
+        } else {
+            self.confirm(dlg);
+        }
+    }
+    fn confirm(&mut self, dlg: Dialog) {
         match dlg {
-            Dialog::New { name, w, h, unit, dpi, bg, color } => {
+            Dialog::Batch(s) => {
+                self.ctx.data_mut(|d| d.insert_temp(Id::unique("last-batch"), s.clone()));
+                self.start_batch(s);
+            }
+            Dialog::BatchRun => {}
+            Dialog::New { name, w, h, unit, dpi, bg, color, mode, depth, profile } => {
                 let k = per_unit(unit, dpi);
                 let (w, h) = ((w * k).round().max(1.0) as u32, (h * k).round().max(1.0) as u32);
                 if !size_ok(w, h) {
@@ -571,8 +655,22 @@ impl App {
                     _ => Some(color),
                 };
                 let layer = if fill.is_some() { t("Hintergrund", "Background") } else { t("Ebene 1", "Layer 1") };
-                let doc = Document::new(w, h, dpi, fill, layer);
+                let mut doc = Document::new(w, h, dpi, None, layer);
+                doc.set_depth(depth);
+                doc.color.mode = mode;
+                doc.color.profile = self.profile_at(profile).filter(|p| p.mode == mode);
+                doc.settle();
+                if let Some(c) = fill {
+                    doc.fill_active(c, 1.0);
+                }
                 self.add_doc(doc, name.trim().to_string(), None, t("Neu", "New"));
+            }
+            Dialog::Profile { what, sel, intent } => {
+                let Some(p) = self.profile_at(sel) else {
+                    self.error(t("Dieses Farbprofil lässt sich nicht verwenden.", "This color profile cannot be used."));
+                    return;
+                };
+                self.use_profile(what, p, intent);
             }
             Dialog::Export(e) => {
                 let Some(p) = self.pick_export(e.format.ext(), e.format.name()) else {
@@ -590,18 +688,11 @@ impl App {
                 });
             }
             Dialog::Fill { what, color, opacity } => {
-                let c = match what {
-                    0 => self.fg,
-                    1 => self.bg,
-                    2 => color,
-                    3 => [255; 4],
-                    4 => [128, 128, 128, 255],
-                    5 => [0, 0, 0, 255],
-                    _ => {
-                        self.run(Cmd::ContentFill);
-                        return;
-                    }
-                };
+                if what > 5 {
+                    self.run(Cmd::ContentFill);
+                    return;
+                }
+                let c = self.fill_color(what, color);
                 self.fill_target(t("Fläche füllen", "Fill"), c, opacity);
             }
             Dialog::Stroke { width, color, pos } => {
@@ -772,7 +863,7 @@ impl App {
     fn dialog_body(&mut self, ui: &mut Ui, dlg: &mut Dialog) -> End {
         let k = tk();
         match dlg {
-            Dialog::New { name, w, h, unit, dpi, bg, color } => {
+            Dialog::New { name, w, h, unit, dpi, bg, color, mode, depth, profile } => {
                 let presets: [(&str, f32, f32, usize, f32); 12] = [
                     ("Full HD", 1920.0, 1080.0, 0, 72.0),
                     ("4K UHD", 3840.0, 2160.0, 0, 72.0),
@@ -848,6 +939,17 @@ impl App {
                                 color_button(ui, color, false, t("Hintergrundfarbe", "Background color"));
                             }
                         });
+                        ui.horizontal(|ui| {
+                            lab(ui, t("Farbmodus", "Color Mode"));
+                            if choice(ui, "new-mode", mode, &[(Mode::Rgb, "RGB"), (Mode::Cmyk, "CMYK")], 66.0) {
+                                *profile = usize::MAX;
+                            }
+                            choice(ui, "new-depth", depth, &[(8, "8 Bit"), (16, "16 Bit")], 60.0);
+                        });
+                        ui.horizontal(|ui| {
+                            lab(ui, t("Farbprofil", "Color Profile"));
+                            self.profile_choice(ui, profile, Some(*mode), 150.0);
+                        });
                         let f = per_unit(*unit, *dpi);
                         hint(ui, &format!("{:.0} × {:.0} px", *w * f, *h * f));
                         ch = footer(ui, t("Erstellen", "Create"), true);
@@ -867,6 +969,20 @@ impl App {
                 }
                 if !e.format.has_alpha() || !e.transparency {
                     field(ui, t("Hintergrund", "Background"), |ui| ch |= color_button(ui, &mut e.matte, false, t("Hintergrundfarbe", "Background color")));
+                }
+                if e.flat.deep() && e.format.has_deep() {
+                    ch |= ui.checkbox(&mut e.deep, t("16 Bit je Kanal", "16 bits per channel")).changed();
+                }
+                let own = e.color.profile();
+                if !own.is_srgb() {
+                    if e.color.is_cmyk() && !e.format.has_cmyk() {
+                        hint(ui, t("Dieses Format kennt kein CMYK, die Farben werden nach sRGB umgerechnet.", "This format has no CMYK, colors are converted to sRGB."));
+                    } else {
+                        ch |= ui.checkbox(&mut e.srgb, t("In sRGB umwandeln", "Convert to sRGB")).on_hover_text(format!("{} {}", t("Sonst bleibt es bei:", "Otherwise stays in:"), own.name)).changed();
+                    }
+                }
+                if e.format.has_profile() {
+                    ch |= ui.checkbox(&mut e.embed, t("Farbprofil einbetten", "Embed color profile")).changed();
                 }
                 ch |= slider_log(ui, t("Skalierung", "Scale"), &mut e.scale, 1.0..=400.0, "%").changed();
                 let (w, h) = e.dims();
@@ -893,6 +1009,27 @@ impl App {
                 e.job.stale |= ch;
                 let ok = e.format != Format::Ico || w.max(h) <= 256;
                 footer(ui, t("Exportieren …", "Export…"), ok)
+            }
+            Dialog::Profile { what, sel, intent } => {
+                let own = self.d().map(|d| d.doc.color.clone()).unwrap_or_default();
+                hint(ui, &format!("{} {} · {}", t("Bild:", "Image:"), own.mode.name(), own.profile().name));
+                hint(ui, match what {
+                    ProfileUse::Assign => t("Die Farbwerte bleiben, das Bild sieht danach anders aus. Richtig, wenn ein Bild sein Profil verloren hat.", "Color values stay, the image will look different. Right when an image has lost its profile."),
+                    ProfileUse::Convert => t("Rechnet die Farbwerte um, das Aussehen bleibt möglichst gleich.", "Recalculates color values, the look stays as close as possible."),
+                    ProfileUse::Proof => t("Simuliert am Bildschirm, wie das Bild in diesem Profil ausgegeben wird. Das Bild selbst bleibt unverändert.", "Simulates on screen how the image will be output in this profile. The image itself stays unchanged."),
+                });
+                let only = (*what == ProfileUse::Assign).then_some(own.mode);
+                field(ui, t("Profil", "Profile"), |ui| self.profile_choice(ui, sel, only, 230.0));
+                if *what != ProfileUse::Assign {
+                    let opts: Vec<(Intent, &str)> = Intent::ALL.iter().map(|i| (*i, i.name(de()))).collect();
+                    field(ui, t("Umrechnung", "Intent"), |ui| _ = choice(ui, "intent", intent, &opts, 170.0));
+                }
+                if ui.button(t("Profil aus Datei laden …", "Load Profile from File…")).clicked() {
+                    if let Some(i) = self.load_profile() {
+                        *sel = i;
+                    }
+                }
+                footer(ui, "OK", true)
             }
             Dialog::Fill { what, color, opacity } => {
                 field(ui, t("Inhalt", "Contents"), |ui| {
@@ -1174,6 +1311,13 @@ impl App {
                 l.job.stale |= ch;
                 footer(ui, t("Anwenden", "Apply"), true)
             }
+            Dialog::Batch(s) => {
+                let ok = self.batch_setup_ui(ui, s);
+                footer(ui, t("Starten", "Start"), ok)
+            }
+            Dialog::BatchRun => {
+                if self.batch_ui(ui) { End::Open } else { End::Cancel }
+            }
             Dialog::Unsaved { uid, after } => {
                 let n = self.docs.iter().find(|d| d.uid == *uid).map_or_else(String::new, |d| d.title.clone());
                 ui.label(if de() { format!("„{n}“ hat ungesicherte Änderungen. Ohne Speichern gehen sie verloren.") } else { format!("“{n}” has unsaved changes. They will be lost if you don't save.") });
@@ -1335,7 +1479,9 @@ impl App {
         }
         for c in Cmd::all() {
             if has || !c.needs_doc() {
-                list.push((false, c.name(), c.shortcut_text(), Hit::C(c)));
+                // Im Menü steht das Theme unter „Theme“, hier braucht der Name den Zusammenhang.
+                let n = if let Cmd::SetTheme(x) = c { format!("Theme {}", x.name()) } else { c.name() };
+                list.push((false, n, c.shortcut_text(), Hit::C(c)));
             }
         }
         list.retain(|l| good(&l.1));

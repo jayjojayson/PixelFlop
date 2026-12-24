@@ -162,3 +162,13 @@ pub fn blend(mode: BlendMode, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
         Luminosity => set_lum(b, lum(s)),
     }
 }
+
+/// Mischmodus für den Schwarzkanal in CMYK. Farbton, Sättigung und Farbe lassen Schwarz stehen.
+#[inline]
+pub fn blend_black(mode: BlendMode, b: f32, s: f32) -> f32 {
+    match mode {
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color => b,
+        BlendMode::Luminosity => s,
+        _ => blend(mode, [b; 3], [s; 3])[0],
+    }
+}

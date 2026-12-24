@@ -1,8 +1,8 @@
 //! Arbeitsschritte, die mehrere Bausteine verbinden: Kopieren, Füllen, Zusammenfügen, Ausrichten.
 
-use crate::adjust::{Adjustment, apply_to_pixels, mix_selected};
+use crate::adjust::{Adjustment, apply_compiled, mix_selected};
 use crate::blend::BlendMode;
-use crate::buffer::{IRect, Mask, PixelBuf, Rgba};
+use crate::buffer::{IRect, Mask, PixelBuf, Rgba, Tint};
 use crate::compose::{Compositor, gradient_color};
 use crate::document::*;
 use crate::filters;
@@ -29,13 +29,15 @@ impl Document {
             n = mix_selected(&l.pixels, &n, &s, (l.x, l.y));
         }
         if l.lock_alpha {
-            n.data.chunks_exact_mut(4).zip(l.pixels.data.chunks_exact(4)).for_each(|(n, o)| n[3] = o[3]);
+            let old = l.pixels.clone();
+            n.map_alpha(&|x, y, _| old.px(x, y)[3]);
         }
         l.pixels = Arc::new(n);
         true
     }
     pub fn adjust_active(&mut self, a: &Adjustment) -> bool {
-        self.replace_pixels(|p| apply_to_pixels(p, a))
+        let c = a.compile_for(&self.color);
+        self.replace_pixels(|p| apply_compiled(p, &c))
     }
     pub fn map_active(&mut self, f: impl FnOnce(&PixelBuf) -> PixelBuf) -> bool {
         self.replace_pixels(f)
@@ -63,6 +65,7 @@ impl Document {
                 l.ensure_covers(b.expand(filters::margin(id, v)).intersect(&doc.union(&l.rect())));
             }
         }
+        let (fg, bg) = (self.color.tint(fg), self.color.tint(bg));
         self.replace_pixels(|p| filters::apply(id, p, v, fg, bg))
     }
 
@@ -78,45 +81,43 @@ impl Document {
     pub fn clear_pixels(&mut self) -> bool {
         let sel = self.selection.clone();
         let Some(l) = self.active_mut().filter(|l| l.is_raster() && !l.lock_pixels && !l.lock_alpha) else { return false };
-        let (ox, oy, w) = (l.x, l.y, l.pixels.w as usize);
-        let p = Arc::make_mut(&mut l.pixels);
-        for (i, px) in p.data.chunks_exact_mut(4).enumerate() {
-            let s = sel.as_ref().map_or(255, |s| s.get((i % w) as i32 + ox, (i / w) as i32 + oy)) as u32;
-            px[3] = (px[3] as u32 * (255 - s) / 255) as u8;
-        }
+        let (ox, oy) = (l.x, l.y);
+        Arc::make_mut(&mut l.pixels).map_alpha(&|x, y, a| {
+            let s = sel.as_ref().map_or(255, |s| s.get(x + ox, y + oy));
+            a * (255 - s) as f32 / 255.0
+        });
         true
     }
     pub fn fill_active(&mut self, color: Rgba, opacity: f32) -> bool {
         let sel = self.selection.clone();
-        self.paint_each(&|x, y, b, la| {
-            let s = sel.as_ref().map_or(1.0, |s| s.get(x, y) as f32 / 255.0);
-            paint_over(b, color, opacity * s, la)
-        })
+        let c = self.color.tint(color);
+        self.paint_each(&|x, y| (c, sel.as_ref().map_or(1.0, |s| s.get(x, y) as f32 / 255.0) * opacity))
     }
     /// Füllt eine Maske (Dokumentkoordinaten) mit einer Farbe, zusätzlich begrenzt auf die Auswahl.
     pub fn fill_mask(&mut self, m: &Mask, color: Rgba, opacity: f32) -> bool {
         let sel = self.selection.clone();
-        self.paint_each(&|x, y, b, la| {
-            let a = m.get(x, y);
-            if a == 0 {
-                return b;
-            }
+        let c = self.color.tint(color);
+        self.paint_each(&|x, y| {
             let s = sel.as_ref().map_or(1.0, |s| s.get(x, y) as f32 / 255.0);
-            paint_over(b, color, a as f32 / 255.0 * opacity * s, la)
+            (c, m.get(x, y) as f32 / 255.0 * opacity * s)
         })
     }
     pub fn gradient_active(&mut self, g: &GradientSpec, a: [f32; 2], b: [f32; 2], opacity: f32) -> bool {
         let sel = self.selection.clone();
-        self.paint_each(&|x, y, p, la| {
+        let (main, black) = if self.color.is_cmyk() {
+            let (c, k) = self.color.split_stops(&g.stops);
+            (GradientSpec { stops: c, ..g.clone() }, Some(GradientSpec { stops: k, ..g.clone() }))
+        } else {
+            (g.clone(), None)
+        };
+        self.paint_each(&|x, y| {
             let s = sel.as_ref().map_or(1.0, |s| s.get(x, y) as f32 / 255.0);
-            if s <= 0.0 {
-                return p;
-            }
-            let c = gradient_color(g, [x as f32 + 0.5, y as f32 + 0.5], a, b).map(|v| (v * 255.0 + 0.5) as u8);
-            paint_over(p, c, opacity * s, la)
+            let at = |g: &GradientSpec| gradient_color(g, [x as f32 + 0.5, y as f32 + 0.5], a, b).map(|v| v * 255.0);
+            (Tint { px: at(&main), k: black.as_ref().map_or(255.0, |k| at(k)[0]) }, if s <= 0.0 { 0.0 } else { opacity * s })
         })
     }
-    fn paint_each(&mut self, f: &(dyn Fn(i32, i32, Rgba, bool) -> Rgba + Sync)) -> bool {
+    /// Malt auf jede Stelle des Dokuments; `f` nennt Farbe und Deckung.
+    fn paint_each(&mut self, f: &(dyn Fn(i32, i32) -> (Tint, f32) + Sync)) -> bool {
         use rayon::prelude::*;
         let r = self.rect();
         let Some(l) = self.active_mut().filter(|l| l.is_raster() && !l.lock_pixels) else { return false };
@@ -127,12 +128,15 @@ impl Document {
         if w == 0 {
             return false;
         }
-        Arc::make_mut(&mut l.pixels).data.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+        Arc::make_mut(&mut l.pixels).planes().par_iter_mut().enumerate().for_each(|(y, (row, black))| {
+            for x in 0..w {
                 let (dx, dy) = (x as i32 + ox, y as i32 + oy);
                 if r.contains(dx, dy) {
-                    let c = f(dx, dy, [p[0], p[1], p[2], p[3]], la);
-                    p.copy_from_slice(&c);
+                    let (c, a) = f(dx, dy);
+                    row.put(x, paint_over(row.px(x), c.px, a, la));
+                    if let Some(b) = black {
+                        b.put(x, paint_over(b.px(x), c.black(), a, la));
+                    }
                 }
             }
         });
@@ -220,10 +224,7 @@ impl Document {
     /// Reduziert auf eine Hintergrundebene, transparente Stellen werden weiß.
     pub fn flatten(&mut self, c: &Compositor, name: &str) {
         let mut p = c.flatten(self);
-        p.data.chunks_exact_mut(4).for_each(|q| {
-            let r = paint_over([255; 4], [q[0], q[1], q[2], q[3]], 1.0, false);
-            q.copy_from_slice(&r);
-        });
+        on_matte(&mut p, [255; 4].into());
         let l = Layer::raster(name, p, 0, 0);
         let id = l.id;
         self.layers = vec![l];
@@ -261,10 +262,8 @@ impl Document {
         }
         let Some(m) = l.mask.take() else { return false };
         l.rasterize();
-        let (ox, oy, w) = (l.x, l.y, l.pixels.w.max(1) as usize);
-        for (i, p) in Arc::make_mut(&mut l.pixels).data.chunks_exact_mut(4).enumerate() {
-            p[3] = (p[3] as u32 * m.at((i % w) as i32 + ox, (i / w) as i32 + oy) as u32 / 255) as u8;
-        }
+        let (ox, oy) = (l.x, l.y);
+        Arc::make_mut(&mut l.pixels).map_alpha(&|x, y, a| a * m.at(x + ox, y + oy) as f32 / 255.0);
         true
     }
     pub fn to_smart(&mut self, c: &Compositor) -> bool {
@@ -350,10 +349,21 @@ fn cut_out(p: &PixelBuf, off: (i32, i32), sel: Option<&Mask>) -> Option<(PixelBu
     }
     let mut o = p.crop(r.translate(-off.0, -off.1));
     if let Some(s) = sel {
-        let w = o.w as usize;
-        for (i, q) in o.data.chunks_exact_mut(4).enumerate() {
-            q[3] = (q[3] as u32 * s.get((i % w) as i32 + r.x0, (i / w) as i32 + r.y0) as u32 / 255) as u8;
-        }
+        o.map_alpha(&|x, y, a| a * s.get(x + r.x0, y + r.y0) as f32 / 255.0);
     }
     (!o.content_bounds().is_empty()).then_some((o, r.x0, r.y0))
+}
+
+/// Legt eine deckende Farbe unter das Bild.
+pub fn on_matte(p: &mut PixelBuf, c: Tint) {
+    use rayon::prelude::*;
+    let under = |v: [f32; 4]| [v[0], v[1], v[2], 255.0];
+    p.planes().par_iter_mut().for_each(|(row, black)| {
+        for x in 0..row.len() {
+            row.put(x, paint_over(under(c.px), row.px(x), 1.0, false));
+            if let Some(b) = black {
+                b.put(x, paint_over(under(c.black()), b.px(x), 1.0, false));
+            }
+        }
+    });
 }

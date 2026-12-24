@@ -566,7 +566,7 @@ fn project_round_trip() {
 #[test]
 fn reads_projects_from_the_html_version() {
     let p = colorful(8, 6);
-    let png = flat::encode(&p, &flat::ExportOptions { format: flat::Format::Png, quality: 90, transparency: true, matte: WHITE, dpi: 72.0 }).unwrap();
+    let png = flat::encode(&p, &Default::default(), &Default::default()).unwrap();
     let json = format!(
         r##"{{"width":20,"height":10,"dpi":72,"activeIndex":0,"nameSeq":2,"layers":[{{"name":"Alt","visible":true,"opacity":0.5,"blendMode":"multiply","tint":"#ff8000","x":3,"y":2,"locked":false,"bytes":{}}}]}}"##,
         png.len()
@@ -606,7 +606,7 @@ fn flat_formats_round_trip() {
     let mut p = colorful(40, 30);
     p.data.chunks_exact_mut(4).for_each(|c| c[3] = 255);
     for f in flat::Format::ALL {
-        let v = flat::encode(&p, &flat::ExportOptions { format: f, quality: 95, transparency: true, matte: WHITE, dpi: 300.0 }).unwrap();
+        let v = flat::encode(&p, &Default::default(), &flat::ExportOptions { format: f, quality: 95, dpi: 300.0, ..Default::default() }).unwrap();
         let o = io::open_bytes(&v, f.ext(), "x").unwrap().doc;
         assert_eq!((o.width, o.height), (40, 30), "{}", f.name());
         if matches!(f, flat::Format::Png | flat::Format::Jpeg) {
@@ -633,4 +633,194 @@ fn history_undo_redo_shares_pixels() {
     assert_eq!(h.goto(0).layers.len(), 1);
     assert!(h.can_redo());
     assert_eq!(h.goto(1), d);
+}
+
+// ------------------------------------------------------------ 16 Bit, Farbprofile, CMYK
+
+use pixelflop_core::color::{self, Intent, Mode, Proof};
+
+fn ramp16(w: u32) -> PixelBuf {
+    let v: Vec<u16> = (0..w * 4).flat_map(|i| { let v = 30_000 + (i % w) as u16; [v, v / 2, 65535 - v, 65535] }).collect();
+    PixelBuf::from_u16(w, 4, &v).unwrap()
+}
+fn close(a: [f32; 4], b: [f32; 4], t: f32) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= t)
+}
+fn doc_of(p: PixelBuf) -> Document {
+    let mut d = Document::from_layers(p.w, p.h, 300.0, vec![Layer::raster("a", p, 0, 0)]);
+    d.active = d.layers[0].id;
+    d
+}
+fn picture() -> PixelBuf {
+    let mut p = PixelBuf::new(64, 48);
+    for y in 0..48 {
+        for x in 0..64 {
+            p.set(x, y, [60 + x as u8 * 2, 70 + y as u8 * 2, 190 - x as u8, if x < 8 { 0 } else { 255 }]);
+        }
+    }
+    p
+}
+
+#[test]
+fn sixteen_bit_survives_compositing_and_files() {
+    let src = ramp16(256);
+    let mut d = doc_of(src.clone());
+    d.set_depth(16);
+    let c = Compositor::default();
+    assert_eq!(c.flatten(&d).to_u16(), src.to_u16());
+    for f in [flat::Format::Png, flat::Format::Tiff] {
+        let v = flat::encode(&src, &d.color, &flat::ExportOptions { format: f, ..Default::default() }).unwrap();
+        let o = flat::open(&v, "", "x").unwrap();
+        assert_eq!(o.doc.depth, 16, "{f:?}");
+        assert_eq!(o.doc.layers[0].pixels.to_u16(), src.to_u16(), "{f:?}");
+        let v = flat::encode(&src, &d.color, &flat::ExportOptions { format: f, deep: false, ..Default::default() }).unwrap();
+        assert_eq!(flat::open(&v, "", "x").unwrap().doc.depth, 8);
+    }
+    let (v, _) = psd::encode(&d, &c).unwrap();
+    let o = psd::decode(&v, "x").unwrap().doc;
+    assert_eq!((o.depth, o.layers[0].pixels.to_u16()), (16, src.to_u16()));
+    let v = project::encode(&d).unwrap();
+    assert_eq!(project::decode(&v).unwrap().layers[0].pixels.to_u16(), src.to_u16());
+}
+
+#[test]
+fn sixteen_bit_adjustments_do_not_band() {
+    let mut d = doc_of(ramp16(256));
+    d.set_depth(16);
+    // Starke Aufhellung: Bei 8 Bit blieben nur wenige Stufen übrig.
+    let mut ch: [LevelsChannel; 4] = Default::default();
+    ch[0].in_black = 116.0;
+    ch[0].in_white = 119.0;
+    assert!(d.adjust_active(&Adjustment::Levels(ch)));
+    let v = d.layers[0].pixels.to_u16();
+    let steps: std::collections::HashSet<u16> = v.chunks_exact(4).map(|c| c[0]).collect();
+    assert!(steps.len() > 200, "{}", steps.len());
+}
+
+#[test]
+fn profile_conversion_keeps_the_look() {
+    let mut d = doc_of(picture());
+    d.set_depth(16);
+    let c = Compositor::default();
+    let before = c.view(&d, d.rect(), &Proof::default());
+    for p in color::builtins().into_iter().filter(|p| p.mode == Mode::Rgb) {
+        d.convert_profile(p.clone(), Intent::Relative);
+        let now = c.view(&d, d.rect(), &Proof::default());
+        assert!(close(before.px(30, 20), now.px(30, 20), 2.0), "{} {:?} {:?}", p.name, before.px(30, 20), now.px(30, 20));
+    }
+    // Zuweisen lässt die Zahlen stehen und ändert das Aussehen.
+    let n = d.layers[0].pixels.px(30, 20);
+    assert!(d.assign_profile(color::srgb()));
+    assert_eq!(n, d.layers[0].pixels.px(30, 20));
+    assert!(!d.assign_profile(color::coated()));
+}
+
+#[test]
+fn cmyk_document_round_trip() {
+    let c = Compositor::default();
+    let mut d = doc_of(picture());
+    let rgb = c.view(&d, d.rect(), &Proof::default());
+    d.convert_profile(color::coated(), Intent::Perceptual);
+    assert!(d.color.is_cmyk() && d.layers[0].pixels.k.is_some());
+    let shown = c.view(&d, d.rect(), &Proof::default());
+    assert!(close(rgb.px(30, 20), shown.px(30, 20), 14.0), "{:?} {:?}", rgb.px(30, 20), shown.px(30, 20));
+    let flat_px = c.flatten(&d);
+    let same = |a: &PixelBuf, b: &PixelBuf, t: f32, what: &str| {
+        for (x, y) in [(20, 10), (50, 40), (33, 21)] {
+            assert!(close(a.px(x, y), b.px(x, y), t), "{what} {:?} {:?}", a.px(x, y), b.px(x, y));
+            assert!((a.black(x, y) - b.black(x, y)).abs() <= t, "{what} K {} {}", a.black(x, y), b.black(x, y));
+        }
+    };
+    for depth in [8, 16] {
+        d.set_depth(depth);
+        let o = psd::decode(&psd::encode(&d, &c).unwrap().0, "x").unwrap().doc;
+        assert_eq!((o.color.mode, o.depth), (Mode::Cmyk, depth));
+        assert_eq!(o.color.profile().id(), color::coated().id());
+        same(&c.flatten(&o), &flat_px, 0.01, "psd");
+        let o = project::decode(&project::encode(&d).unwrap()).unwrap();
+        same(&c.flatten(&o), &flat_px, 0.01, "projekt");
+        for f in [flat::Format::Tiff, flat::Format::Jpeg] {
+            let v = flat::encode(&flat_px, &d.color, &flat::ExportOptions { format: f, quality: 100, ..Default::default() }).unwrap();
+            let o = flat::open(&v, "", "x").unwrap().doc;
+            assert_eq!(o.color.mode, Mode::Cmyk, "{f:?}");
+            assert_eq!(o.color.profile().id(), color::coated().id());
+            same(&c.flatten(&o), &flat_px, 3.0, f.ext());
+        }
+    }
+    // PNG kennt kein CMYK und wird nach sRGB umgerechnet.
+    let v = flat::encode(&flat_px, &d.color, &Default::default()).unwrap();
+    let o = flat::open(&v, "", "x").unwrap().doc;
+    assert_eq!(o.color.mode, Mode::Rgb);
+    assert!(close(c.flatten(&o).px(30, 20), shown.px(30, 20), 2.0));
+    d.convert_profile(color::srgb(), Intent::Perceptual);
+    assert!(d.layers[0].pixels.k.is_none());
+    assert!(close(c.flatten(&d).px(30, 20), shown.px(30, 20), 2.0));
+}
+
+#[test]
+fn cmyk_ink_rules() {
+    let mut d = doc_of(PixelBuf::filled(32, 32, WHITE));
+    d.convert_profile(color::coated(), Intent::Perceptual);
+    let at = |d: &Document| {
+        let p = &d.layers[0].pixels;
+        let q = p.px(4, 4);
+        [255.0 - q[0], 255.0 - q[1], 255.0 - q[2], 255.0 - p.black(4, 4)].map(|v| (v / 2.55).round())
+    };
+    assert_eq!(at(&d), [0.0; 4]);
+    // Reines Schwarz druckt nur mit Schwarz.
+    assert!(d.fill_active([0, 0, 0, 255], 1.0));
+    assert_eq!(at(&d), [0.0, 0.0, 0.0, 100.0]);
+    // Eigene Druckfarben kommen genau so im Bild an.
+    let c = d.color.remember([12.0, 80.0, 34.0, 5.0]);
+    assert!(d.fill_active([c[0], c[1], c[2], 255], 1.0));
+    assert_eq!(at(&d), [12.0, 80.0, 34.0, 5.0]);
+    assert!(d.adjust_active(&Adjustment::Invert));
+    assert_eq!(at(&d), [88.0, 20.0, 66.0, 95.0]);
+    assert!(d.adjust_active(&Adjustment::Threshold { level: 128.0 }));
+    assert_eq!(at(&d)[..3], [0.0; 3]);
+}
+
+#[test]
+fn every_filter_and_mode_runs_in_deep_cmyk() {
+    let mut d = doc_of(picture());
+    d.set_depth(16);
+    d.convert_profile(color::coated(), Intent::Perceptual);
+    let c = Compositor::default();
+    for f in filters::FILTERS {
+        let mut e = d.clone();
+        let v: Vec<f32> = f.params.iter().map(|p| p.default).collect();
+        e.filter_active(f.id, &v, [0, 0, 0, 255], WHITE);
+        e.settle();
+        let p = &e.layers[0].pixels;
+        assert!(p.deep() && p.k.as_ref().is_some_and(|k| k.deep() && (k.w, k.h) == (p.w, p.h)), "{}", f.id);
+    }
+    let mut top = Layer::raster("b", picture(), 5, 5);
+    top.opacity = 0.7;
+    d.layers.push(top);
+    for m in BlendMode::ALL {
+        d.layers[1].blend = *m;
+        let p = c.flatten(&d);
+        assert!(p.deep() && p.k.is_some());
+    }
+}
+
+/// Schreibt Beispieldateien zum Gegenprüfen mit anderen Programmen.
+#[test]
+#[ignore = "braucht PIXELFLOP_SAMPLES"]
+fn write_samples() {
+    let dir = std::path::PathBuf::from(std::env::var("PIXELFLOP_SAMPLES").unwrap());
+    let c = Compositor::default();
+    let mut d = doc_of(picture());
+    for (name, p) in [("rgb", color::srgb()), ("cmyk", color::coated())] {
+        d.convert_profile(p, Intent::Perceptual);
+        for depth in [8, 16] {
+            d.set_depth(depth);
+            std::fs::write(dir.join(format!("{name}{depth}.psd")), psd::encode(&d, &c).unwrap().0).unwrap();
+            for f in [flat::Format::Tiff, flat::Format::Jpeg, flat::Format::Png] {
+                let v = flat::encode(&c.flatten(&d), &d.color, &flat::ExportOptions { format: f, ..Default::default() }).unwrap();
+                std::fs::write(dir.join(format!("{name}{depth}.{}", f.ext())), v).unwrap();
+            }
+        }
+        std::fs::write(dir.join(format!("{name}-soll.png")), flat::encode(&c.view(&d, d.rect(), &Proof::default()), &Default::default(), &Default::default()).unwrap()).unwrap();
+    }
 }

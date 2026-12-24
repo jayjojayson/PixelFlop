@@ -354,5 +354,5 @@ pub fn render(s: &TextSpec) -> (PixelBuf, i32, i32) {
     let Some((m, x, y)) = outline(s).and_then(|p| p.transform(t)).as_ref().and_then(rasterize_path) else { return empty };
     let c = s.color;
     let data = m.data.iter().flat_map(|a| [c[0], c[1], c[2], (*a as u32 * c[3] as u32 / 255) as u8]).collect();
-    (PixelBuf { w: m.w, h: m.h, data }, x, y)
+    (PixelBuf::of(m.w, m.h, data), x, y)
 }

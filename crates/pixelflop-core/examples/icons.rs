@@ -1,11 +1,11 @@
 //! Erzeugt alle Programmsymbole aus `pixelflop-logo.svg`: `cargo run -p pixelflop-core --example icons`
 
 use pixelflop_core::buffer::PixelBuf;
-use pixelflop_core::io::flat::{ExportOptions, Format, encode, render_svg};
+use pixelflop_core::io::flat::{ExportOptions, encode, render_svg};
 use std::fs;
 
 fn png(b: &PixelBuf) -> Vec<u8> {
-    encode(b, &ExportOptions { format: Format::Png, quality: 100, transparency: true, matte: [0; 4], dpi: 72.0 }).unwrap()
+    encode(b, &Default::default(), &ExportOptions { embed: false, ..Default::default() }).unwrap()
 }
 
 fn main() {

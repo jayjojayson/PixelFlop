@@ -23,7 +23,8 @@ Der Kern kennt weder Fenster noch Oberfläche. Deshalb ist er ohne Bildschirm te
 
 | Modul | Aufgabe |
 |---|---|
-| `buffer` | RGBA-Pixel (8 Bit je Kanal, nicht vormultipliziert) und Graustufenmasken |
+| `buffer` | RGBA-Pixel (8 oder 16 Bit je Kanal, nicht vormultipliziert), bei CMYK mit Schwarzkanal, und Graustufenmasken |
+| `color` | Farbmodus, ICC-Profile, Umrechnung zwischen Profilen, Bildschirmdarstellung und Farbproof |
 | `document` | Dokument, Ebenenbaum mit Gruppen, Masken, Schnittmasken, Ebenenstile |
 | `blend` / `compose` | Mischmodi und Zusammenrechnen der Ebenen, parallel über alle Prozessorkerne |
 | `adjust` | Nicht-destruktive Einstellungsebenen und dieselben Korrekturen direkt auf Pixel |
@@ -37,7 +38,18 @@ Der Kern kennt weder Fenster noch Oberfläche. Deshalb ist er ohne Bildschirm te
 
 Pixeldaten liegen hinter `Arc`. Ein Protokollschritt kopiert deshalb nur die Ebenen, die sich wirklich geändert haben.
 
-**[ANNAHME]** Version 1 arbeitet mit 8 Bit je Kanal in sRGB. 16/32 Bit, CMYK und ICC-Farbmanagement sind spätere Ausbaustufen.
+### Farbe
+
+- Bei 16 Bit liegen die unteren acht Bit in einer zweiten Ebene. 8-Bit-Bilder brauchen dadurch nicht mehr Speicher als vorher.
+- In CMYK-Dokumenten stehen C, M und Y umgekehrt in den drei Farbkanälen (255 heißt keine Farbe), Schwarz liegt daneben.
+  So gelten Mischmodi, Pinsel und Filter für beide Farbmodelle, ohne doppelten Code.
+- Farben von Text, Formen und Oberfläche bleiben sRGB. Genau gewählte Druckanteile merkt sich das Dokument zusätzlich.
+- Gerechnet wird immer in den Werten des Dokuments. Erst für die Anzeige wird nach sRGB umgewandelt.
+
+### Aktionen
+
+Eine Aktion ist eine Liste von Schritten (`actions` in der Oberfläche). Beim Abspielen läuft je Bild der Oberfläche höchstens ein
+Schritt, der nächste wartet auf dessen Hintergrundarbeit. Aktionen nutzen dieselben Befehle wie Menü und Dialoge.
 
 ## 2. Oberfläche und Darstellung (`pixelflop`)
 
@@ -53,9 +65,10 @@ Pixeldaten liegen hinter `Arc`. Ein Protokollschritt kopiert deshalb nur die Ebe
 
 | Theme | Charakter **[ANNAHME: `lite` und `modern` waren nicht näher beschrieben]** |
 |---|---|
-| `dark` | Farben des bisherigen dunklen Entwurfs |
+| `dark` | Nach dem dunklen Entwurf, seit 0.2.0 in grauerer Abstufung |
 | `light` | Farben des bisherigen hellen Entwurfs |
 | `lite` | Reduziert und kompakt: flach, neutral, wenige Linien, mehr Platz für das Bild |
+| `lite dark` | Wie `lite`, in dunklen Grautönen |
 | `modern` | Tiefes Blauviolett mit dem Verlauf des Logos, größere Rundungen, schwebende Paneele |
 
 ## 3. Dateizugriff, Installation, Deinstallation

@@ -1,5 +1,6 @@
 //! Zustand der Anwendung und der Ablauf eines Bildes.
 
+use crate::actions::{self, Actions};
 use crate::canvas::{Act, Crop, Transform};
 use crate::commands::Cmd;
 use crate::dialogs::Dialog;
@@ -13,10 +14,12 @@ use crate::tools::{Tool, ToolOpts};
 use crate::update::Updater;
 use eframe::egui::*;
 use pixelflop_core::buffer::{PixelBuf, Rgba};
+use pixelflop_core::color::Profile;
 use pixelflop_core::compose::Compositor;
 use pixelflop_core::document::{Document, LayerId, LayerStyle};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub type Done = Box<dyn FnOnce(&mut App) + Send>;
@@ -29,6 +32,10 @@ pub struct Toast {
 
 pub struct Clip {
     pub buf: PixelBuf,
+    /// Profil, in dem `buf` rechnet.
+    pub profile: Arc<Profile>,
+    /// Dasselbe Bild, wie es an andere Programme ging.
+    pub seen: PixelBuf,
     pub x: i32,
     pub y: i32,
 }
@@ -72,6 +79,13 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub toasts: Vec<Toast>,
     pub clip: Option<Clip>,
+    /// Mit der Pipette aufgenommene Druckfarbe, für die Hintergrundfarbe oder nicht.
+    pub picked: Option<(bool, [f32; 4])>,
+    /// Bekannte Farbprofile, gefüllt beim ersten Bedarf.
+    pub profiles: Vec<crate::profiles::Entry>,
+    pub actions: Actions,
+    /// Wie tief `run` gerade in sich selbst steckt; aufgezeichnet wird nur die oberste Ebene.
+    pub nested: usize,
     pub style_clip: Option<Box<LayerStyle>>,
     pub last_filter: Option<(String, Vec<f32>)>,
     pub ui: UiState,
@@ -121,6 +135,10 @@ impl App {
             dialog: None,
             toasts: vec![],
             clip: None,
+            picked: None,
+            profiles: vec![],
+            actions: Actions::load(),
+            nested: 0,
             style_clip: None,
             last_filter: None,
             ui: UiState::default(),
@@ -163,6 +181,9 @@ impl App {
         self.push_toast(text.into(), true);
     }
     fn push_toast(&mut self, text: String, bad: bool) {
+        if self.actions.hears(&text) {
+            return;
+        }
         self.toasts.retain(|t| t.text != text);
         let until = self.ctx.time() + if bad { 7.0 } else { 3.5 };
         self.toasts.push(Toast { text, until, bad });
@@ -212,6 +233,7 @@ impl App {
     pub fn tweak(&mut self, name: &str, f: impl FnOnce(&mut Document)) {
         let Some(d) = self.dm() else { return };
         f(&mut d.doc);
+        actions::note_change(&d.hist.current().doc, &d.doc);
         d.commit_merged(name);
         d.touch_all();
     }
@@ -334,15 +356,21 @@ impl eframe::App for App {
             theme::apply(&ctx, self.set.theme);
         }
         self.drain();
+        self.actions_tick();
         self.drops();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.run(Cmd::Quit);
         }
         self.autosave_tick();
+        crate::panels::color::begin(self.d().map(|d| &d.doc.color));
         self.shortcuts(&ctx);
         self.layout(ui);
         self.dialogs(&ctx);
+        if let (Some(inks), Some(d)) = (crate::panels::color::changed(), self.dm()) {
+            d.doc.color.inks = inks;
+            d.touch_all();
+        }
         self.toasts_ui(&ctx);
         self.drop_hint(&ctx);
         let title = self.window_title();

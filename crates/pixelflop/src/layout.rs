@@ -305,6 +305,11 @@ impl App {
                 return;
             };
             let (w, h, dpi, z) = (d.doc.width, d.doc.height, d.doc.dpi, d.view.map_or(1.0, |v| v.zoom));
+            let c = &d.doc.color;
+            let mut color = format!("{}/{} · {}", c.mode.name(), d.doc.depth, c.profile().name);
+            if d.proofing {
+                color += &format!(" · Proof: {}", d.proof_for.0.name);
+            }
             let mut pct = z * 100.0;
             let zr = ui.scope(|ui| {
                 ui.spacing_mut().interact_size = vec2(52.0, 18.0);
@@ -316,6 +321,8 @@ impl App {
             }
             crate::widgets::vline(ui);
             ui.label(small(format!("{w} × {h} px · {dpi:.0} ppi")));
+            crate::widgets::vline(ui);
+            ui.label(small(color));
             crate::widgets::vline(ui);
             if let Some(b) = self.busy.first() {
                 ui.add(Spinner::new().size(13.0).color(k.accent2));

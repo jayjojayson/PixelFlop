@@ -481,6 +481,12 @@ fn forced_quit_keeps_work_for_recovery() {
 #[test]
 #[ignore = "Messung"]
 fn timing_24_megapixels() {
+    for heavy in [false, true] {
+        println!("{}", if heavy { "CMYK, 16 Bit" } else { "RGB, 8 Bit" });
+        timing(heavy);
+    }
+}
+fn timing(heavy: bool) {
     let mut h = app(Theme::Dark);
     let time = |n: &str, h: &mut H, f: &mut dyn FnMut(&mut H)| {
         let t = std::time::Instant::now();
@@ -490,6 +496,10 @@ fn timing_24_megapixels() {
     let mut d = Document::new(6000, 4000, 72.0, Some([90, 120, 200, 255]), "Hintergrund");
     for i in 0..4 {
         d.insert_above_active(Layer::raster("E", PixelBuf::filled(3000, 2000, [200, 40 * i, 90, 160]), 500 * i as i32, 400 * i as i32));
+    }
+    if heavy {
+        d.set_depth(16);
+        d.convert_profile(pixelflop_core::color::coated(), Default::default());
     }
     time("öffnen, erstes Bild", &mut h, &mut |h| {
         h.state_mut().add_doc(d.clone(), "Groß".into(), None, "Neu");
@@ -515,4 +525,196 @@ fn timing_24_megapixels() {
             h.step();
         }
     });
+}
+
+/// Bildschirmfarbe eines Bildpunkts.
+fn seen(h: &H, x: i32, y: i32) -> [u8; 4] {
+    let d = h.state().d().unwrap();
+    d.comp.view(&d.doc, pixelflop_core::buffer::IRect::from_size(x, y, 1, 1), &Default::default()).get(0, 0)
+}
+
+#[test]
+fn cmyk_mode_paint_pick_and_plates() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    h.state_mut().run(Cmd::Depth16);
+    h.state_mut().run(Cmd::ModeCmyk);
+    settle(&mut h);
+    let c = &h.state().d().unwrap().doc;
+    assert!(c.color.is_cmyk() && c.deep());
+    // Reines Schwarz wird nur mit Schwarz gedruckt, Weiß bleibt frei von Farbe.
+    h.state_mut().fg = [0, 0, 0, 255];
+    h.state_mut().set_tool(Tool::Brush);
+    drag(&mut h, &[[50.0, 100.0], [250.0, 100.0]], Modifiers::NONE);
+    let b = {
+        let d = h.state().d().unwrap();
+        d.comp.render(&d.doc, d.doc.rect())
+    };
+    assert_eq!(b.get(150, 100), [255; 4]);
+    assert!(b.black(150, 100) < 1.0 && b.black(150, 20) > 254.0);
+    // Gewählte Druckanteile kommen genau so im Bild an, auch über die Pipette.
+    let ink = [10.0, 80.0, 60.0, 5.0];
+    let rgb = h.state_mut().dm().unwrap().doc.color.remember(ink);
+    h.state_mut().fg = [rgb[0], rgb[1], rgb[2], 255];
+    drag(&mut h, &[[50.0, 50.0], [250.0, 50.0]], Modifiers::NONE);
+    h.state_mut().fg = [1, 2, 3, 255];
+    h.state_mut().set_tool(Tool::Eyedropper);
+    click(&mut h, [150.0, 50.0]);
+    let fg = h.state().fg;
+    let got = h.state().d().unwrap().doc.color.cmyk_of([fg[0], fg[1], fg[2]]);
+    assert!(got.iter().zip(ink).all(|(a, b)| (a - b).abs() < 0.6), "{got:?}");
+    // Zurück nach RGB bleibt das Aussehen.
+    let before = seen(&h, 150, 50);
+    h.state_mut().run(Cmd::ModeRgb);
+    settle(&mut h);
+    assert!(!h.state().d().unwrap().doc.color.is_cmyk());
+    let after = seen(&h, 150, 50);
+    assert!(before.iter().zip(after).all(|(a, b)| a.abs_diff(b) <= 3), "{before:?} {after:?}");
+    h.state_mut().run(Cmd::Undo);
+    h.run_steps(3);
+    assert!(h.state().d().unwrap().doc.color.is_cmyk());
+}
+
+#[test]
+fn cmyk_copy_paste_and_shapes() {
+    let mut h = app(Theme::Lite);
+    blank(&mut h, 300, 200);
+    h.state_mut().run(Cmd::ModeCmyk);
+    settle(&mut h);
+    h.state_mut().fg = [0, 0, 0, 255];
+    h.state_mut().set_tool(Tool::ShapeRect);
+    drag(&mut h, &[[50.0, 50.0], [100.0, 90.0], [150.0, 120.0]], Modifiers::NONE);
+    h.state_mut().run(Cmd::SelAll);
+    h.state_mut().run(Cmd::CopyMerged);
+    // Einfügen in ein RGB-Bild rechnet um.
+    blank(&mut h, 300, 200);
+    h.event(Event::Paste(String::new()));
+    settle(&mut h);
+    let p = px(&h, 100, 80);
+    assert!(p[0] < 60 && p[3] == 255, "{p:?}");
+    assert_eq!(px(&h, 20, 20), [255; 4]);
+}
+
+#[test]
+fn color_dialogs_and_proof() {
+    use pixelflop::dialogs::{Dialog, ProfileUse};
+    let mut h = app(Theme::LiteDark);
+    h.state_mut().add_doc(scene(), "Bergsee.pixelflop".into(), None, "Öffnen");
+    settle(&mut h);
+    for (what, n) in [(ProfileUse::Assign, "profil-zuweisen"), (ProfileUse::Convert, "profil-umwandeln"), (ProfileUse::Proof, "proof-einrichten")] {
+        h.state_mut().open_profile(what);
+        shot(&mut h, n);
+        assert!(matches!(h.state().dialog, Some(Dialog::Profile { .. })));
+        h.state_mut().dialog = None;
+        h.run_steps(2);
+    }
+    let same = h.state().d().unwrap().doc.clone();
+    h.state_mut().run(Cmd::GamutWarning);
+    h.run_steps(4);
+    shot(&mut h, "farbumfang");
+    assert!(h.state().d().unwrap().proofing);
+    assert!(h.state().d().unwrap().doc == same, "der Proof darf das Bild nicht ändern");
+    h.state_mut().run(Cmd::ProofColors);
+    h.state_mut().run(Cmd::ModeCmyk);
+    settle(&mut h);
+    h.state_mut().ui.tabs[2] = 1;
+    shot(&mut h, "cmyk");
+    h.state_mut().run(Cmd::New);
+    shot(&mut h, "neu");
+    h.state_mut().dialog = None;
+    h.state_mut().run(Cmd::Export);
+    settle(&mut h);
+    shot(&mut h, "export-cmyk");
+}
+
+#[test]
+fn record_and_play_an_action() {
+    use pixelflop::actions::Step;
+    use pixelflop::dialogs::Op;
+    let mut h = app(Theme::LiteDark);
+    blank(&mut h, 300, 200);
+    let n = h.state().actions.list.len();
+    h.state_mut().actions.list.push(pixelflop::actions::Action { name: "Probe".into(), items: vec![] });
+    h.state_mut().actions.sel = n;
+    h.state_mut().run(Cmd::Record);
+    h.state_mut().set_tool(Tool::MarqueeRect);
+    drag(&mut h, &[[20.0, 20.0], [40.0, 50.0], [80.0, 60.0]], Modifiers::NONE);
+    h.state_mut().fg = [200, 0, 0, 255];
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().run(Cmd::FillFg);
+    h.state_mut().run(Cmd::Deselect);
+    h.state_mut().dialog_ok(pixelflop::dialogs::Dialog::Rotate { deg: 90.0 });
+    h.state_mut().run(Cmd::ModeCmyk);
+    settle(&mut h);
+    shot(&mut h, "aktionen");
+    h.state_mut().run(Cmd::Record);
+    let want = h.state().d().unwrap().doc.clone();
+    let taped: Vec<Step> = h.state().actions.list[n].items.iter().map(|i| i.step.clone()).collect();
+    assert!(matches!(&taped[..], [Step::Select { .. }, Step::Cmd(a), Step::Colors { .. }, Step::Cmd(b), Step::Cmd(_), Step::Rotate(_), Step::Cmd(_)] if a == "NewLayer" && b == "FillFg"), "{taped:?}");
+
+    // Auf einem zweiten Bild entsteht dasselbe, und die Farben der Oberfläche bleiben.
+    blank(&mut h, 300, 200);
+    h.state_mut().fg = [9, 9, 9, 255];
+    h.state_mut().run(Cmd::PlayAction);
+    for _ in 0..400 {
+        h.step();
+        if !h.state().actions.playing() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!h.state().actions.playing());
+    let d = &h.state().d().unwrap().doc;
+    assert_eq!((d.width, d.height, d.layers.len()), (want.width, want.height, want.layers.len()));
+    assert!(d.color.is_cmyk());
+    assert!(d.layers.iter().zip(&want.layers).all(|(a, b)| a.pixels == b.pixels && (a.x, a.y) == (b.x, b.y)));
+    assert_eq!(h.state().fg, [9, 9, 9, 255]);
+
+    // Ein Schritt, der nicht geht, hält die Aktion mit Begründung an.
+    h.state_mut().actions.list[n].items = [Step::Layer("Gibt es nicht".into()), Step::Op(Op::Filter { id: "gaussian".into(), v: vec![5.0] })].map(|step| pixelflop::actions::Item { step, on: true }).into();
+    let at = steps(&h);
+    h.state_mut().run(Cmd::PlayAction);
+    h.run_steps(8);
+    assert!(!h.state().actions.playing());
+    assert_eq!(steps(&h), at);
+    assert!(h.state().toasts.iter().any(|t| t.text.contains("Gibt es nicht")));
+}
+
+#[test]
+fn batch_runs_over_a_folder() {
+    use pixelflop::actions::{BatchFormat, BatchSetup};
+    use pixelflop_core::io::{self, flat};
+    let mut h = app(Theme::Dark);
+    let dir = std::env::temp_dir().join(format!("pixelflop-stapel-{}", std::process::id()));
+    let (from, to) = (dir.join("a"), dir.join("b"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    for (n, w, he) in [("eins", 3000, 1500), ("zwei", 1000, 2400)] {
+        let b = flat::encode(&PixelBuf::filled(w, he, [200, 90, 30, 255]), &Default::default(), &Default::default()).unwrap();
+        std::fs::write(from.join(format!("{n}.png")), b).unwrap();
+    }
+    std::fs::write(from.join("kaputt.png"), b"kein Bild").unwrap();
+    std::fs::write(from.join("notiz.txt"), b"egal").unwrap();
+    // Vorhandenes im Ziel darf nicht verloren gehen.
+    std::fs::write(to.join("eins.jpg"), b"alt").unwrap();
+    blank(&mut h, 50, 50);
+    let s = BatchSetup { action: 0, from: Some(from), to: Some(to.clone()), format: BatchFormat::Flat(flat::Format::Jpeg), quality: 90.0 };
+    h.state_mut().start_batch(s);
+    h.step();
+    for _ in 0..4000 {
+        h.step();
+        if !h.state().actions.batching() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!h.state().actions.batching());
+    assert_eq!(std::fs::read(to.join("eins.jpg")).unwrap(), b"alt");
+    let size = |n: &str| io::open(&to.join(n)).map(|o| (o.doc.width, o.doc.height)).unwrap();
+    assert_eq!(size("eins-2.jpg"), (1920, 960));
+    assert_eq!(size("zwei.jpg"), (800, 1920));
+    assert_eq!(h.state().docs.len(), 1);
+    assert!(h.state().toasts.iter().any(|t| t.text.contains("2 von 3") && t.text.contains("kaputt.png")));
+    let _ = std::fs::remove_dir_all(&dir);
 }

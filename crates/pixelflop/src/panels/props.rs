@@ -104,6 +104,7 @@ impl App {
             l.rerender();
         }
         if !editing {
+            crate::actions::note_change(&d.hist.current().doc, &d.doc);
             d.commit_merged(t("Texteigenschaften", "Text Properties"));
         }
         d.touch_all();
