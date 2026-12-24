@@ -355,7 +355,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         (self.set.fg, self.set.bg) = (self.fg, self.bg);
         self.set.save();
-        self.session.close();
+        self.leave();
     }
     fn clear_color(&self, _v: &Visuals) -> [f32; 4] {
         tk().bg.to_normalized_gamma_f32()

@@ -334,6 +334,26 @@ impl App {
         self.ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
+    /// Letzte Station vor dem Ende. „Beenden“ über das Dock oder Abmelden fragt nicht nach,
+    /// deshalb wird Ungesichertes hier noch weggeschrieben und beim nächsten Start angeboten.
+    pub fn leave(&mut self) {
+        self.finish_modes();
+        let dirty: Vec<_> = self.docs.iter().filter(|d| d.dirty()).collect();
+        if self.quit || dirty.is_empty() {
+            self.session.close();
+            return;
+        }
+        if self.session.open().is_none() {
+            return;
+        }
+        for d in dirty {
+            if let Some([file, info]) = self.session.files(d.uid) {
+                let b = Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() };
+                let _ = project::encode(&d.doc).and_then(|x| write_atomic(&file, &x)).and_then(|()| write_atomic(&info, &serde_json::to_vec(&b).unwrap_or_default()));
+            }
+        }
+    }
+
     // ---- Zwischenablage ----
 
     pub fn copy(&mut self, merged: bool) {

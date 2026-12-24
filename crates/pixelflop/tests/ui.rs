@@ -452,3 +452,67 @@ fn copy_and_paste_keeps_position() {
     let l = h.state().d().unwrap().doc.active_layer().unwrap().clone();
     assert_eq!((l.x, l.y, l.pixels.w, l.pixels.h), (120, 140, 30, 20));
 }
+
+#[test]
+fn forced_quit_keeps_work_for_recovery() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 120, 80);
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().docs[0].title = "Dock-Test".into();
+    h.state_mut().leave();
+    // Solange das Fenster lebt, bietet ein zweites die Sicherung nicht an.
+    let mut other = app(Theme::Dark);
+    other.state_mut().offer_recovery();
+    assert!(other.state().dialog.is_none());
+    drop(h);
+    other.state_mut().offer_recovery();
+    other.run_steps(3);
+    assert!(other.state().dialog.is_some());
+    shot(&mut other, "wiederherstellen");
+    other.get_by_label("Wiederherstellen").click();
+    other.run_steps(2);
+    settle(&mut other);
+    let d = other.state().d().unwrap();
+    assert_eq!((d.title.as_str(), d.doc.width, d.doc.layers.len()), ("Dock-Test", 120, 2));
+    assert!(d.dirty());
+}
+
+/// Zeiten mit einem 24-Megapixel-Bild: `cargo test --release -p pixelflop --test ui -- --ignored --nocapture`
+#[test]
+#[ignore = "Messung"]
+fn timing_24_megapixels() {
+    let mut h = app(Theme::Dark);
+    let time = |n: &str, h: &mut H, f: &mut dyn FnMut(&mut H)| {
+        let t = std::time::Instant::now();
+        f(h);
+        println!("{n}: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    };
+    let mut d = Document::new(6000, 4000, 72.0, Some([90, 120, 200, 255]), "Hintergrund");
+    for i in 0..4 {
+        d.insert_above_active(Layer::raster("E", PixelBuf::filled(3000, 2000, [200, 40 * i, 90, 160]), 500 * i as i32, 400 * i as i32));
+    }
+    time("öffnen, erstes Bild", &mut h, &mut |h| {
+        h.state_mut().add_doc(d.clone(), "Groß".into(), None, "Neu");
+        h.step();
+    });
+    h.run_steps(30);
+    h.state_mut().set_tool(Tool::Brush);
+    let mut pts = vec![];
+    for i in 0..40 {
+        pts.push([1000.0 + 100.0 * i as f32, 1500.0 + 20.0 * i as f32]);
+    }
+    time("Pinselstrich mit 40 Bildern", &mut h, &mut |h| drag(h, &pts, Modifiers::NONE));
+    time("Rückgängig", &mut h, &mut |h| {
+        h.state_mut().run(Cmd::Undo);
+        h.step();
+    });
+    h.state_mut().run(Cmd::Filter("gaussian"));
+    time("Gauß mit Vorschau", &mut h, &mut settle);
+    let v = h.state().d().unwrap().view.unwrap();
+    time("20 Bilder verschieben", &mut h, &mut |h| {
+        for i in 0..20 {
+            h.state_mut().dm().unwrap().view = Some(pixelflop::doc::View { center: [v.center[0] + i as f32 * 20.0, v.center[1]], ..v });
+            h.step();
+        }
+    });
+}
