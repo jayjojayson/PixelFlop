@@ -1,0 +1,391 @@
+//! Aufteilung des Fensters: Menü, Optionsleiste, Werkzeuge, Tabs, Paneele, Statusleiste und Startbild.
+
+use crate::app::App;
+use crate::commands::Cmd;
+use crate::icons::{self, Icon};
+use crate::lang::{de, t};
+use crate::theme::{BRAND, semibold, tk};
+use crate::tools::{BREAKS, GROUPS, Tool};
+use crate::widgets::{c32, icon_button, paint_icon_button, primary, wordmark};
+use eframe::egui::*;
+
+/// Fläche eines Bereichs: angedockt oder, im Theme „modern“, schwebend.
+pub fn area_frame(fill: Color32, outer: Margin) -> Frame {
+    let k = tk();
+    if k.gap > 0.0 {
+        Frame::new().fill(fill).corner_radius(k.rad(1.0)).outer_margin(outer)
+    } else {
+        Frame::new().fill(fill)
+    }
+}
+
+/// Hintergrund der Leinwand mit weichem Verlauf.
+pub fn backdrop(p: &Painter, r: Rect) {
+    let k = tk();
+    let mut m = Mesh::default();
+    for (q, c) in [(r.left_top(), k.view1), (r.right_top(), k.view1), (r.left_bottom(), k.view2), (r.right_bottom(), k.view2)] {
+        m.colored_vertex(q, c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(1, 2, 3);
+    p.add(m);
+}
+
+impl App {
+    pub fn layout(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let g = k.gap as i8;
+        let line = |ui: &Ui, r: Rect, bottom: bool| {
+            if k.lines {
+                ui.painter().hline(r.x_range(), if bottom { r.max.y } else { r.min.y }, Stroke::new(1.0, k.border));
+            }
+        };
+        ui.painter().rect_filled(ui.max_rect(), 0.0, k.bg);
+        // Solange ein Dialog offen ist, darf nur er das Dokument ändern.
+        let busy = self.dialog.is_some();
+
+        let top = Panel::top("top").resizable(false).show_separator_line(false).exact_size((42.0 * k.density + 2.0 * k.gap * 0.6).round()).frame(area_frame(k.bar1, Margin { left: g, right: g, top: g, bottom: 0 })).show(ui, |ui| {
+            if busy {
+                ui.disable();
+            }
+            ui.horizontal_centered(|ui| {
+                ui.add_space(12.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0 * k.density.max(0.92)), Sense::hover());
+                icons::logo(ui.painter(), r);
+                wordmark(ui, 15.0);
+                ui.add_space(10.0);
+                self.menu_bar(ui);
+                self.top_right(ui);
+            });
+        });
+        line(ui, top.response.rect, true);
+        if self.d().is_some() {
+            let bar = Panel::top("options").resizable(false).show_separator_line(false).exact_size((40.0 * k.density + k.gap * 0.6).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: g / 2, bottom: 0 })).show(ui, |ui| {
+                if busy {
+                    ui.disable();
+                }
+                ScrollArea::horizontal().auto_shrink(false).scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(10.0);
+                        self.options_bar(ui);
+                    });
+                });
+            });
+            line(ui, bar.response.rect, true);
+        }
+        let st = Panel::bottom("status").resizable(false).show_separator_line(false).exact_size((26.0 * k.density + k.gap).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: 0, bottom: g })).show(ui, |ui| self.status_bar(ui));
+        line(ui, st.response.rect, false);
+        if self.d().is_none() {
+            CentralPanel::default().frame(Frame::new()).show(ui, |ui| self.welcome(ui));
+            return;
+        }
+        if !self.ui.panels_hidden {
+            Panel::left("tools").resizable(false).show_separator_line(k.lines).exact_size((46.0 * k.density + k.gap * 1.6).round()).frame(area_frame(k.panel, Margin { left: g, right: 0, top: g, bottom: g })).show(ui, |ui| {
+                if busy {
+                    ui.disable();
+                }
+                self.toolbox(ui);
+            });
+            let s = Panel::right("side")
+                .resizable(true)
+                .show_separator_line(k.lines)
+                .default_size(self.set.sidebar)
+                .size_range(240.0..=520.0)
+                .frame(if g > 0 { Frame::new().outer_margin(Margin { left: 0, right: g, top: g, bottom: g }) } else { Frame::new().fill(k.panel) })
+                .show(ui, |ui| {
+                    if busy {
+                        ui.disable();
+                    }
+                    ui.set_min_width(ui.available_width());
+                    self.sidebar(ui);
+                });
+            self.set.sidebar = s.response.rect.width().clamp(240.0, 520.0);
+        }
+        CentralPanel::default().frame(Frame::new().outer_margin(Margin::same(g))).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_enabled_ui(!busy, |ui| self.tabs(ui));
+            self.canvas(ui);
+        });
+    }
+
+    fn top_right(&mut self, ui: &mut Ui) {
+        // Eigene Fläche, damit der Inhalt die Leiste nicht über den Rand hinaus verbreitert.
+        let area = ui.max_rect();
+        ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)), |ui| {
+            ui.add_space(10.0);
+            let mut go = None;
+            if icon_button(ui, Icon::Settings, 28.0, false, &Cmd::Prefs.name()).clicked() {
+                go = Some(Cmd::Prefs);
+            }
+            if icon_button(ui, Icon::Search, 28.0, false, &format!("{} ({})", t("Befehl suchen", "Find command"), Cmd::Palette.shortcut_text())).clicked() {
+                go = Some(Cmd::Palette);
+            }
+            self.update_badge(ui);
+            if let Some(d) = self.d() {
+                let (u, r) = (d.hist.can_undo(), d.hist.can_redo());
+                for (on, i, c) in [(r, Icon::Redo, Cmd::Redo), (u, Icon::Undo, Cmd::Undo)] {
+                    ui.add_enabled_ui(on, |ui| {
+                        if icon_button(ui, i, 28.0, false, &format!("{} ({})", c.name(), c.shortcut_text())).clicked() {
+                            go = Some(c);
+                        }
+                    });
+                }
+            }
+            if let Some(c) = go {
+                self.run(c);
+            }
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let h = 32.0 * k.density;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        ui.painter().rect_filled(r, if k.gap > 0.0 { k.rad(0.9) } else { CornerRadius::ZERO }, k.bar2);
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (mut close, mut pick) = (None, None);
+        ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut ui, |ui| {
+            for (i, d) in self.docs.iter().enumerate() {
+                let on = i == self.cur;
+                let zoom = d.view.map_or(100.0, |v| v.zoom * 100.0);
+                let name = format!("{} · {zoom:.0} %", d.title);
+                let g = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(12.0), if on { k.text } else { k.muted });
+                let (tr, resp) = ui.allocate_exact_size(vec2(g.size().x + 50.0, h), Sense::click());
+                resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &name));
+                let p = ui.painter();
+                if on || resp.hovered() {
+                    p.rect_filled(tr, if k.gap > 0.0 { k.rad(0.9) } else { CornerRadius::ZERO }, if on { k.panel } else { k.panel3.gamma_multiply(0.6) });
+                }
+                if on {
+                    let u = Rect::from_min_max(pos2(tr.min.x + if k.gap > 0.0 { 12.0 } else { 0.0 }, tr.max.y - 2.0), pos2(tr.max.x - if k.gap > 0.0 { 12.0 } else { 0.0 }, tr.max.y));
+                    if k.gradient { crate::widgets::h_gradient(p, u, &BRAND) } else { p.rect_filled(u, 0.0, k.accent); }
+                }
+                p.galley(pos2(tr.min.x + 14.0, tr.center().y - g.size().y / 2.0), g, k.text);
+                let xr = Rect::from_center_size(pos2(tr.max.x - 17.0, tr.center().y), Vec2::splat(20.0));
+                let x = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text(t("Schließen", "Close"));
+                let label = format!("{} {}", t("Schließen:", "Close:"), d.title);
+                x.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+                if d.dirty() && !x.hovered() {
+                    ui.painter().circle_filled(xr.center(), 3.5, k.accent2);
+                } else {
+                    paint_icon_button(ui, xr, &x, Icon::Close, false);
+                }
+                if x.clicked() || resp.middle_clicked() {
+                    close = Some(i);
+                } else if resp.clicked() {
+                    pick = Some(i);
+                }
+            }
+        });
+        if let Some(i) = pick.filter(|i| *i != self.cur) {
+            self.finish_modes();
+            self.cur = i;
+            if self.tool == Tool::Crop {
+                self.start_crop();
+            }
+        }
+        if let Some(i) = close {
+            self.close(i);
+        }
+    }
+
+    fn toolbox(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let n = GROUPS.len() as f32;
+        // Bei niedrigen Fenstern rücken die Werkzeuge zusammen, bevor gescrollt wird.
+        let free = ui.available_height() - 92.0 - BREAKS.len() as f32 * 7.0;
+        let size = (free / n - 2.0).clamp(24.0, 34.0 * k.density);
+        ScrollArea::vertical().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                for (gi, g) in GROUPS.iter().enumerate() {
+                    let shown = self.group.get(&gi).copied().unwrap_or(g[0]);
+                    let on = g.contains(&self.tool);
+                    let key = if shown.key().is_empty() { String::new() } else { format!(" ({})", shown.key()) };
+                    let (r, resp) = ui.allocate_exact_size(vec2(size + 4.0, size), Sense::click());
+                    let name = shown.name();
+                    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+                    if on && k.gradient {
+                        crate::widgets::brand_rect(ui.painter(), r, k.rad(0.75), 0.95);
+                        icons::paint(ui.painter(), r.shrink(size * 0.2), shown.icon(), Color32::WHITE);
+                    } else {
+                        paint_icon_button(ui, r, &resp, shown.icon(), on);
+                    }
+                    if g.len() > 1 {
+                        let c = r.right_bottom() - vec2(4.0, 4.0);
+                        ui.painter().add(Shape::convex_polygon(vec![c, c - vec2(4.0, 0.0), c - vec2(0.0, 4.0)], if on && k.gradient { Color32::WHITE } else { k.muted }, Stroke::NONE));
+                    }
+                    // Kurzer Klick wählt, langer oder rechter Klick öffnet die Gruppe.
+                    let held = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.press_start_time().is_some_and(|s| i.time - s > 0.35));
+                    if resp.is_pointer_button_down_on() {
+                        ui.ctx().request_repaint_after_secs(0.1);
+                    }
+                    let id = Popup::default_response_id(&resp);
+                    if g.len() > 1 && (resp.secondary_clicked() || held) && !Popup::is_id_open(ui.ctx(), id) {
+                        Popup::open_id(ui.ctx(), id);
+                    }
+                    if resp.clicked() && !Popup::is_id_open(ui.ctx(), id) {
+                        self.set_tool(shown);
+                    }
+                    let resp = resp.on_hover_ui(|ui| {
+                        ui.label(RichText::new(format!("{name}{key}")).strong());
+                        ui.label(RichText::new(shown.tip()).size(11.5).color(k.muted));
+                    });
+                    Popup::from_response(&resp).id(id).open_memory(None).align(RectAlign::RIGHT_START).gap(6.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        ui.set_min_width(190.0);
+                        for x in *g {
+                            let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                            let on = *x == self.tool;
+                            s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, x.name()));
+                            if on || s.hovered() {
+                                ui.painter().rect_filled(r, k.rad(0.6), if on { k.soft } else { k.panel3 });
+                            }
+                            icons::paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(18.0)), x.icon(), if on { k.accent2 } else { k.text });
+                            ui.painter().text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, x.name(), FontId::proportional(12.5), k.text);
+                            ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, x.key(), FontId::proportional(11.5), k.muted);
+                            if s.clicked() {
+                                self.set_tool(*x);
+                                ui.close();
+                            }
+                        }
+                    });
+                    if BREAKS.contains(&gi) {
+                        let (r, _) = ui.allocate_exact_size(vec2(size - 6.0, 5.0), Sense::hover());
+                        ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, k.border2.gamma_multiply(0.7)));
+                    }
+                }
+                ui.add_space(6.0);
+                self.color_wells(ui);
+                let quick = self.d().is_some_and(|d| d.quick);
+                if icon_button(ui, Icon::QuickMask, 28.0, quick, &format!("{} (Q)", Cmd::QuickMask.name())).clicked() {
+                    self.run(Cmd::QuickMask);
+                }
+                ui.add_space(4.0);
+            });
+        });
+    }
+
+    /// Vorder- und Hintergrundfarbe wie gewohnt überlappend.
+    fn color_wells(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+        let rb = Rect::from_min_size(r.min + vec2(14.0, 14.0), Vec2::splat(21.0));
+        let rf = Rect::from_min_size(r.min + vec2(1.0, 1.0), Vec2::splat(21.0));
+        for (rr, back) in [(rb, true), (rf, false)] {
+            let c = if back { self.bg } else { self.fg };
+            let name = if back { t("Hintergrundfarbe", "Background color") } else { t("Vordergrundfarbe", "Foreground color") };
+            let s = ui.interact(rr, ui.scope_id().with(("well", back)), Sense::click()).on_hover_text(name);
+            s.widget_info(|| WidgetInfo::labeled(Role::ColorWell, true, name));
+            ui.painter().rect(rr, 4.0, c32(c), Stroke::new(1.5, if s.hovered() { k.accent } else { k.panel2 }), StrokeKind::Outside);
+            ui.painter().rect_stroke(rr, 4.0, Stroke::new(1.0, k.border2), StrokeKind::Inside);
+            Popup::from_toggle_button_response(&s).align(RectAlign::RIGHT_END).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_width(230.0);
+                ui.label(RichText::new(name).font(semibold(12.0)));
+                let v = if back { &mut self.bg } else { &mut self.fg };
+                crate::panels::color::picker(ui, v, 150.0, false);
+            });
+        }
+        let sw = Rect::from_min_size(r.min + vec2(24.0, 0.0), Vec2::splat(12.0));
+        let s = ui.interact(sw, ui.scope_id().with("swap"), Sense::click()).on_hover_text(t("Farben tauschen (X)", "Swap colors (X)"));
+        icons::paint(ui.painter(), sw, Icon::Swap, if s.hovered() { k.text } else { k.muted });
+        if s.clicked() {
+            std::mem::swap(&mut self.fg, &mut self.bg);
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        let k = tk();
+        ui.horizontal_centered(|ui| {
+            ui.add_space(12.0);
+            let small = |s: String| RichText::new(s).size(11.5).color(k.muted);
+            let Some(d) = self.d() else {
+                ui.label(small(format!("PixelFlop {}", env!("CARGO_PKG_VERSION"))));
+                return;
+            };
+            let (w, h, dpi, z) = (d.doc.width, d.doc.height, d.doc.dpi, d.view.map_or(1.0, |v| v.zoom));
+            let mut pct = z * 100.0;
+            let zr = ui.scope(|ui| {
+                ui.spacing_mut().interact_size = vec2(52.0, 18.0);
+                ui.spacing_mut().button_padding.y = 0.0;
+                ui.add(DragValue::new(&mut pct).range(1.0..=6400.0).suffix(" %").max_decimals(1).speed(1.0).update_while_editing(false)).on_hover_text(t("Zoom", "Zoom"))
+            });
+            if zr.inner.changed() {
+                self.zoom_to(pct / 100.0, None);
+            }
+            crate::widgets::vline(ui);
+            ui.label(small(format!("{w} × {h} px · {dpi:.0} ppi")));
+            crate::widgets::vline(ui);
+            if let Some(b) = self.busy.first() {
+                ui.add(Spinner::new().size(13.0).color(k.accent2));
+                ui.label(small(format!("{b} …")));
+            } else {
+                ui.add(Label::new(small(self.tool.tip().into())).truncate());
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.0);
+                if let Some(c) = self.ui.cursor {
+                    ui.label(small(format!("X {:.0}   Y {:.0}", c[0].floor(), c[1].floor())));
+                }
+            });
+        });
+    }
+
+    /// Startbild ohne geöffnetes Dokument.
+    fn welcome(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let r = ui.available_rect_before_wrap();
+        backdrop(ui.painter(), r);
+        let mut go = None;
+        let h = 330.0 + 26.0 * self.set.recent.len().min(6) as f32;
+        let area = Rect::from_center_size(r.center(), vec2(480.0f32.min(r.width() - 40.0), h.min(r.height())));
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)));
+        let (lr, _) = ui.allocate_exact_size(Vec2::splat(84.0), Sense::hover());
+        icons::logo(ui.painter(), lr);
+        ui.add_space(12.0);
+        wordmark(&mut ui, 30.0);
+        ui.add_space(4.0);
+        ui.label(RichText::new(t("Bildbearbeitung mit Ebenen", "Layered image editing")).size(14.0).color(k.muted));
+        ui.add_space(22.0);
+        ui.horizontal(|ui| {
+            // Breite der beiden Knöpfe aus dem letzten Bild, damit sie genau mittig stehen.
+            let id = Id::unique("welcome-buttons");
+            let w = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(214.0);
+            ui.add_space((ui.available_width() - w) / 2.0 - ui.spacing().item_spacing.x);
+            let x0 = ui.cursor().min.x;
+            if primary(ui, t("Neues Bild", "New Image")).clicked() {
+                go = Some(Cmd::New);
+            }
+            if ui.add(Button::new(t("Öffnen …", "Open…")).min_size(vec2(120.0, 29.0))).clicked() {
+                go = Some(Cmd::Open);
+            }
+            let used = ui.min_rect().max.x - x0;
+            ui.data_mut(|d| d.insert_temp(id, used));
+        });
+        ui.add_space(14.0);
+        ui.label(RichText::new(t("oder Bilder hierher ziehen", "or drop images here")).size(12.0).color(k.muted));
+        if !self.set.recent.is_empty() {
+            ui.add_space(24.0);
+            ui.label(RichText::new(t("Zuletzt verwendet", "Recent")).font(semibold(12.5)).color(k.text));
+            ui.add_space(4.0);
+            for (i, p) in self.set.recent.iter().take(6).enumerate() {
+                let n = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let b = ui.add(Button::new(RichText::new(n).color(k.accent2)).frame(false)).on_hover_text(p.display().to_string());
+                if b.clicked() {
+                    go = Some(Cmd::Recent(i));
+                }
+            }
+        }
+        let _ = de();
+        if let Some(c) = go {
+            self.run(c);
+        }
+    }
+
+    pub fn tool_button(&mut self, ui: &mut Ui, x: Tool) {
+        if icon_button(ui, x.icon(), 26.0, self.tool == x, x.name()).clicked() {
+            self.set_tool(x);
+        }
+    }
+}

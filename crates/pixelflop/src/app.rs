@@ -1,0 +1,363 @@
+//! Zustand der Anwendung und der Ablauf eines Bildes.
+
+use crate::canvas::{Act, Crop, Transform};
+use crate::commands::Cmd;
+use crate::dialogs::Dialog;
+use crate::doc::Doc;
+use crate::files::Session;
+use crate::icons::{self, Icon};
+use crate::lang::{self, t};
+use crate::settings::Settings;
+use crate::theme::{self, tk};
+use crate::tools::{Tool, ToolOpts};
+use crate::update::Updater;
+use eframe::egui::*;
+use pixelflop_core::buffer::{PixelBuf, Rgba};
+use pixelflop_core::compose::Compositor;
+use pixelflop_core::document::{Document, LayerId, LayerStyle};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+pub type Done = Box<dyn FnOnce(&mut App) + Send>;
+
+pub struct Toast {
+    pub text: String,
+    pub until: f64,
+    pub bad: bool,
+}
+
+pub struct Clip {
+    pub buf: PixelBuf,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Zustand der Paneele, der nicht gespeichert wird.
+#[derive(Default)]
+pub struct UiState {
+    pub tabs: [usize; 3],
+    pub rename: Option<(LayerId, String, bool)>,
+    pub curve_channel: usize,
+    pub hue_range: usize,
+    pub tone: usize,
+    pub selective: usize,
+    pub hist: Option<(u64, Box<[[u32; 256]; 4]>)>,
+    pub panels_hidden: bool,
+    pub canvas: Option<Rect>,
+    pub cursor: Option<[f32; 2]>,
+}
+
+pub struct App {
+    pub ctx: Context,
+    pub set: Settings,
+    pub docs: Vec<Doc>,
+    pub cur: usize,
+    pub tool: Tool,
+    /// Zuletzt benutztes Werkzeug je Gruppe.
+    pub group: HashMap<usize, Tool>,
+    pub opt: ToolOpts,
+    pub fg: Rgba,
+    pub bg: Rgba,
+    pub act: Act,
+    pub xf: Option<Transform>,
+    pub crop: Option<Crop>,
+    pub text: Option<LayerId>,
+    pub text_focus: bool,
+    /// Quelle für Kopierstempel und Reparaturpinsel, dazu der Versatz des ersten Strichs.
+    pub clone_from: Option<[f32; 2]>,
+    pub clone_off: Option<[f32; 2]>,
+    pub last_paint: Option<(u64, [f32; 2])>,
+    pub ruler: Option<([f32; 2], [f32; 2])>,
+    pub dialog: Option<Dialog>,
+    pub toasts: Vec<Toast>,
+    pub clip: Option<Clip>,
+    pub style_clip: Option<Box<LayerStyle>>,
+    pub last_filter: Option<(String, Vec<f32>)>,
+    pub ui: UiState,
+    pub upd: Updater,
+    pub busy: Vec<String>,
+    /// Darf das Fenster ohne weitere Rückfrage schließen?
+    pub quit: bool,
+    pub last_autosave: f64,
+    pub session: Session,
+    /// Alte Sicherungen, die erst verschwinden, wenn neue geschrieben sind.
+    pub old_backups: Vec<PathBuf>,
+    /// Schwebt der offene Dialog über dem Bild?
+    pub floating: bool,
+    pub next: Option<crate::dialogs::After>,
+    tx: Sender<(String, Done)>,
+    rx: Receiver<(String, Done)>,
+}
+
+impl App {
+    pub fn new(ctx: &Context, set: Settings) -> Self {
+        lang::set_german(set.german.unwrap_or_else(lang::system_is_german));
+        theme::fonts(ctx);
+        theme::apply(ctx, set.theme);
+        ctx.set_zoom_factor(set.ui_scale);
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let (tx, rx) = channel();
+        let (fg, bg) = (set.fg, set.bg);
+        App {
+            ctx: ctx.clone(),
+            set,
+            docs: vec![],
+            cur: 0,
+            tool: Tool::Move,
+            group: HashMap::new(),
+            opt: ToolOpts::default(),
+            fg,
+            bg,
+            act: Act::None,
+            xf: None,
+            crop: None,
+            text: None,
+            text_focus: false,
+            clone_from: None,
+            clone_off: None,
+            last_paint: None,
+            ruler: None,
+            dialog: None,
+            toasts: vec![],
+            clip: None,
+            style_clip: None,
+            last_filter: None,
+            ui: UiState::default(),
+            upd: Updater::default(),
+            busy: vec![],
+            quit: false,
+            last_autosave: 0.0,
+            session: Session::default(),
+            old_backups: vec![],
+            floating: false,
+            next: None,
+            tx,
+            rx,
+        }
+    }
+
+    /// Start mit Dateien von der Befehlszeile, Wiederherstellung und Updateprüfung.
+    pub fn start(&mut self, files: Vec<PathBuf>) {
+        self.offer_recovery();
+        for f in std::mem::take(&mut self.set.reopen).into_iter().chain(files) {
+            self.open_path(f);
+        }
+        self.update_startup();
+    }
+
+    pub fn d(&self) -> Option<&Doc> {
+        self.docs.get(self.cur)
+    }
+    pub fn dm(&mut self) -> Option<&mut Doc> {
+        self.docs.get_mut(self.cur)
+    }
+    pub fn by_uid(&mut self, uid: u64) -> Option<&mut Doc> {
+        self.docs.iter_mut().find(|d| d.uid == uid)
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.push_toast(text.into(), false);
+    }
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.push_toast(text.into(), true);
+    }
+    fn push_toast(&mut self, text: String, bad: bool) {
+        self.toasts.retain(|t| t.text != text);
+        let until = self.ctx.time() + if bad { 7.0 } else { 3.5 };
+        self.toasts.push(Toast { text, until, bad });
+        self.ctx.request_repaint();
+    }
+
+    /// Führt eine Änderung aus und legt einen Protokollschritt an, wenn sie gelungen ist.
+    pub fn edit(&mut self, name: &str, f: impl FnOnce(&mut Document, &Compositor) -> bool) -> bool {
+        self.finish_modes();
+        let Some(d) = self.dm() else { return false };
+        let c = d.comp.clone();
+        if !f(&mut d.doc, &c) {
+            // Ein abgebrochener Versuch darf keine Spuren hinterlassen.
+            d.doc = d.hist.current().doc.clone();
+            return false;
+        }
+        d.commit(name);
+        d.touch_all();
+        true
+    }
+    /// Wie `edit`, erklärt aber, warum nichts passiert ist.
+    pub fn edit_pixels(&mut self, name: &str, f: impl FnOnce(&mut Document, &Compositor) -> bool) -> bool {
+        let ok = self.edit(name, f);
+        if !ok && self.d().is_some() {
+            self.explain_pixels();
+        }
+        ok
+    }
+    /// Sagt, warum die aktive Ebene nicht bemalt werden kann.
+    pub fn explain_pixels(&mut self) {
+        let Some(l) = self.d().and_then(|d| d.doc.active_layer()) else {
+            self.toast(t("Keine Ebene ausgewählt.", "No layer selected."));
+            return;
+        };
+        let m = if l.lock_pixels {
+            t("Die Pixel dieser Ebene sind gesperrt.", "The pixels of this layer are locked.")
+        } else if !l.visible {
+            t("Die Ebene ist ausgeblendet.", "The layer is hidden.")
+        } else if !l.is_raster() {
+            t("Diese Ebene enthält keine Pixel. Zuerst rastern (Ebene › Rastern) oder eine leere Ebene anlegen.", "This layer has no pixels. Rasterize it first (Layer › Rasterize) or add an empty layer.")
+        } else {
+            t("Hier gibt es nichts zu bearbeiten.", "There is nothing to edit here.")
+        };
+        self.toast(m);
+    }
+    /// Kleine Änderung an der aktiven Ebene; gleiche Schritte hintereinander werden zusammengefasst.
+    pub fn tweak(&mut self, name: &str, f: impl FnOnce(&mut Document)) {
+        let Some(d) = self.dm() else { return };
+        f(&mut d.doc);
+        d.commit_merged(name);
+        d.touch_all();
+    }
+
+    /// Schließt laufende Modi ab, bevor etwas anderes das Dokument ändert.
+    pub fn finish_modes(&mut self) {
+        if self.xf.is_some() {
+            self.commit_transform();
+        }
+        if self.text.is_some() {
+            self.end_text();
+        }
+        self.crop = None;
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        if self.tool != tool {
+            self.finish_modes();
+            self.act = Act::None;
+        }
+        self.tool = tool;
+        if let Some(g) = crate::tools::GROUPS.iter().position(|g| g.contains(&tool)) {
+            self.group.insert(g, tool);
+        }
+        if tool == Tool::Crop {
+            self.start_crop();
+        }
+    }
+
+    /// Rechnet im Hintergrund und meldet das Ergebnis im nächsten Bild zurück.
+    pub fn spawn(&mut self, label: &str, f: impl FnOnce() -> Done + Send + 'static) {
+        let (tx, ctx, label) = (self.tx.clone(), self.ctx.clone(), label.to_string());
+        self.busy.push(label.clone());
+        std::thread::spawn(move || {
+            // Ein Fehler in einer Berechnung soll nicht die Arbeit mitreißen.
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+                Box::new(|a: &mut App| {
+                    a.dialog = None;
+                    if let Some(d) = a.dm() {
+                        d.preview = None;
+                        d.touch_all();
+                    }
+                    a.error(t("Die Berechnung ist fehlgeschlagen. Dein Bild ist unverändert.", "The calculation failed. Your image is unchanged."));
+                }) as Done
+            });
+            let _ = tx.send((label, done));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn set_theme(&mut self, th: theme::Theme) {
+        self.set.theme = th;
+        theme::apply(&self.ctx, th);
+        self.set.save();
+    }
+
+    fn drain(&mut self) {
+        while let Ok((label, f)) = self.rx.try_recv() {
+            if let Some(i) = self.busy.iter().position(|b| *b == label) {
+                self.busy.remove(i);
+            }
+            f(self);
+        }
+    }
+
+    fn window_title(&self) -> String {
+        match self.d() {
+            Some(d) => format!("{}{} – PixelFlop", if d.dirty() { "• " } else { "" }, d.title),
+            None => "PixelFlop".into(),
+        }
+    }
+
+    fn drops(&mut self) {
+        let files = self.ctx.input(|i| i.raw.dropped_files.clone());
+        for f in files {
+            self.open_path(f.path().to_path_buf());
+        }
+    }
+    fn drop_hint(&self, ctx: &Context) {
+        if !ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let k = tk();
+        let r = ctx.content_rect();
+        let p = ctx.layer_painter(LayerId32::new(Order::Foreground, Id::unique("drop")));
+        p.rect_filled(r, 0.0, k.bg.gamma_multiply(0.75));
+        p.rect_stroke(r.shrink(24.0), 18.0, Stroke::new(2.0, k.accent), StrokeKind::Inside);
+        icons::paint(&p, Rect::from_center_size(r.center() - vec2(0.0, 26.0), Vec2::splat(46.0)), Icon::Image, k.accent2);
+        p.text(r.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, t("Zum Öffnen loslassen", "Drop to open"), theme::semibold(17.0), k.text);
+    }
+
+    fn toasts_ui(&mut self, ctx: &Context) {
+        let now = ctx.time();
+        self.toasts.retain(|t| t.until > now);
+        let Some(first) = self.toasts.iter().map(|t| t.until).reduce(f64::min) else { return };
+        ctx.request_repaint_after_secs((first - now) as f32 + 0.02);
+        let k = tk();
+        Area::new(Id::unique("toasts")).order(Order::Tooltip).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -48.0)).interactable(false).show(ctx, |ui| {
+            for m in &self.toasts {
+                Frame::new().fill(k.panel2).stroke(Stroke::new(1.0, if m.bad { k.danger } else { k.border2 })).corner_radius(k.rad(1.1)).inner_margin(Margin::symmetric(14, 9)).shadow(ui.visuals().popup_shadow).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_max_width(520.0);
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        icons::paint(ui.painter(), r, if m.bad { Icon::Warn } else { Icon::Info }, if m.bad { k.danger } else { k.accent2 });
+                        ui.add(Label::new(&m.text).wrap());
+                    });
+                });
+            }
+        });
+    }
+}
+
+use eframe::egui::LayerId as LayerId32;
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // Die Farben hängen am Thread, nicht am Kontext.
+        if theme::tk().bg != theme::Tokens::of(self.set.theme).bg {
+            theme::apply(&ctx, self.set.theme);
+        }
+        self.drain();
+        self.drops();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.run(Cmd::Quit);
+        }
+        self.autosave_tick();
+        self.shortcuts(&ctx);
+        self.layout(ui);
+        self.dialogs(&ctx);
+        self.toasts_ui(&ctx);
+        self.drop_hint(&ctx);
+        let title = self.window_title();
+        let id = Id::unique("window-title");
+        if ctx.data(|d| d.get_temp::<String>(id)).as_deref() != Some(&title) {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            ctx.data_mut(|d| d.insert_temp(id, title));
+        }
+    }
+    fn on_exit(&mut self) {
+        (self.set.fg, self.set.bg) = (self.fg, self.bg);
+        self.set.save();
+        self.session.close();
+    }
+    fn clear_color(&self, _v: &Visuals) -> [f32; 4] {
+        tk().bg.to_normalized_gamma_f32()
+    }
+}

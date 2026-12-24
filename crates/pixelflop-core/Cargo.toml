@@ -1,0 +1,21 @@
+[package]
+name = "pixelflop-core"
+description = "Bildkern von PixelFlop: Ebenen, Mischmodi, Filter, Auswahl, Dateiformate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rayon = "1.12"
+flate2 = "1.1"
+tiny-skia = "0.12"
+fontdb = "0.24"
+rustybuzz = "0.20"
+resvg = "0.51"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "hdr", "exr", "dds", "ff", "rayon"] }

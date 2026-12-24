@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+authors = ["Jan"]
+repository = "https://github.com/jayjojayson/PixelFlop"
+publish = false
+
+[workspace.dependencies]
+pixelflop-core = { path = "crates/pixelflop-core" }
+pixelflop-update = { path = "crates/pixelflop-update" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Reine Stilfragen, die den Code hier nicht lesbarer machen.
+chunks_exact_to_as_chunks = "allow"
+collapsible_if = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+# Bildberechnung wäre ohne Optimierung unbenutzbar langsam.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.pixelflop-core]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

@@ -1,0 +1,1015 @@
+//! Filter. Jeder Filter beschreibt seine Regler selbst; die Oberfläche baut daraus den Dialog.
+
+use crate::blend::lum;
+use crate::buffer::{Mask, PixelBuf, Rgba, luma};
+use rayon::prelude::*;
+
+pub struct Param {
+    pub de: &'static str,
+    pub en: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub unit: &'static str,
+}
+const fn p(de: &'static str, en: &'static str, min: f32, max: f32, default: f32, unit: &'static str) -> Param {
+    Param { de, en, min, max, default, unit }
+}
+
+pub struct FilterDef {
+    pub id: &'static str,
+    pub de: &'static str,
+    pub en: &'static str,
+    pub group: Group,
+    pub params: &'static [Param],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Group {
+    Blur,
+    Sharpen,
+    Noise,
+    Distort,
+    Pixelate,
+    Stylize,
+    Render,
+    Other,
+}
+impl Group {
+    pub const ALL: [Group; 8] = [
+        Group::Blur,
+        Group::Sharpen,
+        Group::Noise,
+        Group::Distort,
+        Group::Pixelate,
+        Group::Stylize,
+        Group::Render,
+        Group::Other,
+    ];
+    pub fn name(self, de: bool) -> &'static str {
+        let (d, e) = match self {
+            Group::Blur => ("Weichzeichnungsfilter", "Blur"),
+            Group::Sharpen => ("Scharfzeichnungsfilter", "Sharpen"),
+            Group::Noise => ("Rauschfilter", "Noise"),
+            Group::Distort => ("Verzerrungsfilter", "Distort"),
+            Group::Pixelate => ("Vergröberungsfilter", "Pixelate"),
+            Group::Stylize => ("Stilisierungsfilter", "Stylize"),
+            Group::Render => ("Renderfilter", "Render"),
+            Group::Other => ("Sonstige Filter", "Other"),
+        };
+        if de { d } else { e }
+    }
+}
+
+macro_rules! filters {
+    ($($id:literal, $de:literal, $en:literal, $g:ident, [$($par:expr),*];)*) => {
+        pub static FILTERS: &[FilterDef] = &[$(FilterDef { id: $id, de: $de, en: $en, group: Group::$g, params: &[$($par),*] }),*];
+    };
+}
+
+filters! {
+    "gaussian", "Gaußscher Weichzeichner", "Gaussian Blur", Blur, [p("Radius", "Radius", 0.1, 250.0, 5.0, "px")];
+    "box", "Feld weichzeichnen", "Box Blur", Blur, [p("Radius", "Radius", 1.0, 200.0, 8.0, "px")];
+    "motion", "Bewegungsunschärfe", "Motion Blur", Blur, [p("Winkel", "Angle", -180.0, 180.0, 0.0, "°"), p("Abstand", "Distance", 1.0, 300.0, 24.0, "px")];
+    "spin", "Radialer Weichzeichner: Drehen", "Radial Blur: Spin", Blur, [p("Stärke", "Amount", 1.0, 90.0, 10.0, "°"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 50.0, "%")];
+    "zoomblur", "Radialer Weichzeichner: Zoomen", "Radial Blur: Zoom", Blur, [p("Stärke", "Amount", 1.0, 100.0, 20.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 50.0, "%")];
+    "surface", "Matter machen", "Surface Blur", Blur, [p("Radius", "Radius", 1.0, 40.0, 8.0, "px"), p("Schwellenwert", "Threshold", 2.0, 255.0, 25.0, "")];
+    "lens", "Tiefenschärfe abmildern", "Lens Blur", Blur, [p("Radius", "Radius", 1.0, 30.0, 8.0, "px"), p("Spitzlichter", "Highlights", 0.0, 100.0, 30.0, "%")];
+    "tiltshift", "Tilt-Shift", "Tilt-Shift", Blur, [p("Weichzeichnen", "Blur", 1.0, 100.0, 15.0, "px"), p("Position", "Position", 0.0, 100.0, 50.0, "%"), p("Schärfebereich", "Focus Area", 0.0, 100.0, 15.0, "%"), p("Übergang", "Transition", 1.0, 100.0, 25.0, "%"), p("Winkel", "Angle", -90.0, 90.0, 0.0, "°")];
+    "iris", "Iris-Weichzeichnung", "Iris Blur", Blur, [p("Weichzeichnen", "Blur", 1.0, 100.0, 15.0, "px"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 50.0, "%"), p("Größe", "Size", 1.0, 100.0, 35.0, "%"), p("Übergang", "Transition", 1.0, 100.0, 40.0, "%")];
+    "average", "Durchschnitt", "Average", Blur, [];
+
+    "sharpen", "Scharfzeichnen", "Sharpen", Sharpen, [p("Stärke", "Amount", 1.0, 300.0, 60.0, "%")];
+    "unsharp", "Unscharf maskieren", "Unsharp Mask", Sharpen, [p("Stärke", "Amount", 1.0, 500.0, 100.0, "%"), p("Radius", "Radius", 0.1, 100.0, 1.5, "px"), p("Schwellenwert", "Threshold", 0.0, 255.0, 2.0, "")];
+    "smartsharpen", "Selektiver Scharfzeichner", "Smart Sharpen", Sharpen, [p("Stärke", "Amount", 1.0, 500.0, 150.0, "%"), p("Radius", "Radius", 0.1, 20.0, 1.2, "px"), p("Rauschen reduzieren", "Reduce Noise", 0.0, 100.0, 20.0, "%")];
+    "clarity", "Klarheit", "Clarity", Sharpen, [p("Stärke", "Amount", -100.0, 100.0, 35.0, "%")];
+    "dehaze", "Dunst entfernen", "Dehaze", Sharpen, [p("Stärke", "Amount", -100.0, 100.0, 40.0, "%")];
+
+    "addnoise", "Rauschen hinzufügen", "Add Noise", Noise, [p("Stärke", "Amount", 0.0, 200.0, 12.0, "%"), p("Monochrom", "Monochromatic", 0.0, 1.0, 1.0, "bool"), p("Gaußsche Verteilung", "Gaussian", 0.0, 1.0, 1.0, "bool")];
+    "median", "Helligkeit interpolieren", "Median", Noise, [p("Radius", "Radius", 1.0, 25.0, 2.0, "px")];
+    "dust", "Staub und Kratzer", "Dust & Scratches", Noise, [p("Radius", "Radius", 1.0, 25.0, 2.0, "px"), p("Schwellenwert", "Threshold", 0.0, 255.0, 12.0, "")];
+    "denoise", "Rauschen reduzieren", "Reduce Noise", Noise, [p("Stärke", "Strength", 1.0, 100.0, 40.0, "%"), p("Farbrauschen", "Color Noise", 0.0, 100.0, 50.0, "%")];
+
+    "twirl", "Strudel", "Twirl", Distort, [p("Winkel", "Angle", -999.0, 999.0, 90.0, "°"), p("Radius", "Radius", 1.0, 100.0, 100.0, "%")];
+    "pinch", "Distorsion", "Pinch", Distort, [p("Stärke", "Amount", -100.0, 100.0, 50.0, "%")];
+    "spherize", "Wölben", "Spherize", Distort, [p("Stärke", "Amount", -100.0, 100.0, 60.0, "%")];
+    "wave", "Schwingungen", "Wave", Distort, [p("Wellenlänge", "Wavelength", 2.0, 500.0, 80.0, "px"), p("Amplitude X", "Amplitude X", 0.0, 200.0, 12.0, "px"), p("Amplitude Y", "Amplitude Y", 0.0, 200.0, 12.0, "px")];
+    "ripple", "Kräuseln", "Ripple", Distort, [p("Stärke", "Amount", -100.0, 100.0, 30.0, ""), p("Größe", "Size", 2.0, 60.0, 12.0, "px")];
+    "zigzag", "Wellen", "ZigZag", Distort, [p("Stärke", "Amount", -100.0, 100.0, 20.0, "%"), p("Wellenkämme", "Ridges", 1.0, 20.0, 5.0, "")];
+    "polar", "Polarkoordinaten", "Polar Coordinates", Distort, [p("Polar zu rechteckig", "Polar to Rectangular", 0.0, 1.0, 0.0, "bool")];
+    "lenscorrect", "Objektivkorrektur", "Lens Correction", Distort, [p("Verzerrung", "Distortion", -100.0, 100.0, 0.0, "%"), p("Farbrand", "Fringe", -20.0, 20.0, 0.0, "px"), p("Vignette", "Vignette", -100.0, 100.0, 0.0, "%")];
+
+    "mosaic", "Mosaikeffekt", "Mosaic", Pixelate, [p("Zellgröße", "Cell Size", 2.0, 200.0, 12.0, "px")];
+    "crystallize", "Kristallisieren", "Crystallize", Pixelate, [p("Zellgröße", "Cell Size", 3.0, 200.0, 16.0, "px")];
+    "pointillize", "Punktieren", "Pointillize", Pixelate, [p("Zellgröße", "Cell Size", 3.0, 100.0, 10.0, "px")];
+    "halftone", "Farbraster", "Color Halftone", Pixelate, [p("Rasterweite", "Cell Size", 4.0, 60.0, 9.0, "px"), p("Schwarzweiß", "Black & White", 0.0, 1.0, 0.0, "bool")];
+
+    "emboss", "Relief", "Emboss", Stylize, [p("Winkel", "Angle", -180.0, 180.0, 135.0, "°"), p("Höhe", "Height", 1.0, 20.0, 2.0, "px"), p("Stärke", "Amount", 1.0, 500.0, 100.0, "%")];
+    "findedges", "Konturen finden", "Find Edges", Stylize, [];
+    "glowedges", "Leuchtende Konturen", "Glowing Edges", Stylize, [p("Helligkeit", "Brightness", 1.0, 20.0, 6.0, ""), p("Glättung", "Smoothness", 0.0, 15.0, 1.5, "px")];
+    "oilpaint", "Ölfarbe", "Oil Paint", Stylize, [p("Pinselgröße", "Brush Size", 1.0, 14.0, 4.0, "px"), p("Glanz", "Shine", 0.0, 100.0, 25.0, "%")];
+    "diffuse", "Diffus", "Diffuse", Stylize, [p("Stärke", "Amount", 1.0, 50.0, 4.0, "px")];
+    "wind", "Windeffekt", "Wind", Stylize, [p("Länge", "Length", 2.0, 200.0, 30.0, "px"), p("Von links", "From the Left", 0.0, 1.0, 0.0, "bool")];
+    "solarize", "Solarisation", "Solarize", Stylize, [];
+    "sepia", "Sepia", "Sepia", Stylize, [p("Stärke", "Amount", 0.0, 100.0, 100.0, "%")];
+
+    "clouds", "Wolken", "Clouds", Render, [p("Größe", "Scale", 8.0, 1000.0, 250.0, "px"), p("Zufall", "Seed", 0.0, 999.0, 1.0, "")];
+    "diffclouds", "Differenz-Wolken", "Difference Clouds", Render, [p("Größe", "Scale", 8.0, 1000.0, 250.0, "px"), p("Zufall", "Seed", 0.0, 999.0, 1.0, "")];
+    "fibers", "Fasern", "Fibers", Render, [p("Varianz", "Variance", 1.0, 64.0, 16.0, ""), p("Stärke", "Strength", 1.0, 64.0, 8.0, ""), p("Zufall", "Seed", 0.0, 999.0, 1.0, "")];
+    "flare", "Blendenflecke", "Lens Flare", Render, [p("Helligkeit", "Brightness", 10.0, 300.0, 100.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 30.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 30.0, "%")];
+    "vignette", "Vignette", "Vignette", Render, [p("Stärke", "Amount", -100.0, 100.0, -50.0, "%"), p("Mittelpunkt", "Midpoint", 0.0, 100.0, 50.0, "%")];
+    "spotlight", "Beleuchtung", "Lighting", Render, [p("Intensität", "Intensity", 0.0, 200.0, 100.0, "%"), p("Umgebung", "Ambient", 0.0, 100.0, 25.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 40.0, "%"), p("Größe", "Size", 1.0, 150.0, 60.0, "%")];
+
+    "highpass", "Hochpass", "High Pass", Other, [p("Radius", "Radius", 0.1, 250.0, 10.0, "px")];
+    "maximum", "Helle Bereiche vergrößern", "Maximum", Other, [p("Radius", "Radius", 1.0, 100.0, 2.0, "px")];
+    "minimum", "Dunkle Bereiche vergrößern", "Minimum", Other, [p("Radius", "Radius", 1.0, 100.0, 2.0, "px")];
+    "offset", "Verschiebungseffekt", "Offset", Other, [p("Horizontal", "Horizontal", -4000.0, 4000.0, 100.0, "px"), p("Vertikal", "Vertical", -4000.0, 4000.0, 100.0, "px")];
+}
+
+pub fn find(id: &str) -> Option<&'static FilterDef> {
+    FILTERS.iter().find(|f| f.id == id)
+}
+pub fn defaults(f: &FilterDef) -> Vec<f32> {
+    f.params.iter().map(|p| p.default).collect()
+}
+
+/// Wie weit ein Filter über den Rand der Ebene hinaus Pixel erzeugt.
+pub fn margin(id: &str, v: &[f32]) -> i32 {
+    let g = |i: usize| v.get(i).copied().unwrap_or(0.0);
+    let m = match id {
+        "gaussian" => g(0) * 3.0,
+        "box" | "lens" => g(0) * 1.5,
+        "motion" => g(1) / 2.0,
+        "tiltshift" | "iris" => g(0) * 2.0,
+        "maximum" => g(0),
+        "wave" => g(1).max(g(2)),
+        _ => 0.0,
+    };
+    m.ceil().min(800.0) as i32
+}
+
+// ---------------------------------------------------------------- Grundbausteine
+
+fn hash(x: i32, y: i32, s: u32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ s.wrapping_mul(0xC2B2_AE3D);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7FEB_352D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846C_A68B);
+    h ^ (h >> 16)
+}
+/// Zufallswert zwischen 0 und 1, für gleiche Eingaben immer gleich.
+pub fn rnd(x: i32, y: i32, s: u32) -> f32 {
+    hash(x, y, s) as f32 / u32::MAX as f32
+}
+
+/// Drei Kastenfilter hintereinander nähern einen Gauß an; Laufzeit unabhängig vom Radius.
+pub fn box_blur_planes(a: &mut Vec<f32>, w: usize, h: usize, ch: usize, sigma: f32) {
+    if w == 0 || h == 0 || sigma <= 0.0 {
+        return;
+    }
+    let ideal = (12.0 * sigma * sigma / 3.0 + 1.0).sqrt();
+    let mut lo = ideal.floor() as i32;
+    if lo % 2 == 0 {
+        lo -= 1;
+    }
+    let lo = lo.max(1);
+    let m = ((12.0 * sigma * sigma - (3 * lo * lo + 12 * lo + 9) as f32) / (-4 * lo - 4) as f32).round() as i32;
+    let radii: Vec<usize> = (0..3).map(|i| ((if i < m { lo } else { lo + 2 }) as usize - 1) / 2).collect();
+    let rows = |a: &mut Vec<f32>, w: usize| {
+        a.par_chunks_mut(w * ch).for_each_init(
+            || vec![0f32; w * ch],
+            |tmp, row| {
+                for &r in &radii {
+                    if r > 0 {
+                        box_row(row, tmp, w, ch, r);
+                        row.copy_from_slice(tmp);
+                    }
+                }
+            },
+        );
+    };
+    rows(a, w);
+    let mut t = transpose_ch(a, w, h, ch);
+    rows(&mut t, h);
+    *a = transpose_ch(&t, h, w, ch);
+}
+fn box_row(src: &[f32], dst: &mut [f32], w: usize, ch: usize, r: usize) {
+    let k = 1.0 / (2 * r + 1) as f32;
+    for c in 0..ch {
+        let at = |i: isize| src[i.clamp(0, w as isize - 1) as usize * ch + c] as f64;
+        let mut s: f64 = (-(r as isize)..=r as isize).map(at).sum();
+        for x in 0..w {
+            dst[x * ch + c] = s as f32 * k;
+            s += at(x as isize + r as isize + 1) - at(x as isize - r as isize);
+        }
+    }
+}
+fn transpose_ch(a: &[f32], w: usize, h: usize, ch: usize) -> Vec<f32> {
+    let mut o = vec![0f32; a.len()];
+    o.par_chunks_mut(h * ch).enumerate().for_each(|(x, col)| {
+        for y in 0..h {
+            let s = (y * w + x) * ch;
+            col[y * ch..y * ch + ch].copy_from_slice(&a[s..s + ch]);
+        }
+    });
+    o
+}
+
+fn to_premul(b: &PixelBuf) -> Vec<f32> {
+    b.data
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let a = p[3] as f32 / 255.0;
+            [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, p[3] as f32]
+        })
+        .collect()
+}
+fn from_premul(w: u32, h: u32, v: &[f32]) -> PixelBuf {
+    let mut o = PixelBuf::new(w, h);
+    for (o, p) in o.data.chunks_exact_mut(4).zip(v.chunks_exact(4)) {
+        if p[3] > 0.25 {
+            let k = 255.0 / p[3];
+            for i in 0..3 {
+                o[i] = (p[i] * k + 0.5).clamp(0.0, 255.0) as u8;
+            }
+            o[3] = (p[3] + 0.5).min(255.0) as u8;
+        }
+    }
+    o
+}
+
+pub fn gaussian(b: &PixelBuf, sigma: f32) -> PixelBuf {
+    if sigma < 0.05 || b.data.is_empty() {
+        return b.clone();
+    }
+    let mut v = to_premul(b);
+    if sigma < 1.2 {
+        // Kleine Radien exakt falten, Kastenfilter wären dort zu grob.
+        let r = (sigma * 3.0).ceil() as i32;
+        let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+        let s: f32 = k.iter().sum();
+        let (w, h) = (b.w as usize, b.h as usize);
+        let conv = |a: &[f32], w: usize| {
+            let mut o = vec![0f32; a.len()];
+            o.par_chunks_mut(w * 4).zip(a.par_chunks(w * 4)).for_each(|(o, a)| {
+                for x in 0..w as i32 {
+                    for (j, kv) in k.iter().enumerate() {
+                        let q = (x + j as i32 - r).clamp(0, w as i32 - 1) as usize;
+                        for c in 0..4 {
+                            o[x as usize * 4 + c] += a[q * 4 + c] * kv / s;
+                        }
+                    }
+                }
+            });
+            o
+        };
+        v = transpose_ch(&conv(&v, w), w, h, 4);
+        v = transpose_ch(&conv(&v, h), h, w, 4);
+    } else {
+        box_blur_planes(&mut v, b.w as usize, b.h as usize, 4, sigma);
+    }
+    from_premul(b.w, b.h, &v)
+}
+
+/// Baut ein Bild aus einer Funktion je Pixel, parallel über die Zeilen.
+fn per_px(w: u32, h: u32, f: impl Fn(i32, i32) -> Rgba + Sync) -> PixelBuf {
+    let mut o = PixelBuf::new(w, h);
+    if w == 0 {
+        return o;
+    }
+    o.data.par_chunks_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
+        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            p.copy_from_slice(&f(x as i32, y as i32));
+        }
+    });
+    o
+}
+fn q(v: f32) -> u8 {
+    (v + 0.5).clamp(0.0, 255.0) as u8
+}
+fn qpx(c: [f32; 4]) -> Rgba {
+    c.map(q)
+}
+/// Verzerrung: `f` liefert zu jedem Zielpunkt die Quellposition.
+fn warp(b: &PixelBuf, clamp: bool, f: impl Fn(f32, f32) -> (f32, f32) + Sync) -> PixelBuf {
+    per_px(b.w, b.h, |x, y| {
+        let (sx, sy) = f(x as f32 + 0.5, y as f32 + 0.5);
+        qpx(b.sample(sx, sy, clamp))
+    })
+}
+/// Mittelt mehrere Proben entlang eines Pfades.
+fn streak(b: &PixelBuf, n: usize, f: impl Fn(f32, f32, f32) -> (f32, f32) + Sync) -> PixelBuf {
+    per_px(b.w, b.h, |x, y| {
+        let mut s = [0f32; 4];
+        for i in 0..n {
+            let t = if n == 1 { 0.0 } else { i as f32 / (n - 1) as f32 - 0.5 };
+            let (sx, sy) = f(x as f32 + 0.5, y as f32 + 0.5, t);
+            let c = b.sample(sx, sy, true);
+            for k in 0..3 {
+                s[k] += c[k] * c[3];
+            }
+            s[3] += c[3];
+        }
+        if s[3] <= 0.0 {
+            return [0; 4];
+        }
+        [q(s[0] / s[3]), q(s[1] / s[3]), q(s[2] / s[3]), q(s[3] / n as f32)]
+    })
+}
+/// Kombiniert Original und bearbeitete Fassung je Farbkanal, die Deckkraft bleibt.
+fn zip(a: &PixelBuf, b: &PixelBuf, f: impl Fn(f32, f32) -> f32 + Sync) -> PixelBuf {
+    let mut o = a.clone();
+    o.data.par_chunks_exact_mut(4).zip(b.data.par_chunks_exact(4)).with_min_len(8192).for_each(|(o, b)| {
+        for i in 0..3 {
+            o[i] = q(f(o[i] as f32, b[i] as f32));
+        }
+    });
+    o
+}
+fn map_rgb(a: &PixelBuf, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> PixelBuf {
+    let mut o = a.clone();
+    o.data.par_chunks_exact_mut(4).with_min_len(8192).for_each(|p| {
+        let r = f([p[0] as f32, p[1] as f32, p[2] as f32]);
+        for i in 0..3 {
+            p[i] = q(r[i]);
+        }
+    });
+    o
+}
+
+fn value_noise(x: f32, y: f32, s: u32) -> f32 {
+    let (x0, y0) = (x.floor(), y.floor());
+    let f = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let (tx, ty) = (f(x - x0), f(y - y0));
+    let (i, j) = (x0 as i32, y0 as i32);
+    let a = rnd(i, j, s) + (rnd(i + 1, j, s) - rnd(i, j, s)) * tx;
+    let b = rnd(i, j + 1, s) + (rnd(i + 1, j + 1, s) - rnd(i, j + 1, s)) * tx;
+    a + (b - a) * ty
+}
+fn fbm(x: f32, y: f32, s: u32) -> f32 {
+    let (mut v, mut a, mut f, mut n) = (0.0, 0.5, 1.0, 0.0);
+    for o in 0..7 {
+        v += value_noise(x * f, y * f, s + o * 131) * a;
+        n += a;
+        a *= 0.5;
+        f *= 2.0;
+    }
+    ((v / n - 0.5) * 1.9 + 0.5).clamp(0.0, 1.0)
+}
+
+/// Median über gleitende Histogramme.
+fn median(b: &PixelBuf, r: i32) -> PixelBuf {
+    let mut o = b.clone();
+    let w = b.w as i32;
+    if w == 0 {
+        return o;
+    }
+    o.data.par_chunks_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
+        let y = y as i32;
+        let mut h = [[0u32; 256]; 3];
+        let mut n = 0u32;
+        let col = |h: &mut [[u32; 256]; 3], n: &mut u32, x: i32, add: bool| {
+            for dy in -r..=r {
+                let p = b.get_clamped(x, y + dy);
+                if p[3] == 0 {
+                    continue;
+                }
+                for c in 0..3 {
+                    let e = &mut h[c][p[c] as usize];
+                    *e = if add { *e + 1 } else { *e - 1 };
+                }
+                *n = if add { *n + 1 } else { *n - 1 };
+            }
+        };
+        for x in -r..=r {
+            col(&mut h, &mut n, x, true);
+        }
+        for x in 0..w {
+            if n > 0 {
+                for c in 0..3 {
+                    let mut acc = 0;
+                    for (i, v) in h[c].iter().enumerate() {
+                        acc += v;
+                        if acc * 2 >= n {
+                            row[x as usize * 4 + c] = i as u8;
+                            break;
+                        }
+                    }
+                }
+            }
+            col(&mut h, &mut n, x - r, false);
+            col(&mut h, &mut n, x + r + 1, true);
+        }
+    });
+    o
+}
+
+/// Bilateraler Filter: glättet Flächen und lässt Kanten stehen.
+fn bilateral(b: &PixelBuf, r: i32, th: f32) -> PixelBuf {
+    let step = (r / 7).max(1);
+    let s2 = 2.0 * (r as f32 / 2.0).powi(2).max(0.5);
+    let t2 = 2.0 * (th / 2.0).powi(2).max(1.0);
+    per_px(b.w, b.h, |x, y| {
+        let c = b.get(x, y);
+        if c[3] == 0 {
+            return c;
+        }
+        let (mut s, mut n) = ([0f32; 3], 0f32);
+        let mut dy = -r;
+        while dy <= r {
+            let mut dx = -r;
+            while dx <= r {
+                let p = b.get_clamped(x + dx, y + dy);
+                let d = (0..3).map(|i| (p[i] as f32 - c[i] as f32).powi(2)).sum::<f32>() / 3.0;
+                let w = (-((dx * dx + dy * dy) as f32) / s2 - d / t2).exp() * p[3] as f32;
+                for i in 0..3 {
+                    s[i] += p[i] as f32 * w;
+                }
+                n += w;
+                dx += step;
+            }
+            dy += step;
+        }
+        if n <= 0.0 { c } else { [q(s[0] / n), q(s[1] / n), q(s[2] / n), c[3]] }
+    })
+}
+
+/// Gleitendes Maximum oder Minimum in einem Quadrat.
+fn extreme(b: &PixelBuf, r: usize, max: bool) -> PixelBuf {
+    let pass = |b: &PixelBuf| {
+        let mut o = b.clone();
+        let w = b.w as usize;
+        o.data.par_chunks_mut(w * 4).zip(b.data.par_chunks(w * 4)).for_each(|(o, s)| {
+            for c in 0..4 {
+                let mut dq = std::collections::VecDeque::new();
+                for i in 0..w + r {
+                    if i < w {
+                        let v = s[i * 4 + c];
+                        while dq.back().is_some_and(|j: &usize| if max { s[j * 4 + c] <= v } else { s[j * 4 + c] >= v }) {
+                            dq.pop_back();
+                        }
+                        dq.push_back(i);
+                    }
+                    if i >= r {
+                        let x = i - r;
+                        while dq.front().is_some_and(|j| j + r < x) {
+                            dq.pop_front();
+                        }
+                        if let Some(j) = dq.front() {
+                            o[x * 4 + c] = s[j * 4 + c];
+                        }
+                    }
+                }
+            }
+        });
+        o
+    };
+    if b.w == 0 {
+        return b.clone();
+    }
+    pass(&pass(b).rot90()).rot90().rot90().rot90()
+}
+
+fn sobel(b: &PixelBuf, x: i32, y: i32) -> [f32; 3] {
+    let g = |dx, dy| b.get_clamped(x + dx, y + dy);
+    let (a, c, d, e, f, h, i, j) = (g(-1, -1), g(0, -1), g(1, -1), g(-1, 0), g(1, 0), g(-1, 1), g(0, 1), g(1, 1));
+    [0, 1, 2].map(|k| {
+        let v = |p: Rgba| p[k] as f32;
+        let gx = v(d) + 2.0 * v(f) + v(j) - v(a) - 2.0 * v(e) - v(h);
+        let gy = v(h) + 2.0 * v(i) + v(j) - v(a) - 2.0 * v(c) - v(d);
+        gx.hypot(gy)
+    })
+}
+
+/// Zellmittelpunkte für Kristall- und Punktmuster.
+fn cell(x: i32, y: i32, s: f32) -> ([f32; 2], f32, (i32, i32)) {
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    let (cx, cy) = ((px / s).floor() as i32, (py / s).floor() as i32);
+    let mut best = ([0.0, 0.0], f32::MAX, (0, 0));
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let (gx, gy) = (cx + i, cy + j);
+            let c = [(gx as f32 + rnd(gx, gy, 11)) * s, (gy as f32 + rnd(gx, gy, 12)) * s];
+            let d = (c[0] - px).hypot(c[1] - py);
+            if d < best.1 {
+                best = (c, d, (gx, gy));
+            }
+        }
+    }
+    best
+}
+
+fn blend_by(b: &PixelBuf, sigma: f32, f: impl Fn(f32, f32) -> f32 + Sync) -> PixelBuf {
+    let a = gaussian(b, sigma * 0.35);
+    let c = gaussian(b, sigma);
+    per_px(b.w, b.h, |x, y| {
+        let t = f(x as f32 + 0.5, y as f32 + 0.5).clamp(0.0, 1.0) * 2.0;
+        if t < 1.0 {
+            crate::adjust::lerp_px(b.get(x, y), a.get(x, y), t)
+        } else {
+            crate::adjust::lerp_px(a.get(x, y), c.get(x, y), t - 1.0)
+        }
+    })
+}
+
+// ---------------------------------------------------------------- Anwendung
+
+/// Führt einen Filter aus. Unbekannte Kennungen lassen das Bild unverändert.
+pub fn apply(id: &str, b: &PixelBuf, v: &[f32], fg: Rgba, bg: Rgba) -> PixelBuf {
+    if b.w == 0 || b.h == 0 {
+        return b.clone();
+    }
+    let def = find(id);
+    let g = |i: usize| {
+        v.get(i).copied().filter(|x| x.is_finite()).unwrap_or_else(|| def.and_then(|d| d.params.get(i)).map_or(0.0, |p| p.default))
+    };
+    let (w, h) = (b.w as f32, b.h as f32);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let rad = cx.min(cy).max(1.0);
+    match id {
+        "gaussian" => gaussian(b, g(0)),
+        "box" => {
+            let r = g(0).round().max(1.0) as usize;
+            let mut a = to_premul(b);
+            let pass = |a: &Vec<f32>, w: usize| {
+                let mut o = vec![0f32; a.len()];
+                o.par_chunks_mut(w * 4).zip(a.par_chunks(w * 4)).for_each(|(o, s)| box_row(s, o, w, 4, r));
+                o
+            };
+            a = transpose_ch(&pass(&a, b.w as usize), b.w as usize, b.h as usize, 4);
+            a = transpose_ch(&pass(&a, b.h as usize), b.h as usize, b.w as usize, 4);
+            from_premul(b.w, b.h, &a)
+        }
+        "motion" => {
+            let a = g(0).to_radians();
+            let (dx, dy) = (a.cos() * g(1), -a.sin() * g(1));
+            streak(b, (g(1).ceil() as usize + 1).min(160), |x, y, t| (x + dx * t, y + dy * t))
+        }
+        "spin" => {
+            let c = (w * g(1) / 100.0, h * g(2) / 100.0);
+            let n = ((g(0).to_radians() * w.max(h) / 2.0).ceil() as usize).clamp(4, 96);
+            let a = g(0).to_radians();
+            streak(b, n, |x, y, t| {
+                let (s, k) = (a * t).sin_cos();
+                let (u, v) = (x - c.0, y - c.1);
+                (c.0 + u * k - v * s, c.1 + u * s + v * k)
+            })
+        }
+        "zoomblur" => {
+            let c = (w * g(1) / 100.0, h * g(2) / 100.0);
+            let a = g(0) / 100.0;
+            let n = ((a * w.max(h) / 2.0).ceil() as usize).clamp(4, 96);
+            streak(b, n, |x, y, t| {
+                let k = 1.0 + a * t;
+                (c.0 + (x - c.0) * k, c.1 + (y - c.1) * k)
+            })
+        }
+        "surface" => bilateral(b, g(0) as i32, g(1)),
+        "lens" => {
+            let r = g(0).max(1.0);
+            let boost = g(1) / 100.0 * 6.0;
+            let n = ((r * r * 0.9) as usize).clamp(24, 220);
+            // Sonnenblumenspirale: gleichmäßig verteilte Proben auf der Blendenfläche.
+            let pts: Vec<(f32, f32)> = (0..n)
+                .map(|i| {
+                    let (a, d) = (i as f32 * 2.399_963, ((i as f32 + 0.5) / n as f32).sqrt() * r);
+                    (a.cos() * d, a.sin() * d)
+                })
+                .collect();
+            per_px(b.w, b.h, |x, y| {
+                let (mut s, mut k, mut al) = ([0f32; 3], 0f32, 0f32);
+                for (dx, dy) in &pts {
+                    let p = b.get_clamped(x + dx.round() as i32, y + dy.round() as i32);
+                    let l = luma(p[0], p[1], p[2]) as f32 / 255.0;
+                    let wt = (1.0 + boost * l.powi(6)) * p[3] as f32;
+                    for i in 0..3 {
+                        s[i] += p[i] as f32 * wt;
+                    }
+                    k += wt;
+                    al += p[3] as f32;
+                }
+                if k <= 0.0 { [0; 4] } else { [q(s[0] / k), q(s[1] / k), q(s[2] / k), q(al / n as f32)] }
+            })
+        }
+        "tiltshift" => {
+            let a = g(4).to_radians();
+            let (nx, ny) = (-a.sin(), a.cos());
+            let c = h * g(1) / 100.0;
+            let (f, t) = (h * g(2) / 200.0, h * g(3) / 100.0);
+            blend_by(b, g(0), |x, y| (((x - cx) * nx + (y - c) * ny).abs() - f) / t.max(1.0))
+        }
+        "iris" => {
+            let c = (w * g(1) / 100.0, h * g(2) / 100.0);
+            let (s, t) = (g(3) / 100.0, g(4) / 100.0);
+            blend_by(b, g(0), |x, y| (((x - c.0) / w).hypot((y - c.1) / h) - s * 0.7) / t.max(0.01))
+        }
+        "average" => {
+            let (mut s, mut n) = ([0f64; 3], 0f64);
+            for p in b.data.chunks_exact(4) {
+                let a = p[3] as f64;
+                (0..3).for_each(|i| s[i] += p[i] as f64 * a);
+                n += a;
+            }
+            let c = s.map(|v| if n > 0.0 { (v / n) as f32 } else { 0.0 });
+            map_rgb(b, |_| c)
+        }
+        "sharpen" => {
+            let k = g(0) / 100.0;
+            zip(b, &gaussian(b, 0.8), |a, s| a + (a - s) * k * 2.0)
+        }
+        "unsharp" => {
+            let (k, t) = (g(0) / 100.0, g(2));
+            zip(b, &gaussian(b, g(1)), |a, s| if (a - s).abs() < t { a } else { a + (a - s) * k })
+        }
+        "smartsharpen" => {
+            let (k, n) = (g(0) / 100.0, g(2) / 100.0 * 14.0);
+            zip(b, &gaussian(b, g(1)), |a, s| {
+                let d = a - s;
+                // Kleine Unterschiede sind meist Rauschen, sehr große würden Säume erzeugen.
+                let gate = (d.abs() / (n + 0.01)).min(1.0);
+                a + (d * k * gate).clamp(-70.0, 70.0)
+            })
+        }
+        "clarity" => {
+            let k = g(0) / 100.0;
+            zip(b, &gaussian(b, (w.max(h) * 0.02).clamp(4.0, 80.0)), |a, s| {
+                let mid = 1.0 - ((a - 127.5) / 127.5).powi(2);
+                a + (a - s) * k * mid
+            })
+        }
+        "dehaze" => dehaze(b, g(0) / 100.0),
+        "addnoise" => {
+            let k = g(0) * 1.275;
+            let (mono, gauss) = (g(1) >= 0.5, g(2) >= 0.5);
+            let n = |x, y, s| {
+                if gauss {
+                    (rnd(x, y, s) + rnd(x, y, s + 100) + rnd(x, y, s + 200) - 1.5) * 1.6
+                } else {
+                    rnd(x, y, s) * 2.0 - 1.0
+                }
+            };
+            per_px(b.w, b.h, |x, y| {
+                let p = b.get(x, y);
+                let m = n(x, y, 1);
+                let c = [0usize, 1, 2].map(|i| q(p[i] as f32 + k * if mono { m } else { n(x, y, 2 + i as u32) }));
+                [c[0], c[1], c[2], p[3]]
+            })
+        }
+        "median" => median(b, g(0) as i32),
+        "dust" => zip(b, &median(b, g(0) as i32), |a, m| if (a - m).abs() > g(1) { m } else { a }),
+        "denoise" => {
+            let s = bilateral(b, 4, 4.0 + g(0) * 0.5);
+            let c = gaussian(&s, 0.5 + g(1) / 20.0);
+            let k = g(1) / 100.0;
+            per_px(b.w, b.h, |x, y| {
+                let (p, q2) = (s.get(x, y), c.get(x, y));
+                let l = |p: Rgba| lum([p[0] as f32, p[1] as f32, p[2] as f32]);
+                let d = l(p) - l(q2);
+                let o = [0usize, 1, 2].map(|i| q(p[i] as f32 * (1.0 - k) + (q2[i] as f32 + d) * k));
+                [o[0], o[1], o[2], p[3]]
+            })
+        }
+        "twirl" => {
+            let (a, r) = (g(0).to_radians(), w.max(h) / 2.0 * g(1) / 100.0);
+            warp(b, true, |x, y| {
+                let (u, v) = (x - cx, y - cy);
+                let d = u.hypot(v) / r.max(1.0);
+                if d >= 1.0 {
+                    return (x, y);
+                }
+                let (s, k) = (a * (1.0 - d) * (1.0 - d)).sin_cos();
+                (cx + u * k + v * s, cy - u * s + v * k)
+            })
+        }
+        "pinch" => warp(b, true, |x, y| {
+            let (u, v) = ((x - cx) / cx, (y - cy) / cy);
+            let d = u.hypot(v);
+            if d >= 1.0 || d == 0.0 {
+                return (x, y);
+            }
+            let k = (d * std::f32::consts::FRAC_PI_2).sin().powf(-g(0) / 100.0);
+            (cx + u * k * cx, cy + v * k * cy)
+        }),
+        "spherize" => warp(b, true, |x, y| {
+            let (u, v) = ((x - cx) / cx, (y - cy) / cy);
+            let d = u.hypot(v);
+            if d >= 1.0 || d == 0.0 {
+                return (x, y);
+            }
+            let bulge = d.asin() / std::f32::consts::FRAC_PI_2 / d;
+            let a = g(0) / 100.0;
+            let k = if a >= 0.0 { 1.0 + (bulge - 1.0) * a } else { 1.0 + (1.0 / bulge - 1.0) * -a };
+            (cx + u * k * cx, cy + v * k * cy)
+        }),
+        "wave" => {
+            let k = std::f32::consts::TAU / g(0).max(1.0);
+            warp(b, false, |x, y| (x + (y * k).sin() * g(1), y + (x * k).sin() * g(2)))
+        }
+        "ripple" => {
+            let k = std::f32::consts::TAU / g(1).max(1.0);
+            let a = g(0) / 100.0 * g(1) * 0.5;
+            warp(b, true, |x, y| {
+                (x + ((y * k).sin() + (y * k * 0.37 + x * k * 0.2).sin()) * a, y + ((x * k).sin() + (x * k * 0.41 - y * k * 0.2).sin()) * a)
+            })
+        }
+        "zigzag" => warp(b, true, |x, y| {
+            let (u, v) = (x - cx, y - cy);
+            let d = u.hypot(v) / rad;
+            if d >= 1.0 || d == 0.0 {
+                return (x, y);
+            }
+            let k = 1.0 + (d * g(1) * std::f32::consts::TAU).sin() * g(0) / 100.0 * (1.0 - d) * 0.5;
+            (cx + u * k, cy + v * k)
+        }),
+        "polar" => {
+            let tau = std::f32::consts::TAU;
+            if g(0) < 0.5 {
+                warp(b, true, |x, y| {
+                    let (u, v) = ((x - cx) / cx, (y - cy) / cy);
+                    let a = (u.atan2(-v) / tau).rem_euclid(1.0);
+                    (a * w, u.hypot(v) * h)
+                })
+            } else {
+                warp(b, true, |x, y| {
+                    let a = x / w * tau;
+                    (cx + a.sin() * y / h * cx, cy - a.cos() * y / h * cy)
+                })
+            }
+        }
+        "lenscorrect" => {
+            let (k, fringe, vig) = (g(0) / 100.0 * 0.4, g(1), g(2) / 100.0);
+            let hyp = cx.hypot(cy).max(1.0);
+            per_px(b.w, b.h, |x, y| {
+                let (u, v) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                let r2 = (u * u + v * v) / (hyp * hyp);
+                let s = 1.0 + k * r2;
+                let at = |d: f32| b.sample(cx + u * (s + d), cy + v * (s + d), false);
+                let m = at(0.0);
+                let (r, bl) = if fringe == 0.0 { (m, m) } else { (at(fringe / hyp), at(-fringe / hyp)) };
+                let l = 1.0 + vig * r2;
+                [q(r[0] * l), q(m[1] * l), q(bl[2] * l), q(m[3])]
+            })
+        }
+        "mosaic" => {
+            let s = g(0).max(2.0) as i32;
+            let (gw, gh) = ((b.w as i32 + s - 1) / s, (b.h as i32 + s - 1) / s);
+            let t = per_px(gw as u32, gh as u32, |gx, gy| {
+                let (mut a, mut n, mut c) = ([0f32; 3], 0f32, 0f32);
+                for y in gy * s..((gy + 1) * s).min(b.h as i32) {
+                    for x in gx * s..((gx + 1) * s).min(b.w as i32) {
+                        let p = b.get(x, y);
+                        (0..3).for_each(|i| a[i] += p[i] as f32 * p[3] as f32);
+                        n += p[3] as f32;
+                        c += 1.0;
+                    }
+                }
+                if n <= 0.0 { [0; 4] } else { [q(a[0] / n), q(a[1] / n), q(a[2] / n), q(n / c)] }
+            });
+            per_px(b.w, b.h, |x, y| t.get(x / s, y / s))
+        }
+        "crystallize" => per_px(b.w, b.h, |x, y| {
+            let (c, _, _) = cell(x, y, g(0));
+            b.get_clamped(c[0] as i32, c[1] as i32)
+        }),
+        "pointillize" => per_px(b.w, b.h, |x, y| {
+            let (c, d, id) = cell(x, y, g(0));
+            let p = b.get_clamped(c[0] as i32, c[1] as i32);
+            let r = g(0) * (0.42 + 0.2 * rnd(id.0, id.1, 5));
+            let k = (r - d + 0.5).clamp(0.0, 1.0);
+            let o = [0usize, 1, 2].map(|i| q(bg[i] as f32 + (p[i] as f32 - bg[i] as f32) * k));
+            [o[0], o[1], o[2], b.get(x, y)[3]]
+        }),
+        "halftone" => {
+            let s = g(0).max(3.0);
+            let soft = gaussian(b, s / 3.0);
+            let dot = |x: i32, y: i32, deg: f32, ink: &dyn Fn(Rgba) -> f32| {
+                let (sn, cs) = deg.to_radians().sin_cos();
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (u, v) = ((px * cs + py * sn) / s, (-px * sn + py * cs) / s);
+                let (cu, cv) = (u.floor() + 0.5, v.floor() + 0.5);
+                let (sx, sy) = ((cu * cs - cv * sn) * s, (cu * sn + cv * cs) * s);
+                let r = ink(soft.get_clamped(sx as i32, sy as i32)).clamp(0.0, 1.0).sqrt() * 0.72;
+                (((u - cu).hypot(v - cv) - r) * s + 0.5).clamp(0.0, 1.0)
+            };
+            let bw = g(1) >= 0.5;
+            per_px(b.w, b.h, |x, y| {
+                let a = b.get(x, y)[3];
+                if bw {
+                    let v = q(255.0 * dot(x, y, 45.0, &|p| 1.0 - luma(p[0], p[1], p[2]) as f32 / 255.0));
+                    return [v, v, v, a];
+                }
+                let c = [(0usize, 15.0), (1, 75.0), (2, 0.0)].map(|(i, d)| q(255.0 * dot(x, y, d, &|p| 1.0 - p[i] as f32 / 255.0)));
+                [c[0], c[1], c[2], a]
+            })
+        }
+        "emboss" => {
+            let a = g(0).to_radians();
+            let (dx, dy) = (a.cos() * g(1) / 2.0, -a.sin() * g(1) / 2.0);
+            per_px(b.w, b.h, |x, y| {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (m, n) = (b.sample(fx + dx, fy + dy, true), b.sample(fx - dx, fy - dy, true));
+                let c = [0usize, 1, 2].map(|i| q(128.0 + (n[i] - m[i]) * g(2) / 100.0));
+                [c[0], c[1], c[2], b.get(x, y)[3]]
+            })
+        }
+        "findedges" => per_px(b.w, b.h, |x, y| {
+            let e = sobel(b, x, y);
+            [q(255.0 - e[0]), q(255.0 - e[1]), q(255.0 - e[2]), b.get(x, y)[3]]
+        }),
+        "glowedges" => {
+            let s = gaussian(b, g(1));
+            per_px(b.w, b.h, |x, y| {
+                let e = sobel(&s, x, y).map(|v| q(v * g(0) / 6.0));
+                [e[0], e[1], e[2], b.get(x, y)[3]]
+            })
+        }
+        "oilpaint" => oil(b, g(0) as i32, g(1) / 100.0),
+        "diffuse" => per_px(b.w, b.h, |x, y| {
+            let a = rnd(x, y, 1) * std::f32::consts::TAU;
+            let d = rnd(x, y, 2) * g(0);
+            b.get_clamped(x + (a.cos() * d).round() as i32, y + (a.sin() * d).round() as i32)
+        }),
+        "wind" => {
+            let dir = if g(1) >= 0.5 { -1 } else { 1 };
+            per_px(b.w, b.h, |x, y| {
+                let len = (g(0) * rnd(0, y, 3)) as i32;
+                let mut o = b.get(x, y);
+                let l0 = luma(o[0], o[1], o[2]) as f32;
+                let mut best = l0 + 8.0;
+                let step = (len / 24).max(1);
+                let mut d = step;
+                while d <= len {
+                    let p = b.get_clamped(x + d * dir, y);
+                    let l = luma(p[0], p[1], p[2]) as f32;
+                    let k = 1.0 - d as f32 / (len + 1) as f32;
+                    if l0 + (l - l0) * k > best {
+                        best = l0 + (l - l0) * k;
+                        for i in 0..3 {
+                            o[i] = q(b.get(x, y)[i] as f32 * (1.0 - k) + p[i] as f32 * k);
+                        }
+                    }
+                    d += step;
+                }
+                o
+            })
+        }
+        "solarize" => map_rgb(b, |c| c.map(|v| if v > 127.5 { 255.0 - v } else { v })),
+        "sepia" => {
+            let k = g(0) / 100.0;
+            map_rgb(b, |c| {
+                let s = [
+                    0.393 * c[0] + 0.769 * c[1] + 0.189 * c[2],
+                    0.349 * c[0] + 0.686 * c[1] + 0.168 * c[2],
+                    0.272 * c[0] + 0.534 * c[1] + 0.131 * c[2],
+                ];
+                [0, 1, 2].map(|i| c[i] + (s[i].min(255.0) - c[i]) * k)
+            })
+        }
+        "clouds" | "diffclouds" => {
+            let s = g(0).max(1.0);
+            per_px(b.w, b.h, |x, y| {
+                let t = fbm(x as f32 / s, y as f32 / s, g(1) as u32);
+                let c = [0usize, 1, 2].map(|i| bg[i] as f32 + (fg[i] as f32 - bg[i] as f32) * t);
+                if id == "clouds" {
+                    [q(c[0]), q(c[1]), q(c[2]), 255]
+                } else {
+                    let p = b.get(x, y);
+                    [q((p[0] as f32 - c[0]).abs()), q((p[1] as f32 - c[1]).abs()), q((p[2] as f32 - c[2]).abs()), p[3]]
+                }
+            })
+        }
+        "fibers" => per_px(b.w, b.h, |x, y| {
+            let s = g(2) as u32;
+            let n = value_noise(x as f32 * g(0) / 16.0, y as f32 / (g(1) * 12.0), s) * 0.6
+                + value_noise(x as f32 * g(0) / 8.0, y as f32 / (g(1) * 4.0), s + 7) * 0.4;
+            let t = ((n - 0.5) * 1.8 + 0.5).clamp(0.0, 1.0);
+            let c = [0usize, 1, 2].map(|i| q(bg[i] as f32 + (fg[i] as f32 - bg[i] as f32) * t));
+            [c[0], c[1], c[2], 255]
+        }),
+        "flare" => {
+            let (fx, fy, k) = (w * g(1) / 100.0, h * g(2) / 100.0, g(0) / 100.0);
+            let s = w.max(h);
+            let ghosts = [(0.6, 0.03, [90.0, 160.0, 255.0]), (1.2, 0.05, [120.0, 255.0, 170.0]), (1.5, 0.025, [255.0, 190.0, 90.0]), (1.9, 0.08, [200.0, 110.0, 255.0])];
+            per_px(b.w, b.h, |x, y| {
+                let p = b.get(x, y);
+                let (px, py) = (x as f32, y as f32);
+                let d = (px - fx).hypot(py - fy) / s;
+                let a = (py - fy).atan2(px - fx);
+                let rays = 0.75 + 0.25 * (a * 9.0).sin() * (a * 5.0 + 1.0).cos();
+                let core = (-d * 28.0).exp() * 1.6 + (-d * 6.0).exp() * 0.45 * rays;
+                let ring = (-((d - 0.14) * 70.0).powi(2)).exp() * 0.16;
+                let mut c = [core * 255.0 + ring * 255.0, core * 235.0 + ring * 150.0, core * 200.0 + ring * 90.0];
+                for (t, r, col) in &ghosts {
+                    let (gx, gy) = (fx + (cx - fx) * t, fy + (cy - fy) * t);
+                    let q = (px - gx).hypot(py - gy) / s;
+                    let v = ((r - q) / 0.004).clamp(0.0, 1.0) * (0.08 + 0.12 * (q / r).min(1.0).powi(3));
+                    (0..3).for_each(|i| c[i] += col[i] * v);
+                }
+                let o = [0usize, 1, 2].map(|i| {
+                    let l = (c[i] * k).min(255.0);
+                    q(255.0 - (255.0 - p[i] as f32) * (255.0 - l) / 255.0)
+                });
+                [o[0], o[1], o[2], p[3]]
+            })
+        }
+        "vignette" => {
+            let (k, m) = (g(0) / 100.0, g(1) / 100.0);
+            per_px(b.w, b.h, |x, y| {
+                let p = b.get(x, y);
+                let d = ((x as f32 - cx) / cx).hypot((y as f32 - cy) / cy) / std::f32::consts::SQRT_2;
+                let t = ((d - m * 0.8) / (1.0 - m * 0.8).max(0.05)).clamp(0.0, 1.0);
+                let t = t * t * (3.0 - 2.0 * t) * k;
+                let c = [0usize, 1, 2].map(|i| {
+                    let v = p[i] as f32;
+                    q(if t < 0.0 { v * (1.0 + t) } else { v + (255.0 - v) * t })
+                });
+                [c[0], c[1], c[2], p[3]]
+            })
+        }
+        "spotlight" => {
+            let (lx, ly, r) = (w * g(2) / 100.0, h * g(3) / 100.0, w.max(h) * g(4) / 100.0);
+            per_px(b.w, b.h, |x, y| {
+                let p = b.get(x, y);
+                let d = ((x as f32 - lx).hypot(y as f32 - ly) / r.max(1.0)).min(1.0);
+                let l = g(1) / 100.0 + g(0) / 100.0 * (1.0 - d * d).powi(2);
+                [q(p[0] as f32 * l), q(p[1] as f32 * l), q(p[2] as f32 * l), p[3]]
+            })
+        }
+        "highpass" => zip(b, &gaussian(b, g(0)), |a, s| 128.0 + a - s),
+        "maximum" => extreme(b, g(0) as usize, true),
+        "minimum" => {
+            // Nur Farben, sonst würden transparente Ränder die Ebene ausdünnen.
+            let mut o = extreme(b, g(0) as usize, false);
+            o.data.chunks_exact_mut(4).zip(b.data.chunks_exact(4)).for_each(|(o, s)| o[3] = s[3]);
+            o
+        }
+        "offset" => {
+            let (dx, dy) = (g(0) as i32, g(1) as i32);
+            per_px(b.w, b.h, |x, y| b.get((x - dx).rem_euclid(b.w as i32), (y - dy).rem_euclid(b.h as i32)))
+        }
+        _ => b.clone(),
+    }
+}
+
+/// Dunkelkanalverfahren, vereinfacht.
+fn dehaze(b: &PixelBuf, k: f32) -> PixelBuf {
+    if k < 0.0 {
+        return map_rgb(b, |c| c.map(|v| v + (225.0 - v) * -k * 0.6));
+    }
+    let dark = Mask { w: b.w, h: b.h, data: b.data.chunks_exact(4).map(|p| p[0].min(p[1]).min(p[2])).collect() };
+    let dark = dark.blur((b.w.max(b.h) as f32 * 0.015).max(2.0));
+    let mut hist = [0usize; 256];
+    dark.data.iter().for_each(|v| hist[*v as usize] += 1);
+    let mut acc = 0;
+    let air = (0..256).rev().find(|i| {
+        acc += hist[*i];
+        acc * 200 > dark.data.len()
+    });
+    let air = (air.unwrap_or(255) as f32).max(120.0);
+    let mut o = b.clone();
+    o.data.par_chunks_exact_mut(4).zip(dark.data.par_iter()).with_min_len(8192).for_each(|(p, d)| {
+        let t = (1.0 - k * 0.85 * *d as f32 / air).max(0.2);
+        for c in p.iter_mut().take(3) {
+            *c = q((*c as f32 - air) / t + air);
+        }
+    });
+    o
+}
+
+/// Kuwahara-Filter: vier Viertel um jeden Pixel, das ruhigste gewinnt.
+fn oil(b: &PixelBuf, r: i32, shine: f32) -> PixelBuf {
+    let r = r.max(1);
+    let o = per_px(b.w, b.h, |x, y| {
+        let mut best = (f32::MAX, [0f32; 3]);
+        for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            let (mut s, mut s2, mut n) = ([0f32; 3], 0f32, 0f32);
+            let mut m = 0f32;
+            for j in 0..=r {
+                for i in 0..=r {
+                    let p = b.get_clamped(x + i * sx, y + j * sy);
+                    let l = luma(p[0], p[1], p[2]) as f32;
+                    (0..3).for_each(|k| s[k] += p[k] as f32);
+                    m += l;
+                    s2 += l * l;
+                    n += 1.0;
+                }
+            }
+            let var = s2 / n - (m / n).powi(2);
+            if var < best.0 {
+                best = (var, s.map(|v| v / n));
+            }
+        }
+        [q(best.1[0]), q(best.1[1]), q(best.1[2]), b.get(x, y)[3]]
+    });
+    if shine <= 0.0 {
+        return o;
+    }
+    let l = Mask::from_luma(&o);
+    per_px(b.w, b.h, |x, y| {
+        let p = o.get(x, y);
+        let d = l.get_or(x - 1, y - 1, 0) as f32 - l.get_or(x + 1, y + 1, 0) as f32;
+        let d = d * shine * 0.6;
+        [q(p[0] as f32 - d), q(p[1] as f32 - d), q(p[2] as f32 - d), p[3]]
+    })
+}

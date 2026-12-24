@@ -1,0 +1,17 @@
+//! Bildkern von PixelFlop. Kennt weder Fenster noch Oberfläche.
+
+pub mod adjust;
+pub mod blend;
+pub mod buffer;
+pub mod compose;
+pub mod document;
+pub mod filters;
+pub mod history;
+pub mod io;
+pub mod ops;
+pub mod paint;
+pub mod selection;
+pub mod shape;
+pub mod style;
+pub mod text;
+pub mod transform;

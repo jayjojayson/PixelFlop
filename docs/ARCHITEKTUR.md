@@ -1,0 +1,103 @@
+# PixelFlop: Gesamtarchitektur
+
+PixelFlop ist ein nativer Bildbearbeitungs-Editor in Rust. Er nutzt keinen Browser, keine Web-Ansicht und kein Electron.
+`pixelflop.html` ist nur noch die visuelle Vorlage.
+
+Mit **[ANNAHME]** markierte Punkte sind Festlegungen, die nicht ausdrücklich vorgegeben waren.
+
+## Überblick
+
+```
+crates/pixelflop          Desktop-App: Fenster, Themes, Menüs, Paneele, Werkzeuge, Dialoge
+   │            │
+   ▼            ▼
+pixelflop-core  pixelflop-update
+Dokument,       Release suchen, laden,
+Rechnen,        prüfen, installieren,
+Dateiformate    neu starten
+```
+
+Der Kern kennt weder Fenster noch Oberfläche. Deshalb ist er ohne Bildschirm testbar.
+
+## 1. Rust-Kern (`pixelflop-core`)
+
+| Modul | Aufgabe |
+|---|---|
+| `buffer` | RGBA-Pixel (8 Bit je Kanal, nicht vormultipliziert) und Graustufenmasken |
+| `document` | Dokument, Ebenenbaum mit Gruppen, Masken, Schnittmasken, Ebenenstile |
+| `blend` / `compose` | Mischmodi und Zusammenrechnen der Ebenen, parallel über alle Prozessorkerne |
+| `adjust` | Nicht-destruktive Einstellungsebenen und dieselben Korrekturen direkt auf Pixel |
+| `filters` | Weichzeichnen, Schärfen, Verzerren, Stilisieren, Rendern |
+| `selection` | Rechteck, Ellipse, Lasso, Zauberstab, weiche Kante, Erweitern, Farbbereich |
+| `paint` | Pinsel, Radierer, Stempel, Reparatur, Abwedeln, Wischen, Verlauf, Füllen |
+| `text` / `shape` | Bearbeitbare Text- und Formebenen, die bei Bedarf gerastert werden |
+| `transform` | Skalieren, Drehen, Spiegeln, freies Transformieren, Bild- und Arbeitsflächengröße |
+| `history` | Protokoll mit Rückgängig und Wiederholen |
+| `io` | `.pixelflop`, PSD (lesen und schreiben) sowie PNG, JPEG, WebP, TIFF, BMP, GIF und weitere |
+
+Pixeldaten liegen hinter `Arc`. Ein Protokollschritt kopiert deshalb nur die Ebenen, die sich wirklich geändert haben.
+
+**[ANNAHME]** Version 1 arbeitet mit 8 Bit je Kanal in sRGB. 16/32 Bit, CMYK und ICC-Farbmanagement sind spätere Ausbaustufen.
+
+## 2. Oberfläche und Darstellung (`pixelflop`)
+
+- **egui/eframe mit wgpu**: Metal auf macOS, DirectX 12 oder Vulkan auf Windows, Vulkan oder OpenGL unter Linux.
+  Die Themes sind damit vollständig selbst gestaltet und auf allen Systemen gleich.
+- Das Zusammenrechnen geschieht auf dem Prozessor, die Anzeige mit Zoom und Verschieben auf der Grafikkarte.
+  **[ANNAHME]** Das genügt für übliche Fotogrößen. Ein GPU-Compositor kann später hinter derselben Schnittstelle folgen.
+- Vertrauter Aufbau: Menü, Optionsleiste, Werkzeugleiste links, Dokument-Tabs, Paneele rechts, Statusleiste.
+  Die Tastenkürzel entsprechen den gewohnten (V, M, L, W, B, S, E, G, T, U, Strg/Cmd+J, Strg/Cmd+T und so weiter).
+- Die Sprache ist zwischen Deutsch und Englisch umschaltbar.
+
+### Themes
+
+| Theme | Charakter **[ANNAHME: `lite` und `modern` waren nicht näher beschrieben]** |
+|---|---|
+| `dark` | Farben des bisherigen dunklen Entwurfs |
+| `light` | Farben des bisherigen hellen Entwurfs |
+| `lite` | Reduziert und kompakt: flach, neutral, wenige Linien, mehr Platz für das Bild |
+| `modern` | Tiefes Blauviolett mit dem Verlauf des Logos, größere Rundungen, schwebende Paneele |
+
+## 3. Dateizugriff, Installation, Deinstallation
+
+- Öffnen und Speichern laufen über die Systemdialoge (`rfd`). Gespeichert wird erst in eine Nachbardatei und dann umbenannt,
+  damit ein Absturz keine vorhandene Datei zerstört.
+- Automatische Sicherung im Hintergrund und Rückfrage bei ungespeicherten Änderungen.
+
+| System | Installation | Deinstallation |
+|---|---|---|
+| macOS | `.dmg`, App in „Programme“ ziehen | App in den Papierkorb legen |
+| Windows 11 | Inno-Setup-`.exe`, je Benutzer, ohne Administratorrechte | Einstellungen › Apps |
+| Debian/Ubuntu | `.deb` | Paketverwaltung oder `apt remove pixelflop` |
+| Andere Linux | `.AppImage` | Datei löschen |
+
+**Warum zwei Linux-Pakete:** Das AppImage läuft auf fast jeder Distribution und kann sich ohne Root-Rechte selbst ersetzen.
+Das `.deb` fügt sich in Startmenü, Dateizuordnung und die normale Deinstallation ein.
+
+## 4. Auto-Updater (`pixelflop-update`)
+
+1. Beim Start, höchstens stündlich und bei laufender App einmal täglich, fragt die App das neueste GitHub-Release ab. Das ist in den Einstellungen abschaltbar.
+2. Ist die Version neuer, erscheint ein Hinweis mit den Neuerungen.
+3. Nach der Bestätigung lädt die App das passende Paket und prüft es gegen `SHA256SUMS`.
+4. Ungespeicherte Dokumente werden abgefragt. Erst danach beendet sich die App.
+5. Ein Hilfsprozess wartet auf das Ende, installiert und startet PixelFlop neu:
+
+| System | Ablauf |
+|---|---|
+| macOS | DMG einhängen, neue App neben die alte kopieren, tauschen; bei Fehlern kommt die alte zurück |
+| Windows | Installationsprogramm im stillen Modus |
+| AppImage | Datei ersetzen |
+| `.deb` | Installation über `pkexec`; das System fragt nach dem Passwort |
+
+**Sicherheit:** Die Prüfsumme erkennt beschädigte Downloads, aber kein gekapertes GitHub-Konto. Dafür ist eine
+minisign-Signatur vorgesehen: Ist beim Bauen ein öffentlicher Schlüssel hinterlegt, akzeptiert die App nur signierte Updates.
+
+## 5. GitHub-Workflow
+
+`release.yml` startet bei einem veröffentlichten Release, baut auf macOS-, Windows- und Linux-Runnern und hängt
+`.dmg`, `.exe`, `.AppImage`, `.deb` und `SHA256SUMS` an dieses Release an. `ci.yml` prüft jeden Push.
+
+Die App schlägt ein Update erst vor, wenn Paket **und** Prüfsummen am Release hängen. So gibt es während des Bauens keine Fehlmeldung.
+
+**[ANNAHME] Signierung:** Ohne kostenpflichtige Zertifikate warnen macOS Gatekeeper und Windows SmartScreen bei der ersten
+Installation. Der Workflow signiert, sobald die Zertifikate als GitHub-Secrets hinterlegt sind.

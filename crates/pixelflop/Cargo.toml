@@ -1,0 +1,33 @@
+[package]
+name = "pixelflop"
+description = "PixelFlop: Bildbearbeitung mit Ebenen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pixelflop-core.workspace = true
+pixelflop-update.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wgpu", "wayland", "x11"] }
+egui = "0.38"
+rfd = "0.18"
+rayon = "1"
+directories = "6"
+sys-locale = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30", default-features = false }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
+
+[build-dependencies]
+winresource = "0.1"

@@ -1,0 +1,44 @@
+<img src="packaging/icons/128.png" width="96" alt="">
+
+# PixelFlop
+
+Bildbearbeitung mit Ebenen als eigenständiges Programm für macOS, Windows und Linux, geschrieben in Rust.
+Menüs, Werkzeuge und Tastenkürzel liegen dort, wo man sie aus der Bildbearbeitung kennt.
+
+![PixelFlop im Theme Dark](docs/bilder/dark.jpg)
+
+- Ebenen, Masken, 16 Einstellungsebenen, Ebenenstile, Smartobjekte, Formen und Text
+- 46 Werkzeuge und 49 Filter mit Vorschau im Bild
+- Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
+- Vier Themes: Dark, Light, Lite und Modern
+- Deutsch und Englisch
+- Aktualisiert sich nach Rückfrage selbst
+
+Was fehlt, steht offen in [docs/FUNKTIONSUMFANG.md](docs/FUNKTIONSUMFANG.md).
+
+| Light | Lite | Modern |
+|---|---|---|
+| ![](docs/bilder/light.jpg) | ![](docs/bilder/lite.jpg) | ![](docs/bilder/modern.jpg) |
+
+## Installieren und entfernen
+
+| System | Installieren | Entfernen |
+|---|---|---|
+| macOS | `.dmg` öffnen, PixelFlop in „Programme“ ziehen | App in den Papierkorb legen |
+| Windows 11 | `-setup.exe` starten, keine Administratorrechte nötig | Einstellungen › Apps |
+| Ubuntu, Debian | `sudo apt install ./pixelflop_…_amd64.deb` | `sudo apt remove pixelflop` |
+| Andere Linux | `.AppImage` ausführbar machen und starten | Datei löschen |
+
+Einstellungen und automatische Sicherungen liegen unter macOS in `~/Library/Application Support/PixelFlop`, unter Linux in
+`~/.config/pixelflop` und `~/.local/share/pixelflop`. Unter Windows fragt die Deinstallation, ob sie mit gelöscht werden sollen.
+
+## Entwickeln
+
+```sh
+cargo run --release -p pixelflop            # starten
+cargo test --workspace                      # alle Tests, auch die der Oberfläche
+```
+
+- [Architektur](docs/ARCHITEKTUR.md)
+- [Funktionsumfang und Annahmen](docs/FUNKTIONSUMFANG.md)
+- [Release veröffentlichen](docs/RELEASE.md)

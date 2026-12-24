@@ -1,0 +1,155 @@
+# Baut beim Veröffentlichen eines Releases alle Pakete und hängt sie an.
+#
+# Ablauf: Version in Cargo.toml erhöhen, committen, auf GitHub ein Release mit Tag „v<Version>“ veröffentlichen.
+# Von Hand gestartet entstehen nur Testpakete als Artefakte des Laufs, ohne Release.
+#
+# Optionale Secrets (ohne sie sind die Pakete unsigniert):
+#   MACOS_CERTIFICATE (base64 der .p12), MACOS_CERTIFICATE_PASSWORD, MACOS_SIGN_IDENTITY
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
+#   MINISIGN_SECRET_KEY (ohne Passwort) mit der Variable PIXELFLOP_UPDATE_PUBKEY
+name: Release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIXELFLOP_UPDATE_PUBKEY: ${{ vars.PIXELFLOP_UPDATE_PUBKEY }}
+  TAG: ${{ github.event.release.tag_name }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/version.sh ${TAG:+"$TAG"}
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Zertifikat laden
+        env:
+          CERT: ${{ secrets.MACOS_CERTIFICATE }}
+          CERT_PW: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          [ -n "$CERT" ] || { echo "Kein Zertifikat hinterlegt, es bleibt bei der Ad-hoc-Signatur."; exit 0; }
+          k="$RUNNER_TEMP/sign.keychain-db"
+          pw=$(openssl rand -hex 16)
+          printf %s "$CERT" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pw" "$k"
+          security set-keychain-settings -lut 21600 "$k"
+          security unlock-keychain -p "$pw" "$k"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PW" -k "$k" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$k" > /dev/null
+          security list-keychains -d user -s "$k" login.keychain-db
+          rm "$RUNNER_TEMP/cert.p12"
+      - name: DMG bauen
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: packaging/macos/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/version.sh ${TAG:+"$TAG"}
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add x86_64-pc-windows-msvc
+      - name: Programm bauen
+        env:
+          # Laufzeitbibliothek einbinden, damit nichts nachinstalliert werden muss.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked -p pixelflop --target x86_64-pc-windows-msvc
+          mkdir -p dist
+          python packaging/licenses.py dist/THIRD-PARTY-LICENSES.txt
+      - name: Installationsprogramm bauen
+        shell: pwsh
+        run: |
+          $v = bash packaging/version.sh
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$v" packaging\windows\pixelflop.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Installation und Deinstallation prüfen
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist\*-setup.exe).FullName
+          Start-Process $setup '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\PixelFlop"
+          if (-not (Test-Path "$dir\pixelflop.exe")) { throw 'pixelflop.exe fehlt nach der Installation' }
+          Start-Process "$dir\unins000.exe" '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          Start-Sleep 5
+          if (Test-Path "$dir\pixelflop.exe") { throw 'Deinstallation unvollständig' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/*-setup.exe
+          if-no-files-found: error
+
+  linux:
+    # Ältere Basis, damit die Pakete auch auf älteren Distributionen laufen (glibc 2.35).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/version.sh ${TAG:+"$TAG"}
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: packaging/linux/build.sh
+      - name: Installation und Deinstallation prüfen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/*.deb
+          pixelflop --version
+          sudo apt-get remove -y pixelflop
+          ! command -v pixelflop
+          ./dist/*.AppImage --appimage-extract-and-run --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'release'
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: pakete
+          merge-multiple: true
+      - name: Prüfsummen und Signatur
+        env:
+          KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          cd pakete
+          sha256sum -- * > ../SHA256SUMS
+          cat ../SHA256SUMS
+          if [ -n "$KEY" ]; then
+            sudo apt-get update && sudo apt-get install -y minisign
+            printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
+            minisign -S -W -s "$RUNNER_TEMP/key" -m ../SHA256SUMS
+            rm "$RUNNER_TEMP/key"
+          fi
+      - name: An das Release anhängen
+        run: |
+          gh release upload "$TAG" pakete/* --clobber
+          [ ! -f SHA256SUMS.minisig ] || gh release upload "$TAG" SHA256SUMS.minisig --clobber
+          # Zuletzt: Erst mit dieser Datei bietet die App das Update an.
+          gh release upload "$TAG" SHA256SUMS --clobber

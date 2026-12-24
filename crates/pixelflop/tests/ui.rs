@@ -1,0 +1,454 @@
+//! Bedient das ganze Programm ohne Fenster: echte Mausbewegungen, echte Menüs, echte Grafikkarte.
+//!
+//! Mit `PIXELFLOP_SHOTS=<Ordner>` legen die Tests Bildschirmfotos ab.
+
+use eframe::egui::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use pixelflop::app::App;
+use pixelflop::commands::Cmd;
+use pixelflop::settings::Settings;
+use pixelflop::theme::Theme;
+use pixelflop::tools::Tool;
+use pixelflop_core::adjust::GradientStop;
+use pixelflop_core::buffer::PixelBuf;
+use pixelflop_core::document::*;
+use pixelflop_core::shape::{ShapeKind, ShapeSpec};
+use pixelflop_core::text::TextSpec;
+use std::sync::Once;
+
+type H = Harness<'static, App>;
+
+fn home() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let d = std::env::temp_dir().join(format!("pixelflop-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        // Vor dem ersten Thread der Oberfläche gesetzt über einen eigenen Einstellungsordner je Testlauf.
+        pixelflop::settings::use_home(d);
+    });
+}
+fn app(theme: Theme) -> H {
+    home();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_eframe(move |cc| {
+        let set = Settings { theme, german: Some(true), check_updates: false, ..Default::default() };
+        App::new(&cc.egui_ctx, set)
+    });
+    h.run_steps(3);
+    h
+}
+/// Lässt Bilder laufen, bis Hintergrundarbeit erledigt ist.
+fn settle(h: &mut H) {
+    for _ in 0..600 {
+        h.step();
+        if h.state().busy.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(h.state().busy.is_empty(), "Hintergrundarbeit hängt: {:?}", h.state().busy);
+    h.run_steps(6);
+}
+fn shot(h: &mut H, name: &str) {
+    let Some(dir) = std::env::var_os("PIXELFLOP_SHOTS") else { return };
+    h.run_steps(8);
+    std::fs::create_dir_all(&dir).unwrap();
+    h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+}
+fn scr(h: &H, p: [f32; 2]) -> Pos2 {
+    let a = h.state();
+    let (r, v) = (a.ui.canvas.unwrap(), a.d().unwrap().view.unwrap());
+    r.center() + vec2(p[0] - v.center[0], p[1] - v.center[1]) * v.zoom
+}
+fn drag(h: &mut H, pts: &[[f32; 2]], mods: Modifiers) {
+    let v: Vec<Pos2> = pts.iter().map(|p| scr(h, *p)).collect();
+    h.event(Event::ModifiersChanged(mods));
+    h.event(Event::PointerMoved(v[0]));
+    h.step();
+    h.event(Event::PointerButton { pos: v[0], button: PointerButton::Primary, pressed: true, modifiers: mods });
+    h.step();
+    for p in &v[1..] {
+        h.event(Event::PointerMoved(*p));
+        h.step();
+    }
+    let end = v[v.len() - 1];
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: mods });
+    h.step();
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+}
+fn click(h: &mut H, p: [f32; 2]) {
+    drag(h, &[p], Modifiers::NONE);
+}
+fn blank(h: &mut H, w: u32, he: u32) {
+    h.state_mut().add_doc(Document::new(w, he, 72.0, Some([255; 4]), "Hintergrund"), "Test".into(), None, "Neu");
+    h.run_steps(3);
+}
+fn px(h: &H, x: i32, y: i32) -> [u8; 4] {
+    let d = h.state().d().unwrap();
+    d.comp.render(&d.doc, pixelflop_core::buffer::IRect::from_size(x, y, 1, 1)).get(0, 0)
+}
+fn steps(h: &H) -> usize {
+    h.state().d().unwrap().hist.entries.len()
+}
+
+/// Abendlandschaft aus Verläufen, Formen, Text und Einstellungsebenen.
+fn scene() -> Document {
+    let (w, h) = (1600u32, 1000u32);
+    let mut b = PixelBuf::new(w, h);
+    let hash = |x: i32, y: i32| pixelflop_core::filters::rnd(x, y, 3);
+    let ridge = |x: f32, s: f32, a: f32| (x * 0.004 * s).sin() * a + (x * 0.011 * s + 1.7).sin() * a * 0.45 + (x * 0.031 * s + 0.4).sin() * a * 0.14;
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let (fx, fy) = (x as f32, y as f32 / h as f32);
+            let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0));
+            let mut c = if fy < 0.45 { mix([34.0, 28.0, 82.0], [214.0, 92.0, 130.0], fy / 0.45) } else { mix([214.0, 92.0, 130.0], [255.0, 190.0, 120.0], (fy - 0.45) / 0.2) };
+            let d = ((fx - 1080.0).powi(2) + (y as f32 - 520.0).powi(2)).sqrt();
+            c = mix(c, [255.0, 236.0, 190.0], (1.0 - d / 420.0).max(0.0).powi(2) * 0.8);
+            if d < 74.0 {
+                c = [255.0, 246.0, 220.0];
+            }
+            if y < 330 && hash(x, y) > 0.9994 {
+                c = [240.0; 3];
+            }
+            for (base, s, a, col) in [(620.0, 0.8, 70.0, [146.0, 78.0, 132.0]), (700.0, 1.3, 60.0, [92.0, 52.0, 112.0]), (800.0, 1.9, 46.0, [48.0, 32.0, 78.0]), (900.0, 2.6, 30.0, [22.0, 18.0, 44.0])] {
+                let top = base + ridge(fx + base * 3.0, s, a);
+                if y as f32 > top {
+                    c = mix(col, [c[0] * 0.6, c[1] * 0.6, c[2] * 0.7], ((y as f32 - top) / 260.0).min(0.35));
+                }
+            }
+            b.set(x, y, [c[0] as u8, c[1] as u8, c[2] as u8, 255]);
+        }
+    }
+    let mut badge = Layer::shape(
+        "Rahmen",
+        ShapeSpec {
+            kind: ShapeKind::Rect { radius: 28.0 },
+            w: 620.0,
+            h: 250.0,
+            matrix: [1.0, 0.0, 0.0, 1.0, 110.0, 130.0],
+            fill: Some(FillSpec::Gradient {
+                gradient: GradientSpec { kind: GradientKind::Linear, stops: vec![GradientStop { pos: 0.0, color: [79, 140, 255, 235] }, GradientStop { pos: 1.0, color: [168, 85, 247, 235] }], reverse: false, dither: true },
+                angle: 0.0,
+                scale: 100.0,
+            }),
+            stroke: None,
+            stroke_width: 2.0,
+            stroke_pos: StrokePos::Inside,
+            dash: 0.0,
+        },
+    );
+    badge.style_mut().drop_shadow.on = true;
+    let text = |s: &str, size: f32, y: f32| Layer::text(s, TextSpec { text: s.into(), size, bold: size > 60.0, color: [255; 4], matrix: [1.0, 0.0, 0.0, 1.0, 156.0, y], ..Default::default() });
+    let mut adj = Layer::new("Dynamik", LayerKind::Adjustment(pixelflop_core::adjust::Adjustment::Vibrance { vibrance: 25.0, saturation: 4.0 }));
+    adj.mask = Some(LayerMask::new(pixelflop_core::buffer::Mask::new(w, h, 255)));
+    let title = Layer::group("Titel", vec![badge, text("Blaue Stunde", 88.0, 262.0), text("Fotoreise in die Berge", 36.0, 326.0)]);
+    let title_id = title.children().unwrap()[1].id;
+    let mut d = Document::from_layers(w, h, 144.0, vec![Layer::raster("Landschaft", b, 0, 0), adj, title]);
+    d.select_layer(title_id);
+    d
+}
+
+#[test]
+fn screenshots_in_all_themes() {
+    for th in Theme::ALL {
+        let mut h = app(th);
+        shot(&mut h, &format!("start-{}", th.name()));
+        h.state_mut().add_doc(scene(), "Blaue Stunde.pixelflop".into(), None, "Öffnen");
+        settle(&mut h);
+        shot(&mut h, &format!("theme-{}", th.name()));
+        assert_eq!(h.state().set.theme, th);
+    }
+}
+
+#[test]
+fn dialogs_open_and_close() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 200, 150);
+    h.state_mut().run(Cmd::SelAll);
+    for c in Cmd::all() {
+        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SavePsd | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::German | Cmd::English) {
+            continue;
+        }
+        h.state_mut().run(c);
+        settle(&mut h);
+        if h.state().dialog.is_some() {
+            h.event(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+            assert!(h.state().dialog.is_none(), "{c:?} blieb offen");
+        }
+        h.state_mut().finish_modes();
+        settle(&mut h);
+        if h.state().d().unwrap().doc.selection.is_none() {
+            h.state_mut().run(Cmd::SelAll);
+        }
+    }
+}
+
+#[test]
+fn brush_eraser_and_undo() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    h.state_mut().fg = [255, 0, 0, 255];
+    h.state_mut().set_tool(Tool::Brush);
+    drag(&mut h, &[[50.0, 100.0], [100.0, 100.0], [200.0, 100.0]], Modifiers::NONE);
+    assert_eq!(px(&h, 120, 100), [255, 0, 0, 255]);
+    assert_eq!(px(&h, 120, 10), [255; 4]);
+    assert_eq!(steps(&h), 2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(2);
+    assert_eq!(px(&h, 120, 100), [255; 4]);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    h.run_steps(2);
+    assert_eq!(px(&h, 120, 100), [255, 0, 0, 255]);
+    h.state_mut().set_tool(Tool::Eraser);
+    drag(&mut h, &[[120.0, 80.0], [120.0, 120.0]], Modifiers::NONE);
+    assert_eq!(px(&h, 120, 100)[3], 0);
+}
+
+#[test]
+fn marquee_fill_and_move_selection_content() {
+    let mut h = app(Theme::Light);
+    blank(&mut h, 300, 200);
+    h.key_press(Key::M);
+    h.run_steps(2);
+    assert_eq!(h.state().tool, Tool::MarqueeRect);
+    drag(&mut h, &[[20.0, 20.0], [40.0, 50.0], [80.0, 60.0]], Modifiers::NONE);
+    let b = h.state().d().unwrap().doc.selection_bounds();
+    assert_eq!((b.x0, b.y0, b.x1, b.y1), (20, 20, 80, 60));
+    h.state_mut().fg = [0, 0, 255, 255];
+    h.state_mut().run(Cmd::FillFg);
+    assert_eq!(px(&h, 50, 40), [0, 0, 255, 255]);
+    // Umschalt erweitert die Auswahl.
+    drag(&mut h, &[[100.0, 20.0], [120.0, 40.0], [140.0, 60.0]], Modifiers::SHIFT);
+    assert_eq!(h.state().d().unwrap().doc.selection_bounds().x1, 140);
+    h.state_mut().run(Cmd::Undo);
+    h.state_mut().set.snap = false;
+    h.state_mut().set_tool(Tool::Move);
+    drag(&mut h, &[[50.0, 40.0], [100.0, 60.0], [150.0, 100.0]], Modifiers::NONE);
+    assert_eq!(px(&h, 150, 100), [0, 0, 255, 255]);
+    assert_eq!(px(&h, 50, 40)[3], 0);
+    assert_eq!(h.state().d().unwrap().doc.layers.len(), 1);
+    assert_eq!(h.state().d().unwrap().doc.selection_bounds().x0, 120);
+}
+
+#[test]
+fn free_transform_scales_layer() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    h.state_mut().edit("Rechteck", |d, _| {
+        d.insert_above_active(Layer::raster("R", PixelBuf::filled(100, 50, [0, 128, 0, 255]), 50, 50));
+        true
+    });
+    h.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    h.run_steps(2);
+    assert!(h.state().xf.is_some());
+    drag(&mut h, &[[150.0, 100.0], [200.0, 125.0], [250.0, 150.0]], Modifiers::NONE);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().xf.is_none());
+    let b = h.state().d().unwrap().doc.active_layer().unwrap().content_bounds();
+    assert!((b.w() - 200).abs() <= 2 && (b.h() - 100).abs() <= 2, "{b:?}");
+}
+
+#[test]
+fn text_is_typed_and_edited() {
+    let mut h = app(Theme::Modern);
+    blank(&mut h, 600, 300);
+    h.state_mut().set_tool(Tool::Text);
+    click(&mut h, [60.0, 150.0]);
+    assert!(h.state().text.is_some());
+    h.run_steps(3);
+    h.event(Event::Text("Hallo".into()));
+    h.run_steps(2);
+    shot(&mut h, "text");
+    // Ein Klick daneben beendet die Eingabe, ohne neuen Text anzufangen.
+    click(&mut h, [500.0, 40.0]);
+    assert!(h.state().text.is_none());
+    let d = h.state().d().unwrap();
+    assert!(matches!(&d.doc.active_layer().unwrap().kind, LayerKind::Text(s) if s.text == "Hallo"));
+    assert_eq!(d.hist.entries.len(), 2);
+}
+
+#[test]
+fn shapes_crop_and_gradient() {
+    let mut h = app(Theme::Lite);
+    blank(&mut h, 400, 300);
+    h.state_mut().fg = [200, 30, 30, 255];
+    h.state_mut().set_tool(Tool::ShapeRect);
+    drag(&mut h, &[[50.0, 50.0], [100.0, 90.0], [150.0, 120.0]], Modifiers::NONE);
+    assert!(matches!(h.state().d().unwrap().doc.active_layer().unwrap().kind, LayerKind::Shape(_)));
+    assert_eq!(px(&h, 100, 80), [200, 30, 30, 255]);
+    h.state_mut().set_tool(Tool::Crop);
+    h.run_steps(2);
+    h.state_mut().set.snap = false;
+    drag(&mut h, &[[400.0, 300.0], [300.0, 250.0], [200.0, 200.0]], Modifiers::NONE);
+    shot(&mut h, "freistellen");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let d = &h.state().d().unwrap().doc;
+    assert_eq!((d.width, d.height), (200, 200));
+    h.state_mut().run(Cmd::Flatten);
+    h.state_mut().set_tool(Tool::Gradient);
+    h.state_mut().opt.gradient_live = 1;
+    (h.state_mut().fg, h.state_mut().bg) = ([0, 0, 0, 255], [255; 4]);
+    drag(&mut h, &[[10.0, 100.0], [100.0, 100.0], [190.0, 100.0]], Modifiers::NONE);
+    assert!(px(&h, 12, 100)[0] < 20 && px(&h, 188, 100)[0] > 235);
+}
+
+#[test]
+fn mask_painting_hides_pixels() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    h.state_mut().run(Cmd::MaskReveal);
+    h.state_mut().fg = [0, 0, 0, 255];
+    h.state_mut().set_tool(Tool::Brush);
+    drag(&mut h, &[[50.0, 100.0], [150.0, 100.0]], Modifiers::NONE);
+    assert_eq!(px(&h, 100, 100)[3], 0);
+    assert_eq!(h.state().d().unwrap().doc.active_layer().unwrap().pixels.get(100, 100), [255; 4]);
+    h.state_mut().run(Cmd::MaskToggle);
+    assert_eq!(px(&h, 100, 100), [255; 4]);
+}
+
+#[test]
+fn quick_mask_paints_selection() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    h.key_press(Key::Q);
+    h.run_steps(2);
+    h.state_mut().fg = [0, 0, 0, 255];
+    h.state_mut().set_tool(Tool::Brush);
+    drag(&mut h, &[[50.0, 100.0], [150.0, 100.0]], Modifiers::NONE);
+    shot(&mut h, "maskierungsmodus");
+    h.key_press(Key::Q);
+    h.run_steps(2);
+    let s = h.state().d().unwrap().doc.selection.clone().unwrap();
+    assert_eq!((s.get(100, 100), s.get(100, 10)), (0, 255));
+}
+
+#[test]
+fn filter_preview_then_apply() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Szene".into(), None, "Öffnen");
+    let id = h.state().d().unwrap().doc.layers[0].id;
+    h.state_mut().dm().unwrap().select_layer(id);
+    h.state_mut().run(Cmd::Filter("gaussian"));
+    settle(&mut h);
+    assert!(h.state().d().unwrap().preview.is_some());
+    assert_eq!(steps(&h), 1);
+    shot(&mut h, "filter");
+    h.get_by_label("Anwenden").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(steps(&h), 2);
+    assert!(h.state().d().unwrap().preview.is_none());
+    // Abbrechen lässt nichts zurück.
+    h.state_mut().run(Cmd::Adjust(2));
+    settle(&mut h);
+    shot(&mut h, "kurven");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none() && h.state().d().unwrap().preview.is_none());
+    assert_eq!(steps(&h), 2);
+}
+
+#[test]
+fn dialogs_look() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Blaue Stunde".into(), None, "Öffnen");
+    for (c, n) in [(Cmd::New, "neu"), (Cmd::Prefs, "einstellungen"), (Cmd::Styles, "ebenenstil"), (Cmd::Export, "export"), (Cmd::Palette, "suche"), (Cmd::Shortcuts, "kuerzel"), (Cmd::About, "ueber"), (Cmd::ImageSize, "bildgroesse"), (Cmd::CanvasSize, "arbeitsflaeche"), (Cmd::ColorRange, "farbbereich")] {
+        h.state_mut().run(c);
+        settle(&mut h);
+        shot(&mut h, &format!("dialog-{n}"));
+        h.key_press(Key::Escape);
+        settle(&mut h);
+    }
+}
+
+#[test]
+fn panels_and_menus() {
+    let mut h = app(Theme::Light);
+    h.state_mut().add_doc(scene(), "Blaue Stunde".into(), None, "Öffnen");
+    for (i, tabs) in [[1, 1, 1], [2, 2, 2], [3, 0, 3]].into_iter().enumerate() {
+        h.state_mut().ui.tabs = tabs;
+        settle(&mut h);
+        shot(&mut h, &format!("paneele-{i}"));
+    }
+    h.get_by_label("Filter").click();
+    h.run_steps(3);
+    shot(&mut h, "menue");
+    // Ein Klick im Menü führt den Befehl wirklich aus.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("Ebene").click();
+    h.run_steps(3);
+    let n = h.state().d().unwrap().doc.all_layers().len();
+    h.get_by_label_contains("Ebene duplizieren").click();
+    h.run_steps(3);
+    assert_eq!(h.state().d().unwrap().doc.all_layers().len(), n + 1);
+}
+
+#[test]
+fn unsaved_documents_ask_before_closing() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 100, 100);
+    // Unverändert: schließt ohne Frage.
+    h.state_mut().run(Cmd::Close);
+    h.run_steps(2);
+    assert!(h.state().docs.is_empty());
+    blank(&mut h, 100, 100);
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().run(Cmd::Quit);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_some() && !h.state().quit);
+    shot(&mut h, "ungesichert");
+    h.get_by_label("Nicht speichern").click();
+    h.run_steps(3);
+    assert!(h.state().quit);
+}
+
+#[test]
+fn save_reopen_and_export_paths() {
+    let mut h = app(Theme::Dark);
+    let dir = std::env::temp_dir().join(format!("pixelflop-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("Szene.pixelflop");
+    std::fs::write(&p, pixelflop_core::io::project::encode(&scene()).unwrap()).unwrap();
+    h.state_mut().open_path(p.clone());
+    settle(&mut h);
+    assert_eq!(h.state().docs.len(), 1);
+    assert!(!h.state().d().unwrap().dirty());
+    h.state_mut().run(Cmd::NewLayer);
+    assert!(h.state().d().unwrap().dirty());
+    h.state_mut().run(Cmd::Save);
+    assert!(!h.state().d().unwrap().dirty());
+    let again = pixelflop_core::io::open(&p).unwrap();
+    assert_eq!(again.doc.all_layers().len(), 7);
+    // Dieselbe Datei öffnet keinen zweiten Tab, eine kaputte meldet sich.
+    h.state_mut().open_path(p);
+    settle(&mut h);
+    assert_eq!(h.state().docs.len(), 1);
+    let bad = dir.join("kaputt.png");
+    std::fs::write(&bad, b"nichts").unwrap();
+    h.state_mut().open_path(bad);
+    settle(&mut h);
+    assert_eq!(h.state().docs.len(), 1);
+    assert!(h.state().toasts.iter().any(|t| t.bad));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copy_and_paste_keeps_position() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 200, 200);
+    h.state_mut().edit("R", |d, _| {
+        d.insert_above_active(Layer::raster("R", PixelBuf::filled(30, 20, [10, 200, 90, 255]), 120, 140));
+        true
+    });
+    h.event(Event::Copy);
+    h.run_steps(2);
+    h.event(Event::Paste(String::new()));
+    h.run_steps(2);
+    let l = h.state().d().unwrap().doc.active_layer().unwrap().clone();
+    assert_eq!((l.x, l.y, l.pixels.w, l.pixels.h), (120, 140, 30, 20));
+}

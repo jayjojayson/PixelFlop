@@ -1,0 +1,490 @@
+//! Öffnen, Speichern, Zwischenablage und Sicherungen über native Systemdialoge.
+
+use crate::app::{App, Clip};
+use crate::dialogs::{After, Dialog};
+use crate::doc::Doc;
+use crate::lang::{de, t};
+use crate::settings::dirs;
+use eframe::egui::{ColorImage, ViewportCommand};
+use pixelflop_core::buffer::PixelBuf;
+use pixelflop_core::document::{Document, Layer, size_ok};
+use pixelflop_core::io::{self, project, psd, write_atomic};
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+fn stem(title: &str) -> String {
+    let p = Path::new(title);
+    let known = p.extension().is_some_and(|e| io::OPEN_EXT.contains(&e.to_string_lossy().to_lowercase().as_str()));
+    if known { p.file_stem().map_or_else(|| title.into(), |s| s.to_string_lossy().into_owned()) } else { title.into() }
+}
+/// Ergänzt die Endung, wenn der Dialog keine geliefert hat.
+pub fn with_ext(p: PathBuf, ext: &str) -> PathBuf {
+    if io::extension(&p) == ext {
+        return p;
+    }
+    let mut s = p.into_os_string();
+    s.push(".");
+    s.push(ext);
+    s.into()
+}
+
+/// Angaben neben einer automatischen Sicherung.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Backup {
+    pub title: String,
+    pub path: Option<PathBuf>,
+    #[serde(skip)]
+    pub file: PathBuf,
+}
+
+/// Ordner mit den Sicherungen dieses Programmlaufs. Die gesperrte Datei zeigt anderen Fenstern, dass er noch benutzt wird.
+#[derive(Default)]
+pub struct Session {
+    dir: Option<PathBuf>,
+    _lock: Option<File>,
+}
+impl Session {
+    fn open(&mut self) -> Option<PathBuf> {
+        if self.dir.is_none() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let dir = dirs()?.data.join("recovery").join(format!("{}-{now:x}", std::process::id()));
+            std::fs::create_dir_all(&dir).ok()?;
+            let f = File::create(dir.join("lock")).ok()?;
+            f.try_lock().ok()?;
+            (self.dir, self._lock) = (Some(dir), Some(f));
+        }
+        self.dir.clone()
+    }
+    fn files(&self, uid: u64) -> Option<[PathBuf; 2]> {
+        let d = self.dir.as_ref()?;
+        Some([d.join(format!("{uid}.pixelflop")), d.join(format!("{uid}.json"))])
+    }
+    pub fn forget(&self, uid: u64) {
+        for f in self.files(uid).into_iter().flatten() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+    /// Beim regulären Ende bleibt nichts zurück.
+    pub fn close(&mut self) {
+        self._lock = None;
+        if let Some(d) = self.dir.take() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+/// Sicherungen abgestürzter Läufe. Ordner noch laufender Fenster sind gesperrt und bleiben unberührt.
+fn orphans() -> (Vec<Backup>, Vec<PathBuf>) {
+    let (mut v, mut old) = (vec![], vec![]);
+    let Some(root) = dirs().map(|d| d.data.join("recovery")) else { return (v, old) };
+    for dir in std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        if File::open(dir.join("lock")).is_ok_and(|f| f.try_lock().is_err()) {
+            continue;
+        }
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if io::extension(&f) == "pixelflop" {
+                let info = std::fs::read(f.with_extension("json")).ok().and_then(|b| serde_json::from_slice::<Backup>(&b).ok());
+                let mut b = info.unwrap_or(Backup { title: file_name(&f), path: None, file: PathBuf::new() });
+                b.file = f;
+                v.push(b);
+            }
+        }
+        old.push(dir);
+    }
+    (v, old)
+}
+
+impl App {
+    fn picker(&self) -> rfd::FileDialog {
+        let dir = self.d().and_then(|d| d.path.as_ref()).or(self.set.recent.first()).and_then(|p| p.parent()).filter(|p| p.is_dir());
+        let f = rfd::FileDialog::new();
+        match dir {
+            Some(d) => f.set_directory(d),
+            None => f,
+        }
+    }
+
+    pub fn open_dialog(&mut self) {
+        let files = self
+            .picker()
+            .set_title(t("Bilder öffnen", "Open Images"))
+            .add_filter(t("Alle Bildformate", "All image formats"), io::OPEN_EXT)
+            .add_filter("PixelFlop", &["pixelflop"])
+            .add_filter("PSD, PSB", &["psd", "psb"])
+            .add_filter(t("Alle Dateien", "All files"), &["*"])
+            .pick_files();
+        for f in files.into_iter().flatten() {
+            self.open_path(f);
+        }
+    }
+
+    /// Lädt im Hintergrund und öffnet einen neuen Tab. Ist die Datei schon offen, wird nur gewechselt.
+    pub fn open_path(&mut self, p: PathBuf) {
+        let p = std::path::absolute(&p).unwrap_or(p);
+        if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(&p)) {
+            self.finish_modes();
+            self.cur = i;
+            return;
+        }
+        let label = format!("{} {}", t("Öffne", "Opening"), file_name(&p));
+        self.spawn(&label, move || {
+            let r = io::open(&p);
+            Box::new(move |a: &mut App| match r {
+                Ok(o) => {
+                    // Nur das eigene Format lässt sich verlustfrei an Ort und Stelle speichern.
+                    a.add_doc(o.doc, file_name(&p), Some(p.clone()), t("Öffnen", "Open"));
+                    a.set.add_recent(&p);
+                    a.set.save();
+                    if !o.notes.is_empty() {
+                        let s: Vec<_> = o.notes.iter().map(|n| n.text(de())).collect();
+                        a.toast(s.join("\n"));
+                    }
+                }
+                Err(e) => {
+                    a.set.recent.retain(|r| *r != p || p.exists());
+                    a.error(format!("{}: {}", file_name(&p), e.message(de())));
+                }
+            })
+        });
+    }
+    pub fn add_doc(&mut self, doc: Document, title: String, path: Option<PathBuf>, first: &str) {
+        self.finish_modes();
+        let steps = self.set.history_steps;
+        self.docs.push(Doc::new(doc, title, path, first, steps));
+        self.cur = self.docs.len() - 1;
+        self.act = crate::canvas::Act::None;
+        if self.tool == crate::tools::Tool::Crop {
+            self.start_crop();
+        }
+        self.ctx.request_repaint();
+    }
+
+    pub fn place_dialog(&mut self) {
+        let Some(p) = self.picker().set_title(t("Bild platzieren", "Place Image")).add_filter(t("Alle Bildformate", "All image formats"), io::OPEN_EXT).pick_file() else { return };
+        let uid = self.d().map(|d| d.uid);
+        self.spawn(t("Platziere Bild", "Placing image"), move || {
+            let r = io::open(&p).map(|o| {
+                let c = pixelflop_core::compose::Compositor::default();
+                c.flatten(&o.doc)
+            });
+            Box::new(move |a: &mut App| {
+                let buf = match r {
+                    Ok(b) => b,
+                    Err(e) => return a.error(e.message(de())),
+                };
+                if a.d().map(|d| d.uid) != uid {
+                    return;
+                }
+                let name = stem(&file_name(&p));
+                let ok = a.edit(t("Platzieren", "Place"), |d, c| {
+                    let (x, y) = ((d.width as i32 - buf.w as i32) / 2, (d.height as i32 - buf.h as i32) / 2);
+                    d.insert_above_active(Layer::raster(name, buf, x, y));
+                    d.to_smart(c)
+                });
+                if ok {
+                    a.start_transform();
+                    // Zu große Bilder gleich passend einsetzen.
+                    if let (Some(x), Some((w, h))) = (&mut a.xf, a.docs.get(a.cur).map(|d| (d.doc.width as f32, d.doc.height as f32))) {
+                        let k = (w / x.rect[2]).min(h / x.rect[3]).min(1.0);
+                        if k < 1.0 {
+                            let mut v = x.values();
+                            (v[2], v[3]) = (k * 100.0, k * 100.0);
+                            x.set_values(v);
+                            a.render_transform();
+                        }
+                    }
+                }
+            })
+        });
+    }
+
+    /// Speichert als `.pixelflop`. Andere Formate entstehen über Export. Gibt zurück, ob gespeichert wurde.
+    pub fn save(&mut self, i: usize, save_as: bool) -> bool {
+        self.finish_modes();
+        let Some(d) = self.docs.get(i) else { return false };
+        let own = d.path.clone().filter(|p| !save_as && io::extension(p) == "pixelflop");
+        let path = match own {
+            Some(p) => p,
+            None => {
+                let f = self
+                    .picker()
+                    .set_title(t("Projekt speichern", "Save Project"))
+                    .add_filter("PixelFlop", &["pixelflop"])
+                    .set_file_name(format!("{}.pixelflop", stem(&d.title)));
+                match f.save_file() {
+                    Some(p) => with_ext(p, "pixelflop"),
+                    None => return false,
+                }
+            }
+        };
+        let Some(d) = self.docs.get_mut(i) else { return false };
+        match project::encode(&d.doc).and_then(|b| write_atomic(&path, &b)) {
+            Ok(()) => {
+                d.saved = Some(d.hist.current().id);
+                d.title = file_name(&path);
+                d.path = Some(path.clone());
+                let uid = d.uid;
+                self.session.forget(uid);
+                self.set.add_recent(&path);
+                self.set.save();
+                self.toast(format!("{} {}", t("Gespeichert:", "Saved:"), file_name(&path)));
+                true
+            }
+            Err(e) => {
+                self.error(format!("{} {}", t("Speichern fehlgeschlagen.", "Saving failed."), e.message(de())));
+                false
+            }
+        }
+    }
+    pub fn save_psd_copy(&mut self) {
+        let Some(d) = self.d() else { return };
+        let Some(p) = self.picker().set_title(t("Als PSD speichern", "Save as PSD")).add_filter("PSD", &["psd"]).set_file_name(format!("{}.psd", stem(&d.title))).save_file() else { return };
+        let (doc, comp, p) = (d.doc.clone(), d.comp.clone(), with_ext(p, "psd"));
+        self.spawn(t("Schreibe PSD", "Writing PSD"), move || {
+            let r = psd::encode(&doc, &comp).and_then(|(b, n)| write_atomic(&p, &b).map(|()| n));
+            Box::new(move |a: &mut App| match r {
+                Ok(n) => {
+                    let mut s = format!("{} {}", t("Gespeichert:", "Saved:"), file_name(&p));
+                    for n in n {
+                        s += "\n";
+                        s += n.text(de());
+                    }
+                    a.toast(s);
+                }
+                Err(e) => a.error(e.message(de())),
+            })
+        });
+    }
+    pub fn export_name(&self) -> String {
+        self.d().map_or_else(String::new, |d| stem(&d.title))
+    }
+    pub fn pick_export(&self, ext: &str, name: &str) -> Option<PathBuf> {
+        let f = self.picker().set_title(t("Exportieren", "Export")).add_filter(name, &[ext]).set_file_name(format!("{}.{ext}", self.export_name()));
+        f.save_file().map(|p| match io::flat::Format::from_ext(&io::extension(&p)) {
+            Some(f) if f.ext() == ext => p,
+            _ => with_ext(p, ext),
+        })
+    }
+
+    // ---- Schließen ----
+
+    pub fn close(&mut self, i: usize) {
+        self.finish_modes();
+        let Some(d) = self.docs.get(i) else { return };
+        if d.dirty() {
+            let uid = d.uid;
+            self.cur = i;
+            self.dialog = Some(Dialog::Unsaved { uid, after: After::One });
+            return;
+        }
+        self.drop_doc(i);
+    }
+    pub fn drop_doc(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        let d = self.docs.remove(i);
+        self.session.forget(d.uid);
+        if self.cur > i || self.cur >= self.docs.len() {
+            self.cur = self.cur.saturating_sub(1);
+        }
+        self.act = crate::canvas::Act::None;
+        self.ui.canvas = None;
+        self.ui.hist = None;
+        (self.xf, self.text) = (None, None);
+        self.crop = None;
+        if self.tool == crate::tools::Tool::Crop {
+            self.start_crop();
+        }
+    }
+    pub fn close_all(&mut self, quit: bool) {
+        self.close_next(if quit { After::Quit } else { After::All });
+    }
+    /// Schließt nacheinander alles und fragt bei jedem ungesicherten Bild nach.
+    pub fn close_next(&mut self, after: After) {
+        self.finish_modes();
+        if after == After::One {
+            return;
+        }
+        if let Some(i) = self.docs.iter().position(Doc::dirty) {
+            self.cur = i;
+            let uid = self.docs[i].uid;
+            self.dialog = Some(Dialog::Unsaved { uid, after });
+            return;
+        }
+        match after {
+            After::One => {}
+            After::All => {
+                while !self.docs.is_empty() {
+                    self.drop_doc(0);
+                }
+            }
+            After::Quit => self.exit(),
+            After::Update => self.install_update(),
+        }
+    }
+    pub fn exit(&mut self) {
+        self.quit = true;
+        self.session.close();
+        self.ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    // ---- Zwischenablage ----
+
+    pub fn copy(&mut self, merged: bool) {
+        self.finish_modes();
+        let Some(d) = self.d() else { return };
+        let r = if merged { d.doc.copy_merged(&d.comp) } else { d.doc.copy_pixels() };
+        let Some((buf, x, y)) = r.filter(|b| b.0.w > 0 && b.0.h > 0) else {
+            self.toast(t("Hier gibt es nichts zu kopieren.", "There is nothing to copy here."));
+            return;
+        };
+        self.ctx.copy_image(ColorImage::from_rgba_unmultiplied([buf.w as usize, buf.h as usize], &buf.data));
+        self.clip = Some(Clip { buf, x, y });
+        self.toast(t("Kopiert.", "Copied."));
+    }
+    /// Fügt ein Bild ein. Stammt es von uns selbst, kommt es an seine alte Stelle.
+    pub fn paste(&mut self, img: Option<Arc<ColorImage>>) {
+        let own = self.clip.as_ref().map(|c| (c.buf.clone(), c.x, c.y));
+        let (buf, at) = match (img, own) {
+            (Some(i), own) => {
+                let [w, h] = i.resolution();
+                match own {
+                    Some((b, x, y)) if b.w as usize == w && b.h as usize == h && same(&b, &i) => (b, Some((x, y))),
+                    _ => {
+                        let data: Vec<u8> = i.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+                        let Some(b) = PixelBuf::from_raw(w as u32, h as u32, data) else { return };
+                        (b, None)
+                    }
+                }
+            }
+            (None, Some((b, x, y))) => (b, Some((x, y))),
+            (None, None) => {
+                self.toast(t("In der Zwischenablage liegt kein Bild.", "The clipboard holds no image."));
+                return;
+            }
+        };
+        if !size_ok(buf.w, buf.h) {
+            return;
+        }
+        if self.docs.is_empty() {
+            let (w, h) = (buf.w, buf.h);
+            let doc = Document::from_layers(w, h, 72.0, vec![Layer::raster(t("Ebene 1", "Layer 1"), buf, 0, 0)]);
+            self.add_doc(doc, t("Zwischenablage", "Clipboard").into(), None, t("Einfügen", "Paste"));
+            return;
+        }
+        let center = self.d().and_then(|d| d.view).map(|v| v.center);
+        self.edit(t("Einfügen", "Paste"), |d, _| {
+            let r = d.rect();
+            let (w, h) = (buf.w as i32, buf.h as i32);
+            let inside = at.filter(|(x, y)| !pixelflop_core::buffer::IRect::from_size(*x, *y, buf.w, buf.h).intersect(&r).is_empty());
+            let (x, y) = inside.unwrap_or_else(|| {
+                let c = center.filter(|c| r.contains(c[0] as i32, c[1] as i32) && w < r.w() && h < r.h()).unwrap_or([r.w() as f32 / 2.0, r.h() as f32 / 2.0]);
+                (c[0] as i32 - w / 2, c[1] as i32 - h / 2)
+            });
+            let n = d.next_name(t("Ebene", "Layer"));
+            d.insert_above_active(Layer::raster(n, buf, x, y));
+            d.selection = None;
+            true
+        });
+    }
+
+    // ---- Sicherungen ----
+
+    pub fn offer_recovery(&mut self) {
+        let (v, dirs) = orphans();
+        if v.is_empty() {
+            for d in dirs {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        } else {
+            self.dialog = Some(Dialog::Recovery { files: v, dirs });
+        }
+    }
+    pub fn recover(&mut self, v: Vec<Backup>, dirs: Vec<PathBuf>) {
+        let mut failed = 0;
+        for b in v {
+            match io::open(&b.file) {
+                Ok(o) => {
+                    self.add_doc(o.doc, b.title, b.path, t("Wiederhergestellt", "Recovered"));
+                    if let Some(d) = self.dm() {
+                        // Gilt als ungesichert, bis der Nutzer selbst speichert.
+                        d.saved = Some(u64::MAX);
+                        d.autosaved = u64::MAX;
+                    }
+                }
+                Err(_) => failed += 1,
+            }
+        }
+        if failed > 0 {
+            // Unlesbares bleibt liegen, statt es stillschweigend zu löschen.
+            self.error(t("Nicht alle Sicherungen ließen sich lesen. Die Dateien bleiben erhalten.", "Some backups could not be read. The files are kept."));
+            return;
+        }
+        self.last_autosave = f64::NEG_INFINITY;
+        self.autosave_tick();
+        self.old_backups = dirs;
+    }
+    pub fn autosave_tick(&mut self) {
+        self.update_tick();
+        let now = self.ctx.time();
+        let every = self.set.autosave_minutes as f64 * 60.0;
+        if every <= 0.0 || now - self.last_autosave < every {
+            return;
+        }
+        self.last_autosave = now;
+        self.ctx.request_repaint_after_secs(every as f32 + 1.0);
+        let due: Vec<_> = self.docs.iter().filter(|d| d.dirty() && d.autosaved != d.hist.current().id).map(|d| (d.uid, d.hist.current().id, d.hist.current().doc.clone(), d.title.clone(), d.path.clone())).collect();
+        if due.is_empty() {
+            return;
+        }
+        if self.session.open().is_none() {
+            return;
+        }
+        for (uid, id, doc, title, path) in due {
+            let Some([file, info]) = self.session.files(uid) else { continue };
+            self.spawn(t("Sichere", "Backing up"), move || {
+                let b = Backup { title, path, file: PathBuf::new() };
+                let r = project::encode(&doc).and_then(|d| write_atomic(&file, &d)).and_then(|()| write_atomic(&info, &serde_json::to_vec(&b).unwrap_or_default()));
+                Box::new(move |a: &mut App| {
+                    match (r, a.by_uid(uid)) {
+                        (Ok(()), Some(d)) => d.autosaved = id,
+                        // Inzwischen geschlossen: Sicherung wieder entfernen.
+                        (Ok(()), None) => a.session.forget(uid),
+                        (Err(e), _) => a.error(format!("{} {}", t("Die automatische Sicherung ist fehlgeschlagen.", "The automatic backup failed."), e.message(de()))),
+                    }
+                    if a.docs.iter().all(|d| d.autosaved != u64::MAX) {
+                        for d in std::mem::take(&mut a.old_backups) {
+                            let _ = std::fs::remove_dir_all(d);
+                        }
+                    }
+                })
+            });
+        }
+    }
+}
+
+fn same(a: &PixelBuf, b: &ColorImage) -> bool {
+    // Halbtransparente Farben runden beim Weg über das System, daher mit Spielraum.
+    a.data.chunks_exact(4).zip(b.pixels()).step_by(97).all(|(p, q)| {
+        let q = q.to_srgba_unmultiplied();
+        p[3].abs_diff(q[3]) < 3 && (p[3] < 40 || (0..3).all(|c| p[c].abs_diff(q[c]) < 8))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names() {
+        assert_eq!(stem("Foto.2024.jpg"), "Foto.2024");
+        assert_eq!(stem("Version 1.5"), "Version 1.5");
+        assert_eq!(with_ext("a/b.c".into(), "png"), PathBuf::from("a/b.c.png"));
+        assert_eq!(with_ext("a/b.PNG".into(), "png"), PathBuf::from("a/b.PNG"));
+    }
+}

@@ -1,0 +1,1318 @@
+//! Alle Befehle: Namen, Tastenkürzel, Menüs und Ausführung an einer Stelle.
+
+use crate::app::App;
+use crate::canvas::Act;
+use crate::dialogs::{Dialog, LiveOp, Op};
+use crate::doc::{Doc, Show, Target, full_mask};
+use crate::lang::{de, t};
+use crate::theme::{Theme, tk};
+use crate::tools::{GROUPS, Tool};
+use eframe::egui::*;
+use pixelflop_core::adjust::{Adjustment, Auto, auto_levels, equalize};
+use pixelflop_core::blend::BlendMode;
+use pixelflop_core::buffer::{IRect, Mask};
+use pixelflop_core::document::{Channel, FillSpec, Layer, LayerKind, LayerMask};
+use pixelflop_core::ops::AlignTo;
+use pixelflop_core::{filters, paint, selection, transform};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Modify {
+    Feather,
+    Grow,
+    Shrink,
+    Border,
+    Smooth,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FillKind {
+    Solid,
+    Gradient,
+    Pattern,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Cmd {
+    New, Open, Place, Save, SaveAs, SavePsd, Export, Close, CloseAll, Quit, Recent(usize),
+    Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform,
+    LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs,
+    Adjust(usize), AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights,
+    ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny, FlipH, FlipV, CropSel, Trim, DuplicateDoc,
+    NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, NewGroup, GroupSel, Ungroup, AdjLayer(usize), FillLayer(FillKind),
+    Styles, CopyStyle, PasteStyle, ClearStyle, MaskReveal, MaskHide, MaskDelete, MaskApply, MaskInvert, MaskToggle,
+    Clip, Rasterize, ToSmart, Merge, MergeVisible, Flatten, Stamp, LayerUp, LayerDown, LayerFront, LayerBack,
+    AlignL, AlignCH, AlignR, AlignT, AlignCV, AlignB, DistH, DistV, RenameLayer,
+    SelAll, Deselect, Reselect, Inverse, SelMod(Modify), ColorRange, Refine, SelFromLayer, SelFromMask, SaveSel, LoadSel(usize), QuickMask,
+    LastFilter, Filter(&'static str),
+    ZoomIn, ZoomOut, Fit, Zoom100, Zoom200, Rulers, Grid, Guides, Snap, PixelGrid, NewGuide, ClearGuides, HidePanels, Fullscreen,
+    SetTheme(Theme), German, English,
+    Palette, Shortcuts, CheckUpdate, Website, About,
+}
+
+const C: Modifiers = Modifiers::COMMAND;
+const N: Modifiers = Modifiers::NONE;
+const S: Modifiers = Modifiers::SHIFT;
+fn cs() -> Modifiers {
+    Modifiers::COMMAND | Modifiers::SHIFT
+}
+fn ca() -> Modifiers {
+    Modifiers::COMMAND | Modifiers::ALT
+}
+fn csa() -> Modifiers {
+    cs() | Modifiers::ALT
+}
+
+impl Cmd {
+    pub fn name(self) -> String {
+        use Cmd::*;
+        let s = match self {
+            New => t("Neu …", "New…"),
+            Open => t("Öffnen …", "Open…"),
+            Place => t("Platzieren …", "Place…"),
+            Save => t("Speichern", "Save"),
+            SaveAs => t("Speichern unter …", "Save As…"),
+            SavePsd => t("Kopie als PSD speichern …", "Save a Copy as PSD…"),
+            Export => t("Exportieren als …", "Export As…"),
+            Close => t("Schließen", "Close"),
+            CloseAll => t("Alle schließen", "Close All"),
+            Quit => t("PixelFlop beenden", "Quit PixelFlop"),
+            Recent(_) => t("Zuletzt verwendet", "Open Recent"),
+            Undo => t("Rückgängig", "Undo"),
+            Redo => t("Wiederholen", "Redo"),
+            Cut => t("Ausschneiden", "Cut"),
+            Copy => t("Kopieren", "Copy"),
+            CopyMerged => t("Auf eine Ebene reduziert kopieren", "Copy Merged"),
+            Paste => t("Einfügen", "Paste"),
+            Clear => t("Löschen", "Clear"),
+            Fill => t("Fläche füllen …", "Fill…"),
+            FillFg => t("Mit Vordergrundfarbe füllen", "Fill with Foreground"),
+            FillBg => t("Mit Hintergrundfarbe füllen", "Fill with Background"),
+            StrokeSel => t("Kontur füllen …", "Stroke…"),
+            ContentFill => t("Inhaltsbasiert füllen", "Content-Aware Fill"),
+            Transform => t("Frei transformieren", "Free Transform"),
+            LayerFlipH => t("Ebene horizontal spiegeln", "Flip Layer Horizontal"),
+            LayerFlipV => t("Ebene vertikal spiegeln", "Flip Layer Vertical"),
+            LayerCw => t("Ebene um 90° im Uhrzeigersinn drehen", "Rotate Layer 90° CW"),
+            LayerCcw => t("Ebene um 90° gegen den Uhrzeigersinn drehen", "Rotate Layer 90° CCW"),
+            Layer180 => t("Ebene um 180° drehen", "Rotate Layer 180°"),
+            Prefs => t("Einstellungen …", "Preferences…"),
+            Adjust(i) => {
+                let n = Adjustment::catalog()[i].name(de());
+                return if i == INVERT { n.into() } else { format!("{n} …") };
+            }
+            AutoTone => t("Auto-Farbton", "Auto Tone"),
+            AutoContrast => t("Auto-Kontrast", "Auto Contrast"),
+            AutoColor => t("Auto-Farbe", "Auto Color"),
+            Equalize => t("Tonwertangleichung", "Equalize"),
+            ShadowsHighlights => t("Tiefen/Lichter …", "Shadows/Highlights…"),
+            ImageSize => t("Bildgröße …", "Image Size…"),
+            CanvasSize => t("Arbeitsfläche …", "Canvas Size…"),
+            RotCw => t("90° im Uhrzeigersinn", "90° Clockwise"),
+            RotCcw => t("90° gegen den Uhrzeigersinn", "90° Counter Clockwise"),
+            Rot180 => t("180°", "180°"),
+            RotAny => t("Eigener Winkel …", "Arbitrary…"),
+            FlipH => t("Horizontal spiegeln", "Flip Horizontal"),
+            FlipV => t("Vertikal spiegeln", "Flip Vertical"),
+            CropSel => t("Auf Auswahl freistellen", "Crop to Selection"),
+            Trim => t("Transparente Ränder entfernen", "Trim Transparent Edges"),
+            DuplicateDoc => t("Bild duplizieren", "Duplicate Image"),
+            NewLayer => t("Neue Ebene", "New Layer"),
+            ViaCopy => t("Ebene durch Kopie", "Layer via Copy"),
+            ViaCut => t("Ebene durch Ausschneiden", "Layer via Cut"),
+            DupLayer => t("Ebene duplizieren", "Duplicate Layer"),
+            DelLayer => t("Ebene löschen", "Delete Layer"),
+            NewGroup => t("Neue Gruppe", "New Group"),
+            GroupSel => t("Ebenen gruppieren", "Group Layers"),
+            Ungroup => t("Gruppierung aufheben", "Ungroup Layers"),
+            AdjLayer(i) => return Adjustment::catalog()[i].name(de()).into(),
+            FillLayer(FillKind::Solid) => t("Farbfläche", "Solid Color"),
+            FillLayer(FillKind::Gradient) => t("Verlauf", "Gradient"),
+            FillLayer(FillKind::Pattern) => t("Muster", "Pattern"),
+            Styles => t("Ebenenstil …", "Layer Style…"),
+            CopyStyle => t("Ebenenstil kopieren", "Copy Layer Style"),
+            PasteStyle => t("Ebenenstil einfügen", "Paste Layer Style"),
+            ClearStyle => t("Ebenenstil löschen", "Clear Layer Style"),
+            MaskReveal => t("Maske hinzufügen: einblenden", "Add Mask: Reveal"),
+            MaskHide => t("Maske hinzufügen: ausblenden", "Add Mask: Hide"),
+            MaskDelete => t("Maske löschen", "Delete Mask"),
+            MaskApply => t("Maske anwenden", "Apply Mask"),
+            MaskInvert => t("Maske umkehren", "Invert Mask"),
+            MaskToggle => t("Maske aktivieren/deaktivieren", "Enable/Disable Mask"),
+            Clip => t("Schnittmaske erstellen/aufheben", "Create/Release Clipping Mask"),
+            Rasterize => t("Rastern", "Rasterize"),
+            ToSmart => t("In Smartobjekt konvertieren", "Convert to Smart Object"),
+            Merge => t("Nach unten zusammenfügen", "Merge Down"),
+            MergeVisible => t("Sichtbare zusammenfügen", "Merge Visible"),
+            Flatten => t("Auf Hintergrundebene reduzieren", "Flatten Image"),
+            Stamp => t("Sichtbare auf neue Ebene stempeln", "Stamp Visible"),
+            LayerUp => t("Schrittweise nach vorne", "Bring Forward"),
+            LayerDown => t("Schrittweise nach hinten", "Send Backward"),
+            LayerFront => t("In den Vordergrund", "Bring to Front"),
+            LayerBack => t("In den Hintergrund", "Send to Back"),
+            AlignL => t("Linke Kanten", "Left Edges"),
+            AlignCH => t("Horizontale Mitten", "Horizontal Centers"),
+            AlignR => t("Rechte Kanten", "Right Edges"),
+            AlignT => t("Obere Kanten", "Top Edges"),
+            AlignCV => t("Vertikale Mitten", "Vertical Centers"),
+            AlignB => t("Untere Kanten", "Bottom Edges"),
+            DistH => t("Horizontal verteilen", "Distribute Horizontally"),
+            DistV => t("Vertikal verteilen", "Distribute Vertically"),
+            RenameLayer => t("Ebene umbenennen", "Rename Layer"),
+            SelAll => t("Alles auswählen", "Select All"),
+            Deselect => t("Auswahl aufheben", "Deselect"),
+            Reselect => t("Erneut auswählen", "Reselect"),
+            Inverse => t("Auswahl umkehren", "Inverse"),
+            SelMod(Modify::Feather) => t("Weiche Kante …", "Feather…"),
+            SelMod(Modify::Grow) => t("Erweitern …", "Expand…"),
+            SelMod(Modify::Shrink) => t("Verkleinern …", "Contract…"),
+            SelMod(Modify::Border) => t("Rand …", "Border…"),
+            SelMod(Modify::Smooth) => t("Abrunden …", "Smooth…"),
+            ColorRange => t("Farbbereich …", "Color Range…"),
+            Refine => t("Kante verfeinern …", "Refine Edge…"),
+            SelFromLayer => t("Aus Ebeneninhalt", "From Layer Contents"),
+            SelFromMask => t("Aus Ebenenmaske", "From Layer Mask"),
+            SaveSel => t("Auswahl als Kanal speichern", "Save Selection as Channel"),
+            LoadSel(_) => t("Auswahl laden", "Load Selection"),
+            QuickMask => t("Im Maskierungsmodus bearbeiten", "Edit in Quick Mask Mode"),
+            LastFilter => t("Letzter Filter", "Last Filter"),
+            Filter(id) => return filters::find(id).map_or(String::new(), |f| format!("{}{}", if de() { f.de } else { f.en }, if f.params.is_empty() { "" } else { " …" })),
+            ZoomIn => t("Einzoomen", "Zoom In"),
+            ZoomOut => t("Auszoomen", "Zoom Out"),
+            Fit => t("Ganzes Bild", "Fit on Screen"),
+            Zoom100 => "100 %",
+            Zoom200 => "200 %",
+            Rulers => t("Lineale", "Rulers"),
+            Grid => t("Raster", "Grid"),
+            Guides => t("Hilfslinien", "Guides"),
+            Snap => t("Ausrichten", "Snap"),
+            PixelGrid => t("Pixelraster", "Pixel Grid"),
+            NewGuide => t("Neue Hilfslinie …", "New Guide…"),
+            ClearGuides => t("Hilfslinien löschen", "Clear Guides"),
+            HidePanels => t("Paneele ein-/ausblenden", "Show/Hide Panels"),
+            Fullscreen => t("Vollbild", "Full Screen"),
+            SetTheme(th) => return format!("{} {}", t("Theme", "Theme"), th.name()),
+            German => "Deutsch",
+            English => "English",
+            Palette => t("Befehl suchen …", "Find Command…"),
+            Shortcuts => t("Tastenkürzel", "Keyboard Shortcuts"),
+            CheckUpdate => t("Nach Updates suchen …", "Check for Updates…"),
+            Website => t("PixelFlop auf GitHub", "PixelFlop on GitHub"),
+            About => t("Über PixelFlop", "About PixelFlop"),
+        };
+        s.into()
+    }
+
+    pub fn shortcut(self) -> Option<(Modifiers, Key)> {
+        use Cmd::*;
+        Some(match self {
+            New => (C, Key::N),
+            Open => (C, Key::O),
+            Save => (C, Key::S),
+            SaveAs => (cs(), Key::S),
+            Export => (csa(), Key::S),
+            Close => (C, Key::W),
+            CloseAll => (ca(), Key::W),
+            Quit => (C, Key::Q),
+            Undo => (C, Key::Z),
+            Redo => (cs(), Key::Z),
+            Cut => (C, Key::X),
+            Copy => (C, Key::C),
+            CopyMerged => (cs(), Key::C),
+            Paste => (C, Key::V),
+            Clear => (N, Key::Delete),
+            Fill => (S, Key::F5),
+            FillFg => (Modifiers::ALT, Key::Backspace),
+            FillBg => (C, Key::Backspace),
+            Transform => (C, Key::T),
+            Prefs => (C, Key::K),
+            Adjust(LEVELS) => (C, Key::L),
+            Adjust(CURVES) => (C, Key::M),
+            Adjust(HUE) => (C, Key::U),
+            Adjust(BALANCE) => (C, Key::B),
+            Adjust(BW) => (csa(), Key::B),
+            Adjust(INVERT) => (C, Key::I),
+            AutoTone => (cs(), Key::L),
+            AutoContrast => (csa(), Key::L),
+            AutoColor => (cs(), Key::B),
+            ImageSize => (ca(), Key::I),
+            CanvasSize => (ca(), Key::C),
+            NewLayer => (cs(), Key::N),
+            ViaCopy => (C, Key::J),
+            ViaCut => (cs(), Key::J),
+            GroupSel => (C, Key::G),
+            Ungroup => (cs(), Key::G),
+            Clip => (ca(), Key::G),
+            Merge => (C, Key::E),
+            MergeVisible => (cs(), Key::E),
+            Stamp => (csa(), Key::E),
+            LayerUp => (C, Key::CloseBracket),
+            LayerDown => (C, Key::OpenBracket),
+            LayerFront => (cs(), Key::CloseBracket),
+            LayerBack => (cs(), Key::OpenBracket),
+            SelAll => (C, Key::A),
+            Deselect => (C, Key::D),
+            Reselect => (cs(), Key::D),
+            Inverse => (cs(), Key::I),
+            Refine => (ca(), Key::R),
+            SelMod(Modify::Feather) => (S, Key::F6),
+            QuickMask => (N, Key::Q),
+            LastFilter => (ca(), Key::F),
+            ZoomIn => (C, Key::Plus),
+            ZoomOut => (C, Key::Minus),
+            Fit => (C, Key::Num0),
+            Zoom100 => (C, Key::Num1),
+            Rulers => (C, Key::R),
+            Grid => (C, Key::Quote),
+            Guides => (C, Key::Semicolon),
+            Snap => (cs(), Key::Semicolon),
+            HidePanels => (N, Key::Tab),
+            Fullscreen => (N, Key::F),
+            Palette => (C, Key::F),
+            Shortcuts => (N, Key::F1),
+            _ => return None,
+        })
+    }
+    pub fn shortcut_text(self) -> String {
+        self.shortcut().map_or(String::new(), |(m, k)| keys_text(m, k))
+    }
+
+    /// Alle Befehle ohne Platzhalter, für Suche und Kürzelübersicht.
+    pub fn all() -> Vec<Cmd> {
+        use Cmd::*;
+        let mut v = vec![
+            New, Open, Place, Save, SaveAs, SavePsd, Export, Close, CloseAll, Quit, Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform,
+            LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs, AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights, ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny,
+            FlipH, FlipV, CropSel, Trim, DuplicateDoc, NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, NewGroup, GroupSel, Ungroup, FillLayer(FillKind::Solid), FillLayer(FillKind::Gradient),
+            FillLayer(FillKind::Pattern), Styles, CopyStyle, PasteStyle, ClearStyle, MaskReveal, MaskHide, MaskDelete, MaskApply, MaskInvert, MaskToggle, Clip, Rasterize, ToSmart, Merge,
+            MergeVisible, Flatten, Stamp, LayerUp, LayerDown, LayerFront, LayerBack, AlignL, AlignCH, AlignR, AlignT, AlignCV, AlignB, DistH, DistV, RenameLayer, SelAll, Deselect, Reselect,
+            Inverse, SelMod(Modify::Feather), SelMod(Modify::Grow), SelMod(Modify::Shrink), SelMod(Modify::Border), SelMod(Modify::Smooth), ColorRange, Refine, SelFromLayer, SelFromMask,
+            SaveSel, QuickMask, LastFilter, ZoomIn, ZoomOut, Fit, Zoom100, Zoom200, Rulers, Grid, Guides, Snap, PixelGrid, NewGuide, ClearGuides, HidePanels, Fullscreen, German, English,
+            Palette, Shortcuts, CheckUpdate, Website, About,
+        ];
+        v.extend((0..Adjustment::catalog().len()).map(Adjust));
+        v.extend(Theme::ALL.map(SetTheme));
+        v.extend(filters::FILTERS.iter().map(|f| Filter(f.id)));
+        v
+    }
+    pub fn needs_doc(self) -> bool {
+        use Cmd::*;
+        !matches!(self, New | Open | Quit | Recent(_) | Prefs | Paste | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | German | English | Palette | Shortcuts | CheckUpdate | Website | About)
+    }
+}
+
+// Plätze in Adjustment::catalog().
+const LEVELS: usize = 1;
+const CURVES: usize = 2;
+const HUE: usize = 5;
+const BALANCE: usize = 6;
+const BW: usize = 7;
+const LOOKUP: usize = 10;
+const INVERT: usize = 11;
+
+pub fn keys_text(m: Modifiers, k: Key) -> String {
+    let mac = cfg!(target_os = "macos");
+    let mut s = String::new();
+    if mac {
+        for (on, c) in [(m.ctrl && !m.command, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.command, "⌘")] {
+            if on {
+                s += c;
+            }
+        }
+    } else {
+        for (on, c) in [(m.command || m.ctrl, t("Strg+", "Ctrl+")), (m.alt, "Alt+"), (m.shift, t("Umschalt+", "Shift+"))] {
+            if on {
+                s += c;
+            }
+        }
+    }
+    s + match k {
+        Key::Plus => "+",
+        Key::Minus => "−",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        Key::Quote => "'",
+        Key::Semicolon => ";",
+        Key::Backspace => if mac { "⌫" } else { t("Rücktaste", "Backspace") },
+        Key::Delete => t("Entf", "Del"),
+        Key::Tab => "Tab",
+        k => k.name(),
+    }
+}
+
+impl App {
+    /// Tastenkürzel, sofern kein Dialog offen ist.
+    pub fn shortcuts(&mut self, ctx: &Context) {
+        if self.dialog.is_some() || ctx.any_popup_open() {
+            return;
+        }
+        let typing = ctx.text_edit_focused();
+        let events = ctx.input(|i| i.events.clone());
+        for e in events {
+            match e {
+                Event::Copy if !typing => self.run(Cmd::Copy),
+                Event::Cut if !typing => self.run(Cmd::Cut),
+                Event::Paste(_) if !typing => self.paste(None),
+                Event::PasteImage(i) if !typing => self.paste(Some(i)),
+                Event::Key { key, pressed: true, modifiers, repeat, .. } => self.key(ctx, key, modifiers, repeat, typing),
+                _ => {}
+            }
+        }
+    }
+
+    fn key(&mut self, ctx: &Context, key: Key, m: Modifiers, repeat: bool, typing: bool) {
+        // Beim Tippen gehören nur Dateibefehle uns.
+        if typing && !(m.command && matches!(key, Key::S | Key::N | Key::O | Key::W | Key::Q)) {
+            return;
+        }
+        if self.canvas_key(key, m) {
+            return;
+        }
+        let key = if key == Key::Equals { Key::Plus } else { key };
+        let hit = Cmd::all().into_iter().find(|c| c.shortcut().is_some_and(|(cm, k)| k == key && cm.command == m.command && cm.alt == m.alt && (cm.shift == m.shift || k == Key::Plus)));
+        if let Some(c) = hit {
+            let again = matches!(c, Cmd::Undo | Cmd::Redo | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::LayerUp | Cmd::LayerDown);
+            if !repeat || again {
+                self.run(c);
+            }
+            return;
+        }
+        if m.command {
+            return;
+        }
+        match key {
+            Key::X => std::mem::swap(&mut self.fg, &mut self.bg),
+            Key::D => (self.fg, self.bg) = ([0, 0, 0, 255], [255; 4]),
+            Key::OpenBracket | Key::CloseBracket | Key::OpenCurlyBracket | Key::CloseCurlyBracket if self.tool.has_brush() => {
+                let up = matches!(key, Key::CloseBracket | Key::CloseCurlyBracket);
+                let b = self.opt.brush_mut(self.tool);
+                if m.shift {
+                    b.hardness = (b.hardness + if up { 0.25 } else { -0.25 }).clamp(0.0, 1.0);
+                } else {
+                    let step = if b.size < 10.0 { 1.0 } else if b.size < 50.0 { 5.0 } else if b.size < 200.0 { 10.0 } else { 50.0 };
+                    b.size = (b.size + if up { step } else { -step }).clamp(1.0, 3000.0);
+                }
+            }
+            Key::Backspace => self.run(Cmd::Clear),
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
+                let s = if m.shift { 10 } else { 1 };
+                let d = match key {
+                    Key::ArrowLeft => (-s, 0),
+                    Key::ArrowRight => (s, 0),
+                    Key::ArrowUp => (0, -s),
+                    _ => (0, s),
+                };
+                self.nudge(d.0, d.1);
+            }
+            _ => {
+                if let Some(n) = digit(key) {
+                    if !repeat {
+                        self.type_opacity(n, ctx.time());
+                    }
+                } else if !m.alt {
+                    self.tool_key(key.name(), m.shift);
+                }
+            }
+        }
+    }
+
+    fn tool_key(&mut self, key: &str, cycle: bool) {
+        let Some(gi) = GROUPS.iter().position(|g| g.iter().any(|x| x.key() == key)) else { return };
+        let g: Vec<Tool> = GROUPS[gi].iter().copied().filter(|x| x.key() == key).collect();
+        let last = self.group.get(&gi).copied().filter(|x| g.contains(x)).unwrap_or(g[0]);
+        let next = if cycle && g.contains(&self.tool) { g[(g.iter().position(|x| *x == self.tool).unwrap_or(0) + 1) % g.len()] } else { last };
+        self.set_tool(next);
+    }
+
+    /// Zifferntasten stellen die Deckkraft ein, zwei schnell hintereinander auf ein Prozent genau.
+    fn type_opacity(&mut self, n: u32, now: f64) {
+        let id = Id::unique("opacity-digits");
+        let last: Option<(u32, f64)> = self.ctx.data(|d| d.get_temp(id));
+        let v = match last {
+            Some((a, at)) if now - at < 0.6 => (a * 10 + n) as f32 / 100.0,
+            _ if n == 0 => 1.0,
+            _ => n as f32 / 10.0,
+        };
+        self.ctx.data_mut(|d| d.insert_temp(id, (n, now)));
+        if self.tool.paints() {
+            self.opt.brush_mut(self.tool).opacity = v.max(0.01);
+        } else if matches!(self.tool, Tool::Gradient | Tool::Bucket) {
+            self.opt.fill_opacity = v.max(0.01);
+        } else {
+            self.tweak(t("Deckkraft", "Opacity"), |d| {
+                if let Some(l) = d.active_mut() {
+                    l.opacity = v;
+                }
+            });
+        }
+    }
+
+    pub fn run(&mut self, c: Cmd) {
+        use Cmd::*;
+        if c.needs_doc() && self.d().is_none() {
+            return;
+        }
+        // Befehle, die nur die Ansicht betreffen, lassen laufende Modi in Ruhe.
+        let quiet = matches!(c, ZoomIn | ZoomOut | Fit | Zoom100 | Zoom200 | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | German | English);
+        if !quiet {
+            if let (Undo, Some(_)) = (c, &self.xf) {
+                self.cancel_transform();
+                return;
+            }
+            self.finish_modes();
+            self.act = Act::None;
+        }
+        let name = c.name();
+        let name = name.trim_end_matches(['…', ' ']).to_string();
+        let (fg, bg) = (self.fg, self.bg);
+        match c {
+            New => self.dialog = Some(Dialog::new_doc(self)),
+            Open => self.open_dialog(),
+            Place => self.place_dialog(),
+            Save => {
+                self.save(self.cur, false);
+            }
+            SaveAs => {
+                self.save(self.cur, true);
+            }
+            SavePsd => self.save_psd_copy(),
+            Export => self.dialog = Some(Dialog::export(self)),
+            Close => self.close(self.cur),
+            CloseAll => self.close_all(false),
+            Quit => self.close_all(true),
+            Recent(i) => {
+                if let Some(p) = self.set.recent.get(i).cloned() {
+                    self.open_path(p);
+                }
+            }
+            Undo | Redo => {
+                if let Some(d) = self.dm() {
+                    let p = d.hist.pos;
+                    if c == Undo && d.hist.can_undo() {
+                        d.goto(p - 1);
+                    } else if c == Redo && d.hist.can_redo() {
+                        d.goto(p + 1);
+                    }
+                }
+            }
+            Cut => {
+                self.copy(false);
+                self.clear_target(&name);
+            }
+            Copy => self.copy(false),
+            CopyMerged => self.copy(true),
+            Paste => {
+                // Holt die Zwischenablage über das Betriebssystem; die Antwort kommt als Ereignis.
+                if self.clip.is_some() && !cfg!(any(target_os = "macos", windows, target_os = "linux")) {
+                    self.paste(None);
+                } else {
+                    self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                }
+            }
+            Clear => self.clear_target(&name),
+            Fill => self.dialog = Some(Dialog::Fill { what: 0, color: fg, opacity: 1.0 }),
+            FillFg => self.fill_target(&name, fg, 1.0),
+            FillBg => self.fill_target(&name, bg, 1.0),
+            StrokeSel => self.dialog = Some(Dialog::Stroke { width: 4.0, color: fg, pos: 2 }),
+            ContentFill => self.content_fill(),
+            Transform => self.start_transform(),
+            LayerFlipH => self.turn_layer([-1.0, 0.0, 0.0, 1.0], &name),
+            LayerFlipV => self.turn_layer([1.0, 0.0, 0.0, -1.0], &name),
+            LayerCw => self.turn_layer([0.0, 1.0, -1.0, 0.0], &name),
+            LayerCcw => self.turn_layer([0.0, -1.0, 1.0, 0.0], &name),
+            Layer180 => self.turn_layer([-1.0, 0.0, 0.0, -1.0], &name),
+            Prefs => self.dialog = Some(Dialog::Prefs),
+            Adjust(i) => {
+                let a = Adjustment::catalog().swap_remove(i);
+                if i == INVERT {
+                    self.adjust_target(&name, &a);
+                } else {
+                    self.open_live(Op::Adjust(a));
+                }
+            }
+            AutoTone | AutoContrast | AutoColor | Equalize => {
+                let mode = match c {
+                    AutoTone => Some(Auto::Tone),
+                    AutoContrast => Some(Auto::Contrast),
+                    AutoColor => Some(Auto::Color),
+                    _ => None,
+                };
+                self.edit_pixels(&name, |d, _| {
+                    let Some(l) = d.active_layer().filter(|l| l.is_raster()) else { return false };
+                    let sel = d.selection.as_ref().map(|s| s.crop(l.rect(), 0));
+                    let a = match mode {
+                        Some(m) => auto_levels(&l.pixels, sel.as_ref(), m),
+                        None => equalize(&l.pixels, sel.as_ref()),
+                    };
+                    d.adjust_active(&a)
+                });
+            }
+            ShadowsHighlights => self.open_live(Op::ShadowsHighlights([35.0, 0.0, 30.0])),
+            ImageSize => self.dialog = Dialog::image_size(self),
+            CanvasSize => self.dialog = Dialog::canvas_size(self),
+            RotCw | RotCcw | Rot180 => {
+                let n = match c {
+                    RotCw => 1,
+                    Rot180 => 2,
+                    _ => 3,
+                };
+                self.edit(&name, |d, _| {
+                    d.rotate_quarter(n);
+                    true
+                });
+                self.refit(n % 2 == 1);
+            }
+            RotAny => self.dialog = Some(Dialog::Rotate { deg: 0.0 }),
+            FlipH | FlipV => {
+                self.edit(&name, |d, _| {
+                    d.flip(c == FlipH);
+                    true
+                });
+            }
+            CropSel | Trim => {
+                let Some(d) = self.d() else { return };
+                let r = if c == CropSel {
+                    if d.doc.selection.is_none() { IRect::EMPTY } else { d.doc.selection_bounds() }
+                } else {
+                    d.comp.flatten(&d.doc).content_bounds()
+                };
+                if r.is_empty() {
+                    self.toast(if c == CropSel { t("Es ist nichts ausgewählt.", "Nothing is selected.") } else { t("Das Bild ist leer.", "The image is empty.") });
+                    return;
+                }
+                self.edit(&name, |d, _| {
+                    d.set_canvas(r, false);
+                    d.selection = None;
+                    true
+                });
+                self.refit(true);
+            }
+            DuplicateDoc => {
+                if let Some(d) = self.d() {
+                    let title = format!("{} {}", d.title.trim_end_matches(".pixelflop"), t("Kopie", "copy"));
+                    let n = Doc::new(d.doc.clone(), title, None, &name, self.set.history_steps);
+                    self.docs.push(n);
+                    self.cur = self.docs.len() - 1;
+                }
+            }
+            NewLayer => {
+                self.edit(&name, |d, _| {
+                    let n = d.next_name(t("Ebene", "Layer"));
+                    let mut l = Layer::raster(n, pixelflop_core::buffer::PixelBuf::new(0, 0), 0, 0);
+                    l.clip = false;
+                    d.insert_above_active(l);
+                    true
+                });
+            }
+            ViaCopy | ViaCut => {
+                self.edit(&name, |d, _| {
+                    let n = match d.active_layer() {
+                        Some(l) if d.selection.is_none() => format!("{} {}", l.name, t("Kopie", "copy")),
+                        _ => d.next_name(t("Ebene", "Layer")),
+                    };
+                    d.layer_via(c == ViaCut, &n)
+                });
+            }
+            DupLayer => {
+                self.edit(&name, |d, _| {
+                    let ids = d.selected_roots();
+                    let mut new = vec![];
+                    for id in ids {
+                        let Some(mut l) = d.layer(id).map(Layer::duplicate) else { continue };
+                        l.name = format!("{} {}", l.name, t("Kopie", "copy"));
+                        d.active = id;
+                        new.push(d.insert_above_active(l));
+                    }
+                    if let Some(l) = new.last() {
+                        d.active = *l;
+                    }
+                    d.selected = new;
+                    !d.selected.is_empty()
+                });
+            }
+            DelLayer => {
+                let ok = self.edit(&name, |d, _| {
+                    let ids = d.selected_roots();
+                    if ids.len() >= d.layers.len() && ids.iter().all(|i| d.layers.iter().any(|l| l.id == *i)) {
+                        return false;
+                    }
+                    for i in &ids {
+                        d.remove_layer(*i);
+                    }
+                    !ids.is_empty()
+                });
+                if !ok {
+                    self.toast(t("Die letzte Ebene bleibt erhalten.", "The last layer has to stay."));
+                }
+            }
+            NewGroup => {
+                self.edit(&name, |d, _| {
+                    let n = d.next_name(t("Gruppe", "Group"));
+                    d.insert_above_active(Layer::group(n, vec![]));
+                    true
+                });
+            }
+            GroupSel => {
+                self.edit(&name, |d, _| {
+                    let n = d.next_name(t("Gruppe", "Group"));
+                    d.group_selected(&n).is_some()
+                });
+            }
+            Ungroup => {
+                self.edit(&name, |d, _| d.ungroup(d.active));
+            }
+            AdjLayer(i) => {
+                let a = Adjustment::catalog().swap_remove(i);
+                self.add_masked(&name, LayerKind::Adjustment(a));
+            }
+            FillLayer(k) => {
+                let def = pixelflop_core::document::LayerStyle::default();
+                let f = match k {
+                    FillKind::Solid => FillSpec::Solid(fg),
+                    FillKind::Gradient => def.gradient.fill,
+                    FillKind::Pattern => FillSpec::Pattern { kind: 0, a: fg, b: bg, size: 24.0 },
+                };
+                self.add_masked(&name, LayerKind::Fill(f));
+            }
+            Styles => self.dialog = Dialog::style(self),
+            CopyStyle => {
+                self.style_clip = self.d().and_then(|d| d.doc.active_layer()).and_then(|l| l.style.clone());
+                if self.style_clip.is_none() {
+                    self.toast(t("Diese Ebene hat keinen Stil.", "This layer has no style."));
+                }
+            }
+            PasteStyle | ClearStyle => {
+                let s = if c == PasteStyle { self.style_clip.clone() } else { None };
+                if c == PasteStyle && s.is_none() {
+                    self.toast(t("Es ist kein Ebenenstil kopiert.", "No layer style has been copied."));
+                    return;
+                }
+                self.edit(&name, |d, _| {
+                    for id in d.selected.clone() {
+                        if let Some(l) = d.layer_mut(id) {
+                            l.style = s.clone();
+                        }
+                    }
+                    true
+                });
+            }
+            MaskReveal | MaskHide => {
+                if self.edit(&name, |d, _| d.mask_from_selection(c == MaskReveal)) {
+                    if let Some(d) = self.dm() {
+                        d.target = Target::Mask;
+                    }
+                }
+            }
+            MaskDelete | MaskInvert | MaskToggle => {
+                self.edit(&name, |d, _| {
+                    let Some(l) = d.active_mut() else { return false };
+                    match (c, &mut l.mask) {
+                        (MaskDelete, m @ Some(_)) => *m = None,
+                        (MaskInvert, Some(m)) => {
+                            Arc::make_mut(&mut m.data).invert();
+                            m.outside = 255 - m.outside;
+                        }
+                        (MaskToggle, Some(m)) => m.enabled = !m.enabled,
+                        _ => return false,
+                    }
+                    true
+                });
+            }
+            MaskApply => {
+                self.edit(&name, |d, _| d.apply_mask());
+            }
+            Clip => {
+                self.edit(&name, |d, _| {
+                    let bottom = d.path_of(d.active).and_then(|p| p.last().copied()) == Some(0);
+                    let Some(l) = d.active_mut() else { return false };
+                    if bottom && !l.clip {
+                        return false;
+                    }
+                    l.clip = !l.clip;
+                    true
+                });
+            }
+            Rasterize => {
+                self.edit(&name, |d, cp| {
+                    let Some(l) = d.active_layer() else { return false };
+                    if l.is_raster() || matches!(l.kind, LayerKind::Adjustment(_)) {
+                        return false;
+                    }
+                    if l.is_group() {
+                        return d.merge(cp);
+                    }
+                    if matches!(l.kind, LayerKind::Fill(_)) {
+                        // Füllebenen haben keine eigenen Pixel, sie werden einmal ausgerechnet.
+                        let mut one = l.clone();
+                        (one.opacity, one.fill, one.visible, one.clip, one.mask, one.style, one.blend) = (1.0, 1.0, true, false, None, None, BlendMode::Normal);
+                        let p = cp.render_layers(d, &[one], d.rect());
+                        let Some(l) = d.active_mut() else { return false };
+                        l.kind = LayerKind::Raster;
+                        l.pixels = Arc::new(p);
+                        (l.x, l.y) = (0, 0);
+                        return true;
+                    }
+                    if let Some(l) = d.active_mut() {
+                        l.rasterize();
+                    }
+                    true
+                });
+            }
+            ToSmart => {
+                self.edit(&name, |d, cp| d.to_smart(cp));
+            }
+            Merge => {
+                self.edit(&name, |d, cp| d.merge(cp));
+            }
+            MergeVisible => {
+                self.edit(&name, |d, cp| {
+                    d.merge_visible(cp, t("Zusammengefügt", "Merged"));
+                    true
+                });
+            }
+            Flatten => {
+                self.edit(&name, |d, cp| {
+                    d.flatten(cp, t("Hintergrund", "Background"));
+                    true
+                });
+            }
+            Stamp => {
+                self.edit(&name, |d, cp| {
+                    d.stamp_visible(cp, t("Sichtbar", "Visible"));
+                    true
+                });
+            }
+            LayerUp | LayerDown => {
+                self.edit(&name, |d, _| d.reorder(d.active, c == LayerUp));
+            }
+            LayerFront | LayerBack => {
+                self.edit(&name, |d, _| {
+                    let mut any = false;
+                    while d.reorder(d.active, c == LayerFront) {
+                        any = true;
+                    }
+                    any
+                });
+            }
+            AlignL | AlignCH | AlignR | AlignT | AlignCV | AlignB => {
+                let to = match c {
+                    AlignL => AlignTo::Left,
+                    AlignCH => AlignTo::CenterH,
+                    AlignR => AlignTo::Right,
+                    AlignT => AlignTo::Top,
+                    AlignCV => AlignTo::CenterV,
+                    _ => AlignTo::Bottom,
+                };
+                self.edit(&name, |d, _| d.align(to));
+            }
+            DistH | DistV => {
+                if !self.edit(&name, |d, _| d.distribute(c == DistH)) {
+                    self.toast(t("Zum Verteilen mindestens drei Ebenen markieren.", "Select at least three layers to distribute."));
+                }
+            }
+            RenameLayer => {
+                if let Some(l) = self.d().and_then(|d| d.doc.active_layer()) {
+                    self.ui.rename = Some((l.id, l.name.clone(), true));
+                }
+            }
+            SelAll => {
+                self.edit(&name, |d, _| {
+                    d.selection = Some(Arc::new(Mask::new(d.width, d.height, 255)));
+                    true
+                });
+            }
+            Deselect => {
+                self.edit(&name, |d, _| d.selection.take().is_some());
+            }
+            Reselect => {
+                let old = self.d().and_then(|d| d.hist.entries[..=d.hist.pos].iter().rev().find_map(|e| e.doc.selection.clone()).filter(|s| s.w == d.doc.width && s.h == d.doc.height));
+                self.edit(&name, |d, _| {
+                    let ok = old.is_some() && d.selection.is_none();
+                    if ok {
+                        d.selection = old;
+                    }
+                    ok
+                });
+            }
+            Inverse => {
+                self.edit(&name, |d, _| {
+                    let mut m = full_mask(d);
+                    m.invert();
+                    d.selection = (!m.is_blank()).then(|| Arc::new(m));
+                    true
+                });
+            }
+            SelMod(m) => {
+                if self.need_selection() {
+                    self.dialog = Some(Dialog::Modify { kind: m, px: if m == Modify::Border { 10.0 } else { 5.0 } });
+                }
+            }
+            ColorRange => self.dialog = Dialog::color_range(self),
+            Refine => {
+                if self.need_selection() {
+                    self.dialog = Dialog::refine(self);
+                }
+            }
+            SelFromLayer | SelFromMask => {
+                let ok = self.edit(&name, |d, _| {
+                    let Some(m) = layer_selection(d, d.active, c == SelFromMask) else { return false };
+                    d.selection = Some(Arc::new(m));
+                    true
+                });
+                if !ok {
+                    self.toast(t("Daraus ergibt sich keine Auswahl.", "That gives no selection."));
+                }
+            }
+            SaveSel => {
+                if self.need_selection() {
+                    self.edit(&name, |d, _| {
+                        let Some(s) = d.selection.clone() else { return false };
+                        let n = format!("Alpha {}", d.channels.len() + 1);
+                        d.channels.push(Channel { name: n, data: s });
+                        true
+                    });
+                }
+            }
+            LoadSel(i) => {
+                self.edit(&name, |d, _| {
+                    let Some(m) = d.channels.get(i).map(|c| c.data.clone()) else { return false };
+                    d.selection = (!m.is_blank()).then_some(m);
+                    true
+                });
+            }
+            QuickMask => {
+                if let Some(d) = self.dm() {
+                    d.quick = !d.quick;
+                    if d.quick {
+                        if d.doc.selection.is_none() {
+                            d.doc.selection = Some(Arc::new(Mask::new(d.doc.width, d.doc.height, 255)));
+                        }
+                    } else if d.doc.selection.as_ref().is_some_and(|s| s.data.iter().all(|v| *v == 255)) {
+                        d.doc.selection = None;
+                    }
+                    d.forget_ants();
+                    d.retexture();
+                    let on = d.quick;
+                    if on {
+                        self.toast(t("Maskierungsmodus: Schwarz maskiert, Weiß wählt aus. Q beendet.", "Quick mask: black masks, white selects. Q exits."));
+                    }
+                }
+            }
+            LastFilter => match self.last_filter.clone() {
+                Some((id, v)) => {
+                    let n = filters::find(&id).map_or("", |f| if de() { f.de } else { f.en });
+                    self.apply_live(Op::Filter { id, v }, n.into());
+                }
+                None => self.toast(t("Es wurde noch kein Filter benutzt.", "No filter has been used yet.")),
+            },
+            Filter(id) => {
+                let Some(f) = filters::find(id) else { return };
+                let op = Op::Filter { id: id.into(), v: filters::defaults(f) };
+                if f.params.is_empty() {
+                    self.last_filter = Some((id.into(), vec![]));
+                    self.apply_live(op, name);
+                } else {
+                    self.open_live(op);
+                }
+            }
+            ZoomIn => self.zoom_step(true),
+            ZoomOut => self.zoom_step(false),
+            Fit => self.refit(true),
+            Zoom100 => self.zoom_to(1.0, None),
+            Zoom200 => self.zoom_to(2.0, None),
+            Rulers => self.set.rulers = !self.set.rulers,
+            Grid => self.set.grid = !self.set.grid,
+            Guides => self.set.guides = !self.set.guides,
+            Snap => self.set.snap = !self.set.snap,
+            PixelGrid => self.set.pixel_grid = !self.set.pixel_grid,
+            NewGuide => self.dialog = Some(Dialog::Guide { horizontal: false, pos: 0.0 }),
+            ClearGuides => {
+                self.edit(&name, |d, _| {
+                    let any = !d.guides_h.is_empty() || !d.guides_v.is_empty();
+                    d.guides_h.clear();
+                    d.guides_v.clear();
+                    any
+                });
+            }
+            HidePanels => self.ui.panels_hidden = !self.ui.panels_hidden,
+            Fullscreen => {
+                let on = self.ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
+            }
+            SetTheme(th) => self.set_theme(th),
+            German | English => {
+                crate::lang::set_german(c == German);
+                self.set.german = Some(c == German);
+                self.set.save();
+            }
+            Palette => self.dialog = Some(Dialog::Palette { q: String::new(), sel: 0 }),
+            Shortcuts => self.dialog = Some(Dialog::Shortcuts),
+            CheckUpdate => self.check_updates(true),
+            Website => self.ctx.open_url(OpenUrl::new_tab(format!("https://github.com/{}", pixelflop_update::REPO))),
+            About => self.dialog = Some(Dialog::About),
+        }
+    }
+
+    fn need_selection(&mut self) -> bool {
+        let ok = self.d().is_some_and(|d| d.doc.selection.is_some());
+        if !ok {
+            self.toast(t("Dafür braucht es zuerst eine Auswahl.", "This needs a selection first."));
+        }
+        ok
+    }
+    /// Neue Einstellungs- oder Füllebene; eine bestehende Auswahl wird zur Maske.
+    fn add_masked(&mut self, name: &str, kind: LayerKind) {
+        self.edit(name, |d, _| {
+            let mut l = Layer::new(name, kind);
+            let mut m = LayerMask::new(match d.selection.take() {
+                Some(s) => (*s).clone(),
+                None => Mask::new(d.width, d.height, 255),
+            });
+            m.outside = if m.data.data.iter().all(|v| *v == 255) { 255 } else { 0 };
+            l.mask = Some(m);
+            d.insert_above_active(l);
+            true
+        });
+        if let Some(d) = self.dm() {
+            d.target = Target::Mask;
+        }
+        self.ui.tabs[1] = 0;
+    }
+
+    pub fn open_live(&mut self, op: Op) {
+        let mask = self.d().is_some_and(|d| d.target == Target::Mask && d.doc.active_layer().is_some_and(|l| l.mask.is_some()));
+        let ok = mask || self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| !l.lock_pixels && (l.is_raster() && l.pixels.w > 0 || matches!((&op, &l.kind), (Op::Filter { .. }, LayerKind::Smart(_)))));
+        // Renderfilter wie Wolken funktionieren auch auf leeren Ebenen.
+        let render = matches!(&op, Op::Filter { id, .. } if filters::find(id).is_some_and(|f| f.group == filters::Group::Render)) && self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| l.is_raster());
+        if !ok && !render {
+            self.explain_pixels();
+            return;
+        }
+        self.dialog = Some(Dialog::Live(Box::new(LiveOp::new(op, self))));
+    }
+
+    /// Korrektur auf die aktive Ebene oder, wenn gewählt, auf ihre Maske.
+    fn adjust_target(&mut self, name: &str, a: &Adjustment) {
+        if self.masking() {
+            self.edit_mask(name, |m| *m = Mask::from_luma(&pixelflop_core::adjust::apply_to_pixels(&m.to_pixels(), a)));
+        } else {
+            self.edit_pixels(name, |d, _| d.adjust_active(a));
+        }
+    }
+    /// Wird gerade eine Maske bemalt (Ebenenmaske oder Maskierungsmodus)?
+    pub fn masking(&self) -> bool {
+        self.d().is_some_and(|d| d.quick || d.target == Target::Mask && d.doc.active_layer().is_some_and(|l| l.mask.is_some()))
+    }
+    fn edit_mask(&mut self, name: &str, f: impl FnOnce(&mut Mask)) {
+        let quick = self.d().is_some_and(|d| d.quick);
+        self.edit(name, |d, _| {
+            if quick {
+                let mut m = full_mask(d);
+                f(&mut m);
+                d.selection = Some(Arc::new(m));
+                return true;
+            }
+            let Some(m) = d.active_mut().and_then(|l| l.mask.as_mut()) else { return false };
+            f(Arc::make_mut(&mut m.data));
+            true
+        });
+    }
+    pub fn fill_target(&mut self, name: &str, color: [u8; 4], opacity: f32) {
+        if self.masking() {
+            let v = pixelflop_core::buffer::luma(color[0], color[1], color[2]);
+            let quick = self.d().is_some_and(|d| d.quick);
+            let sel = self.d().and_then(|d| if quick { None } else { d.doc.selection.clone() });
+            let off = self.d().and_then(|d| d.doc.active_layer()?.mask.as_ref().map(|m| (m.x, m.y))).unwrap_or((0, 0));
+            self.edit_mask(name, |m| {
+                let w = m.w.max(1) as usize;
+                for (i, p) in m.data.iter_mut().enumerate() {
+                    let a = sel.as_ref().map_or(1.0, |s| s.get((i % w) as i32 + off.0, (i / w) as i32 + off.1) as f32 / 255.0) * opacity;
+                    *p = (*p as f32 + (v as f32 - *p as f32) * a + 0.5) as u8;
+                }
+            });
+            return;
+        }
+        // Formen und Text werden umgefärbt statt gefüllt.
+        let recolor = self.d().and_then(|d| d.doc.active_layer()).is_some_and(|l| matches!(l.kind, LayerKind::Text(_) | LayerKind::Shape(_) | LayerKind::Fill(FillSpec::Solid(_))));
+        if recolor {
+            self.edit(name, |d, _| {
+                let Some(l) = d.active_mut() else { return false };
+                match &mut l.kind {
+                    LayerKind::Text(s) => s.color = color,
+                    LayerKind::Shape(s) => s.fill = Some(FillSpec::Solid(color)),
+                    LayerKind::Fill(f) => *f = FillSpec::Solid(color),
+                    _ => return false,
+                }
+                l.rerender();
+                true
+            });
+            return;
+        }
+        self.edit_pixels(name, |d, _| d.fill_active(color, opacity));
+    }
+    fn clear_target(&mut self, name: &str) {
+        if self.masking() {
+            self.fill_target(name, [0, 0, 0, 255], 1.0);
+            return;
+        }
+        let has_sel = self.d().is_some_and(|d| d.doc.selection.is_some());
+        if !has_sel {
+            // Ohne Auswahl ist die Ebene selbst gemeint.
+            self.run(Cmd::DelLayer);
+            return;
+        }
+        self.edit_pixels(name, |d, _| d.clear_pixels());
+    }
+    fn content_fill(&mut self) {
+        if !self.need_selection() {
+            return;
+        }
+        let Some(d) = self.d() else { return };
+        let (uid, id, doc) = (d.uid, d.hist.current().id, d.doc.clone());
+        let ok = doc.active_layer().is_some_and(|l| l.is_raster() && !l.lock_pixels && l.pixels.w > 0);
+        if !ok {
+            self.explain_pixels();
+            return;
+        }
+        let label = t("Inhaltsbasiert füllen", "Content-Aware Fill");
+        self.spawn(label, move || {
+            let mut n = doc;
+            let Some(sel) = n.selection.clone() else { return Box::new(|_| {}) };
+            if let Some(l) = n.active_mut() {
+                // Etwas über den Rand hinaus, sonst bleibt ein Saum stehen.
+                let m = selection::grow(&sel.crop(l.rect(), 0), 2.0);
+                l.pixels = Arc::new(paint::content_aware(&l.pixels, &m));
+            }
+            Box::new(move |a: &mut App| a.replace_doc(uid, id, n, label))
+        });
+    }
+    /// Übernimmt ein im Hintergrund berechnetes Dokument, falls sich inzwischen nichts geändert hat.
+    pub fn replace_doc(&mut self, uid: u64, id: u64, n: pixelflop_core::document::Document, name: &str) {
+        let Some(d) = self.by_uid(uid) else { return };
+        if d.hist.current().id != id {
+            self.toast(t("Das Bild wurde inzwischen geändert, das Ergebnis wurde verworfen.", "The image changed meanwhile, the result was discarded."));
+            return;
+        }
+        d.preview = None;
+        d.doc = n;
+        d.commit(name);
+        d.touch_all();
+    }
+
+    fn turn_layer(&mut self, m: [f32; 4], name: &str) {
+        self.edit(name, |d, _| {
+            let ids = d.selected_roots();
+            let b = ids.iter().filter_map(|i| d.layer(*i)).fold(IRect::EMPTY, |r, l| r.union(&l.content_bounds()));
+            if b.is_empty() {
+                return false;
+            }
+            let (cx, cy) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+            // Bei Vierteldrehungen auf ganze Pixel legen, damit nichts unscharf wird.
+            let snap = if m[0] == 0.0 && (b.w() + b.h()) % 2 == 1 { 0.5 } else { 0.0 };
+            let h = transform::affine([m[0], m[1], m[2], m[3], cx - m[0] * cx - m[2] * cy + snap, cy - m[1] * cx - m[3] * cy + snap]);
+            for i in ids {
+                if let Some(l) = d.layer_mut(i) {
+                    transform::transform_layer(l, &h);
+                }
+            }
+            true
+        });
+    }
+
+    pub fn menu_bar(&mut self, ui: &mut Ui) {
+        use Cmd::*;
+        let mut go = None;
+        let has = self.d().is_some();
+        let toggled = |c: Cmd, s: &App| match c {
+            Rulers => Some(s.set.rulers),
+            Grid => Some(s.set.grid),
+            Guides => Some(s.set.guides),
+            Snap => Some(s.set.snap),
+            PixelGrid => Some(s.set.pixel_grid),
+            QuickMask => Some(s.d().is_some_and(|d| d.quick)),
+            SetTheme(x) => Some(s.set.theme == x),
+            German => Some(de()),
+            English => Some(!de()),
+            _ => None,
+        };
+        let wide = |ui: &mut Ui| ui.set_min_width(220.0);
+        let cat = Adjustment::catalog().len();
+        MenuBar::new().ui(ui, |ui| {
+            ui.menu_button(t("Datei", "File"), |ui| {
+                wide(ui);
+                menu_item(ui, New, has, None, &mut go);
+                menu_item(ui, Open, has, None, &mut go);
+                let names: Vec<String> = self.set.recent.iter().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())).collect();
+                ui.add_enabled_ui(!names.is_empty(), |ui| {
+                    ui.menu_button(t("Zuletzt verwendet", "Open Recent"), |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            if ui.add(Button::new(n).wrap_mode(TextWrapMode::Extend)).clicked() {
+                                go = Some(Recent(i));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, has, None, &mut go);
+                item(ui, Place);
+                ui.separator();
+                for c in [Save, SaveAs, SavePsd, Export] {
+                    item(ui, c);
+                }
+                ui.separator();
+                for c in [Close, CloseAll] {
+                    item(ui, c);
+                }
+                ui.separator();
+                item(ui, Quit);
+            });
+            let me = &*self;
+            let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, has, toggled(c, me), &mut go);
+            macro_rules! items {
+                ($ui:expr, $($c:expr),* $(,)?) => {{ $(item($ui, $c);)* }};
+            }
+            ui.menu_button(t("Bearbeiten", "Edit"), |ui| {
+                wide(ui);
+                items!(ui, Undo, Redo);
+                ui.separator();
+                items!(ui, Cut, Copy, CopyMerged, Paste, Clear);
+                ui.separator();
+                items!(ui, Fill, FillFg, FillBg, ContentFill, StrokeSel);
+                ui.separator();
+                items!(ui, Transform);
+                ui.menu_button(t("Transformieren", "Transform"), |ui| items!(ui, LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180));
+                ui.separator();
+                items!(ui, Palette, Prefs);
+            });
+            ui.menu_button(t("Bild", "Image"), |ui| {
+                wide(ui);
+                ui.menu_button(t("Korrekturen", "Adjustments"), |ui| {
+                    wide(ui);
+                    for i in 0..cat {
+                        item(ui, Adjust(i));
+                        if matches!(i, 4 | LOOKUP) {
+                            ui.separator();
+                        }
+                    }
+                    ui.separator();
+                    items!(ui, ShadowsHighlights, Equalize);
+                });
+                items!(ui, AutoTone, AutoContrast, AutoColor);
+                ui.separator();
+                items!(ui, ImageSize, CanvasSize);
+                ui.menu_button(t("Bilddrehung", "Image Rotation"), |ui| items!(ui, RotCw, RotCcw, Rot180, RotAny, FlipH, FlipV));
+                items!(ui, CropSel, Trim);
+                ui.separator();
+                items!(ui, DuplicateDoc);
+            });
+            ui.menu_button(t("Ebene", "Layer"), |ui| {
+                wide(ui);
+                items!(ui, NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, RenameLayer);
+                ui.separator();
+                ui.menu_button(t("Neue Einstellungsebene", "New Adjustment Layer"), |ui| {
+                    for i in 0..cat {
+                        item(ui, AdjLayer(i));
+                    }
+                });
+                ui.menu_button(t("Neue Füllebene", "New Fill Layer"), |ui| items!(ui, FillLayer(FillKind::Solid), FillLayer(FillKind::Gradient), FillLayer(FillKind::Pattern)));
+                ui.menu_button(t("Ebenenstil", "Layer Style"), |ui| items!(ui, Styles, CopyStyle, PasteStyle, ClearStyle));
+                ui.menu_button(t("Ebenenmaske", "Layer Mask"), |ui| items!(ui, MaskReveal, MaskHide, MaskApply, MaskInvert, MaskToggle, MaskDelete));
+                items!(ui, Clip);
+                ui.separator();
+                items!(ui, ToSmart, Rasterize);
+                ui.separator();
+                items!(ui, NewGroup, GroupSel, Ungroup);
+                ui.menu_button(t("Anordnen", "Arrange"), |ui| items!(ui, LayerFront, LayerUp, LayerDown, LayerBack));
+                ui.menu_button(t("Ausrichten", "Align"), |ui| items!(ui, AlignL, AlignCH, AlignR, AlignT, AlignCV, AlignB, DistH, DistV));
+                ui.separator();
+                items!(ui, Merge, MergeVisible, Stamp, Flatten);
+            });
+            ui.menu_button(t("Auswahl", "Select"), |ui| {
+                wide(ui);
+                items!(ui, SelAll, Deselect, Reselect, Inverse);
+                ui.separator();
+                items!(ui, ColorRange, SelFromLayer, SelFromMask);
+                ui.separator();
+                items!(ui, Refine);
+                ui.menu_button(t("Auswahl verändern", "Modify"), |ui| items!(ui, SelMod(Modify::Feather), SelMod(Modify::Grow), SelMod(Modify::Shrink), SelMod(Modify::Smooth), SelMod(Modify::Border)));
+                items!(ui, QuickMask, SaveSel);
+            });
+            ui.menu_button(t("Filter", "Filter"), |ui| {
+                wide(ui);
+                items!(ui, LastFilter);
+                ui.separator();
+                for g in filters::Group::ALL {
+                    ui.menu_button(g.name(de()), |ui| {
+                        for f in filters::FILTERS.iter().filter(|f| f.group == g) {
+                            item(ui, Filter(f.id));
+                        }
+                    });
+                }
+            });
+            ui.menu_button(t("Ansicht", "View"), |ui| {
+                wide(ui);
+                items!(ui, ZoomIn, ZoomOut, Fit, Zoom100, Zoom200);
+                ui.separator();
+                items!(ui, Rulers, Grid, PixelGrid, Guides, Snap, NewGuide, ClearGuides);
+                ui.separator();
+                items!(ui, HidePanels, Fullscreen);
+                ui.separator();
+                ui.menu_button(t("Theme", "Theme"), |ui| {
+                    for th in Theme::ALL {
+                        item(ui, SetTheme(th));
+                    }
+                });
+                ui.menu_button(t("Sprache", "Language"), |ui| items!(ui, German, English));
+            });
+            ui.menu_button(t("Hilfe", "Help"), |ui| {
+                wide(ui);
+                items!(ui, Palette, Shortcuts);
+                ui.separator();
+                items!(ui, CheckUpdate, Website, About);
+            });
+        });
+        if let Some(c) = go {
+            self.run(c);
+        }
+    }
+
+    /// Zeigt einen Kanal, eine Maske oder wieder das Bild.
+    pub fn show(&mut self, s: Show) {
+        if let Some(d) = self.dm() {
+            d.show = if d.show == s { Show::Image } else { s };
+            d.retexture();
+        }
+    }
+}
+
+fn menu_item(ui: &mut Ui, c: Cmd, has: bool, mark: Option<bool>, go: &mut Option<Cmd>) {
+    let mut b = Button::new(c.name()).wrap_mode(TextWrapMode::Extend);
+    let k = c.shortcut_text();
+    if mark == Some(true) {
+        b = b.selected(true);
+    }
+    if !k.is_empty() {
+        b = b.shortcut_text(RichText::new(k).color(tk().muted));
+    }
+    if ui.add_enabled(has || !c.needs_doc(), b).clicked() {
+        *go = Some(c);
+        ui.close();
+    }
+}
+
+fn digit(k: Key) -> Option<u32> {
+    use Key::*;
+    [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9].iter().position(|x| *x == k).map(|i| i as u32)
+}
+
+/// Auswahl aus Deckkraft oder Maske einer Ebene.
+pub fn layer_selection(d: &pixelflop_core::document::Document, id: u64, mask: bool) -> Option<Mask> {
+    let l = d.layer(id)?;
+    let mut m = Mask::new(d.width, d.height, 0);
+    for y in 0..d.height as i32 {
+        for x in 0..d.width as i32 {
+            let v = if mask { l.mask.as_ref()?.at(x, y) } else { l.pixels.get(x - l.x, y - l.y)[3] };
+            m.data[(y as u32 * d.width + x as u32) as usize] = v;
+        }
+    }
+    (!m.is_blank()).then_some(m)
+}
