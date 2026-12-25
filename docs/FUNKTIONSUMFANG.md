@@ -168,6 +168,26 @@ Die Rechtschreibprüfung nutzt Hunspell-Wörterbücher, die auf dem Rechner lieg
 | Prüfen | Krümmung, Zebrastreifen, Schwerpunkt, Zugänglichkeit |
 | Stände | Vergleich und Verlauf in der Projektdatei |
 
+### Seit 0.2.8: Technische Zeichnungen
+
+| Bereich | Umfang |
+|---|---|
+| Ansichten | Vorn, hinten, links, rechts, oben, unten, schräg oder wie die 3D-Ansicht; abgeleitete Ansichten bleiben in einer Flucht |
+| Schnitte und Einzelheiten | Gerade, gestufte und halbe Schnitte mit Schraffur, vergrößerte Ausschnitte |
+| Maße | Länge, Abstand, Durchmesser, Halbmesser, Winkel; Zusätze, Hilfsmaße, Abmaße und Passungen; automatisch oder von Hand |
+| Zeichen | Mittellinien, Oberflächen, acht Nahtarten, 14 Form- und Lagetoleranzen, Bezüge, Hinweise, Positionsnummern |
+| Blatt | Papiergrößen und eigene Maße, Rahmen mit Feldern, Schriftfeld, Stückliste, Vorlagen, mehrere Blätter je Modell |
+| Ausgabe | PDF mit allen Blättern, DXF mit Ebenen, SVG |
+
+### Seit 0.2.8: Bildbearbeitung und Programm
+
+| Bereich | Umfang |
+|---|---|
+| PSD, PSB, TIFF | Einstellungsebenen, Füllebenen, Muster und Ebenenstile bleiben bearbeitbar |
+| Monitorprofil | Vom System oder selbst gewählt |
+| macOS | Öffnen aus dem Finder, Menüleiste, Stiftdruck |
+| Erweiterungen | Eigene Befehle und 3D-Bausteine als `.pfext`, siehe [Erweiterungen schreiben](ERWEITERUNGEN.md) |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
@@ -186,7 +206,7 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 
 ## Fehlt oder ungeprüft
 
-- 3D: Es gibt noch keine technischen Zeichnungen.
+- 3D: Zeichnungen sind als PDF und SVG mit anderen Anzeigeprogrammen angesehen, DXF durch Zurücklesen geprüft, noch nicht in vielen CAD-Programmen.
 - 3D: Geschlossene Ringe aus Gelenken, etwa ein Viergelenk, nähert PixelFlop schrittweise an. Geht eine Stellung nicht auf, steht ein Hinweis am Gelenk.
 - 3D: Beim Lesen von STEP werden Flächen zu feinen Netzen. Die Schritte, aus denen ein Teil in einem anderen Programm entstand, stehen nicht in der Datei. Frei geformte Flächen schreibt PixelFlop als viele kleine Ebenen.
 - 3D: STL und 3MF sind durch Zurücklesen geprüft, noch nicht mit einem echten Druck oder allen Druckprogrammen.
@@ -195,7 +215,8 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 - Programme zum Daraufziehen sind als Ablauf geprüft, noch nicht auf allen drei Systemen gestartet. Sie brauchen das installierte PixelFlop.
 - Die Zeitleiste kennt Einzelbilder, keine Videoebenen.
 - Fremde Vorgabedateien sind mit selbst erzeugten Dateien nach den öffentlichen Formatbeschreibungen geprüft, noch nicht mit vielen echten Sammlungen. Sehr alte Verlaufsdateien (GRD vor Version 5) gehen nicht.
-- Einstellungsebenen stehen in PSD-Dateien nur im zusammengerechneten Bild.
+- Einstellungsebenen und Ebenenstile in PSD sind nach der öffentlichen Formatbeschreibung geschrieben und durch Zurücklesen geprüft. Was sich nicht übertragen lässt, meldet PixelFlop.
+- Das Monitorprofil ist unter Windows und Linux noch nicht an echten Geräten geprüft, mit Wayland gibt es keine Umrechnung. Stiftdruck auf dem Mac ist noch nicht mit einem echten Stift geprüft.
 - OpenRaster, XCF, Krita und PDN sind nicht mit den Ursprungsprogrammen gegengeprüft.
 - Die RAW-Entwicklung ist mit einer selbst erzeugten DNG-Datei geprüft, noch nicht mit Dateien verschiedener Kameras.
 - Die Anbindung der Modelle ist mit einem nachgebauten Dienst geprüft, noch nicht mit echten Zugängen aller Anbieter.
@@ -204,8 +225,6 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 
 ## Bekannte Grenzen je System
 
-- **macOS:** Doppelklick auf eine Datei im Finder öffnet sie nicht in PixelFlop, weil die Fensterbibliothek das Ereignis nicht
-  weiterreicht. Öffnen über das Menü und Ziehen ins Fenster gehen. Stiftdruck wird nicht ausgewertet. Die Menüs sitzen im Fenster.
 - **Linux mit Wayland:** Dateien ins Fenster zu ziehen funktioniert dort nicht (winit 0.30).
 - Der Arbeitspfad gehört nicht zum Protokoll.
 

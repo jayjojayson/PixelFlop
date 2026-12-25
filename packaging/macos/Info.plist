@@ -13,6 +13,66 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>@VERSION@</string>
   <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>PixelFlop-Bild</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>io.github.jayjojayson.pixelflop.image</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>PixelFlop-3D-Modell</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>io.github.jayjojayson.pixelflop.model</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>PixelFlop-Erweiterung</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>io.github.jayjojayson.pixelflop.extension</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Bild</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key><array><string>psd</string><string>psb</string><string>ora</string><string>kra</string><string>xcf</string><string>pdn</string><string>png</string><string>jpg</string><string>jpeg</string><string>jfif</string><string>webp</string><string>tif</string><string>tiff</string><string>bmp</string><string>gif</string><string>ico</string><string>tga</string><string>qoi</string><string>pnm</string><string>pbm</string><string>pgm</string><string>ppm</string><string>hdr</string><string>exr</string><string>dds</string><string>ff</string><string>svg</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Kamera-Rohdaten</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key><array><string>dng</string><string>cr2</string><string>cr3</string><string>crw</string><string>nef</string><string>nrw</string><string>arw</string><string>srf</string><string>sr2</string><string>raf</string><string>rw2</string><string>orf</string><string>ori</string><string>pef</string><string>srw</string><string>raw</string><string>rwl</string><string>3fr</string><string>fff</string><string>iiq</string><string>erf</string><string>mef</string><string>mos</string><string>mrw</string><string>dcr</string><string>dcs</string><string>kdc</string><string>x3f</string><string>ari</string><string>crm</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>3D-Modell</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key><array><string>stl</string><string>3mf</string><string>obj</string><string>step</string><string>stp</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.jayjojayson.pixelflop.image</string>
+      <key>UTTypeDescription</key><string>PixelFlop-Bild</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>pixelflop</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.jayjojayson.pixelflop.model</string>
+      <key>UTTypeDescription</key><string>PixelFlop-3D-Modell</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>pixelflop3d</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.jayjojayson.pixelflop.extension</string>
+      <key>UTTypeDescription</key><string>PixelFlop-Erweiterung</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>pfext</string></array></dict>
+    </dict>
+  </array>
   <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>

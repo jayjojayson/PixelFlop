@@ -72,6 +72,7 @@ pub struct App {
     pub act: Act,
     /// Der 3D-Bereich mit seinen offenen Modellen.
     pub cad: crate::cad::Cad,
+    pub sys: crate::system::System,
     pub xf: Option<Transform>,
     pub crop: Option<Crop>,
     pub warp: Option<crate::forms::WarpMode>,
@@ -152,6 +153,7 @@ impl App {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let (tx, rx) = channel();
         let (fg, bg) = (set.fg, set.bg);
+        crate::ext::load(&set.ext_off);
         App {
             ctx: ctx.clone(),
             set,
@@ -164,6 +166,7 @@ impl App {
             bg,
             act: Act::None,
             cad: Default::default(),
+            sys: Default::default(),
             xf: None,
             crop: None,
             warp: None,
@@ -477,6 +480,7 @@ impl eframe::App for App {
         crate::panels::color::begin(self.d().map(|d| &d.doc.color));
         self.shortcuts(&ctx);
         self.layout(ui);
+        self.system_tick(ui);
         self.assist_ui(&ctx);
         self.typeset_ui(&ctx);
         self.dialogs(&ctx);

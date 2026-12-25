@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Jan"]
@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 pixelflop-core = { path = "crates/pixelflop-core" }
 pixelflop-cad = { path = "crates/pixelflop-cad" }
+pixelflop-sys = { path = "crates/pixelflop-sys" }
 pixelflop-update = { path = "crates/pixelflop-update" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

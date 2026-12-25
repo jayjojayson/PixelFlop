@@ -1,5 +1,6 @@
 //! Werkzeuge für Assistent, Skripte und MCP: Modelle bauen, beschreiben, ansehen und ausgeben.
 
+use super::paper::Edits;
 use super::{Mode, png};
 use crate::app::App;
 use crate::files::file_name;
@@ -26,9 +27,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const NAMES: [&str; 22] = [
+pub const NAMES: [&str; 26] = [
     "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "check_model", "to_relief", "undo_model", "save_model", "close_model",
-    "set_component", "add_joint", "set_joint", "parts_list", "set_variant", "render_model", "save_animation",
+    "set_component", "add_joint", "set_joint", "parts_list", "set_variant", "render_model", "save_animation", "add_drawing", "describe_drawing", "view_drawing", "edit_drawing",
 ];
 
 #[derive(Deserialize, Default)]
@@ -90,6 +91,12 @@ struct Args {
     seconds: Option<f64>,
     swing: bool,
     fps: Option<u32>,
+    drawing: Option<u32>,
+    setup: Option<Value>,
+    table: Option<bool>,
+    views: Vec<Value>,
+    marks: Vec<Value>,
+    auto: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,6 +205,7 @@ const FEATURES: &str = r#"[
     {"type": "gear", "kind": "inner", "m": 2, "z": 40, "width": 8},
     {"type": "pulley", "on": "xy", "at": [0, 0, 0], "belt": "gt2", "z": 20, "width": 7, "flange": 1, "bore": 5, "play": 0.1},
     {"type": "splined", "on": "xy", "at": [0, 0, 0], "n": 6, "inner": 16, "outer": 20, "b": 4, "len": 40, "op": "new"},
+    {"type": "brick", "code": "//@ name: Clip\n//@ brick: clip | Clip\n//@ param: d | Cable | 6.0 | 1..40 | mm\nfn clip(p) { tube(p.d + 4, p.d, 10) - box(p.d * 0.7, 20, 30).move(0, 10, -10) }", "part": "clip", "values": {"d": 8}, "on": "xy", "at": [0, 0, 0], "op": "new"},
     {"type": "grid", "sketch": 3, "cell": "hex", "size": 8, "wall": 1.6, "border": 2, "whole": false, "depth": null},
     {"type": "combine", "target": [2, 0], "tools": [[3, 0]], "op": "join"},
     {"type": "split", "bodies": [[2, 0]], "by": "xz"},
@@ -464,7 +472,9 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
     if matches!(d.mode, Mode::Form(_) | Mode::Sketch(_)) {
         return Err("The user is editing a sketch or a step in this model. It has to be finished first.".into());
     }
-    d.mode = Mode::Idle;
+    if !matches!(d.mode, Mode::Sheet(_)) {
+        d.mode = Mode::Idle;
+    }
     let label = |k: &Kind| super::form::kind_name(k).to_string();
     match name {
         "describe_model" => return describe(app, a.details).map(Out::Json),
@@ -747,9 +757,51 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
         }
         "save_model" => {
             let p = target(a.path, a.overwrite)?;
-            let b = encode(d, &pixelflop_core::io::extension(&p), a.body.as_slice())?;
+            let b = encode(d, &pixelflop_core::io::extension(&p), a.body.as_slice(), a.drawing)?;
             write_atomic(&p, &b).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
             return Ok(Out::Json(json!({"saved": p.display().to_string(), "bytes": b.len()})));
+        }
+        "add_drawing" => {
+            if d.bodies().is_empty() {
+                return Err("There is no body to draw yet.".into());
+            }
+            let base = app.set.sheet.clone().unwrap_or_default();
+            let (set, scale) = match a.setup {
+                Some(v) => {
+                    let own = v.get("scale").is_some();
+                    let s = super::paper::setup_in(&base, v)?;
+                    let k = own.then_some(s.scale);
+                    (s, k)
+                }
+                None => (base, None),
+            };
+            let id = super::paper::sheet_new(d, &set, scale);
+            let auto = a.auto.unwrap_or_else(|| ["sizes", "center_lines", "holes"].map(String::from).to_vec());
+            let r = super::paper::sheet_change(d, id, Edits { name: a.name, table: a.table, auto, ..Default::default() });
+            if let Err(e) = r {
+                super::paper::sheet_gone(d, id);
+                return Err(e);
+            }
+            app.ctx.request_repaint();
+            return super::paper::sheet_json(&app.cad.docs[i], id).map(Out::Json);
+        }
+        "describe_drawing" => return super::paper::sheet_json(d, a.drawing.unwrap_or_default()).map(Out::Json),
+        "view_drawing" => {
+            let b = super::paper::encode(d, &[a.drawing.unwrap_or_default()], "svg").map_err(|_| "There is no drawing with this number.")?;
+            let b = flat::render_svg(&b, Some(a.max_size.unwrap_or(1600).clamp(64, 4096) as f32)).map_err(|e| msg(e.message(de())).to_string())?;
+            let b = flat::encode(&b, &Default::default(), &flat::ExportOptions { format: flat::Format::Png, ..Default::default() }).map_err(|e| msg(e.message(de())).to_string())?;
+            return Ok(Out::Image(b));
+        }
+        "edit_drawing" => {
+            let id = a.drawing.unwrap_or_default();
+            app.ctx.request_repaint();
+            if a.delete {
+                super::paper::sheet_json(d, id)?;
+                super::paper::sheet_gone(d, id);
+                return Ok(Out::Json(json!({"deleted": id})));
+            }
+            super::paper::sheet_change(d, id, Edits { name: a.name, setup: a.setup, table: a.table, views: a.views, marks: a.marks, auto: a.auto.unwrap_or_default() })?;
+            return super::paper::sheet_json(d, id).map(Out::Json);
         }
         "close_model" => {
             app.cad_drop(i);
@@ -794,7 +846,7 @@ pub fn is_model(p: &Path) -> bool {
 }
 /// Endungen, die sich schreiben lassen.
 pub fn writes() -> Vec<&'static str> {
-    [&[cad_io::EXT][..], &cad_io::OUT, &["dxf", "svg"]].concat()
+    [&[cad_io::EXT][..], &cad_io::OUT, &["dxf", "svg", "pdf"]].concat()
 }
 /// Öffnet eine 3D-Datei und wartet darauf. `true`, wenn das Netz Lücken hatte.
 pub fn open(app: &mut App, p: &Path) -> Res<bool> {
@@ -810,9 +862,16 @@ pub fn open(app: &mut App, p: &Path) -> Res<bool> {
     Ok(fixed)
 }
 /// Inhalt einer Datei nach ihrer Endung: eigenes Format, Netz oder Skizze.
-pub fn encode(d: &super::CadDoc, ext: &str, only: &[BodyId]) -> Res<Vec<u8>> {
+pub fn encode(d: &super::CadDoc, ext: &str, only: &[BodyId], drawing: Option<u32>) -> Res<Vec<u8>> {
     if ext == cad_io::EXT {
         return cad_io::save(&d.to_save(), d.thumb()).map_err(say);
+    }
+    let sheets: Vec<u32> = d.design.model.sheets.iter().map(|s| s.id).filter(|i| drawing.is_none_or(|x| x == *i)).collect();
+    if ext == "pdf" || matches!(ext, "dxf" | "svg") && drawing != Some(0) && (drawing.is_some() || !sheets.is_empty()) {
+        if sheets.is_empty() {
+            return Err(t("Es gibt noch keine Zeichnung.", "There is no drawing yet.").into());
+        }
+        return super::paper::encode(d, &sheets, ext).map_err(say);
     }
     if matches!(ext, "dxf" | "svg") {
         let st = d.design.state();
@@ -929,6 +988,7 @@ pub fn describe(app: &App, details: bool) -> Res<Value> {
     let variants: Vec<Value> = g.model.variants.iter().enumerate().map(|(i, v)| json!({"name": v.name, "values": v.values, "current": g.model.variant() == Some(i)})).collect();
     Ok(json!({
         "components": comps, "joints": joints, "variants": variants,
+        "drawings": g.model.sheets.iter().map(|s| json!({"drawing": s.id, "name": s.name, "views": s.views.len()})).collect::<Vec<_>>(),
         "model": d.uid, "name": d.title, "units": "mm", "size": if b.is_empty() { Value::Null } else { json!(r3(b.size())) }, "parameters": params, "steps": steps, "bodies": bodies,
         "unsaved_changes": d.dirty(), "can_undo": g.can_undo().is_some(),
     }))

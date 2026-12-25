@@ -80,6 +80,9 @@ pub fn hidden(c: Cmd) -> bool {
 }
 /// Trennlinie, die weder doppelt noch ganz oben steht, wenn Menüpunkte fehlen.
 pub fn line(ui: &mut Ui) {
+    if crate::system::recording() {
+        return crate::system::note_line();
+    }
     let id = Id::unique("menu-line");
     let y = ui.cursor().top();
     let last: Option<(LayerId, f32)> = ui.data(|d| d.get_temp(id));

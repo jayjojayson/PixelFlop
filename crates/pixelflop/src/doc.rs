@@ -203,7 +203,7 @@ impl Tiles {
             }
         }
     }
-    /// Rechnet Veraltetes neu. Das Zwischenbild ist fertig für den Bildschirm: 8 Bit sRGB.
+    /// Rechnet Veraltetes neu. Das Zwischenbild ist fertig für den Bildschirm: 8 Bit im Profil des Monitors, sonst sRGB.
     fn compose(&mut self, r: IRect, doc: &Document, c: &Compositor, show: Show, proof: &Proof) {
         let cells = self.cells(r);
         let need = cells.iter().fold(IRect::EMPTY, |a, i| if self.stale[*i].is_empty() { a } else if a.is_empty() { self.stale[*i] } else { a.union(&self.stale[*i]) });
@@ -212,7 +212,7 @@ impl Tiles {
         }
         let b = match show {
             Show::Color(ch) => plate(&c.preview(doc, need), ch),
-            _ => c.view(doc, need, proof),
+            _ => c.view(doc, need, &Proof { screen: crate::system::screen(), ..proof.clone() }),
         };
         self.comp.blit(&b, need.x0, need.y0);
         for i in cells {
@@ -381,7 +381,7 @@ impl Doc {
         }
     }
     pub fn proof(&self) -> Proof {
-        Proof { target: self.proofing.then(|| self.proof_for.0.clone()), intent: self.proof_for.1, gamut: self.gamut, exposure: self.exposure, vision: self.vision }
+        Proof { target: self.proofing.then(|| self.proof_for.0.clone()), intent: self.proof_for.1, gamut: self.gamut, exposure: self.exposure, vision: self.vision, screen: None }
     }
     /// Wird gerade ein Graubild statt der Ebene bemalt?
     pub fn grey(&self) -> Option<Grey> {

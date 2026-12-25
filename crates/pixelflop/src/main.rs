@@ -31,12 +31,15 @@ fn main() -> eframe::Result {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = &mut opts;
+    pixelflop_sys::listen();
     eframe::run_native(
         "PixelFlop",
         opts,
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx, Settings::load());
             app.use_gpu(cc.wgpu_render_state.as_ref());
+            let ctx = cc.egui_ctx.clone();
+            pixelflop_sys::on_event(move || ctx.request_repaint());
             app.start(files);
             Ok(Box::new(app))
         }),

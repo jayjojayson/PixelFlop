@@ -481,6 +481,9 @@ impl App {
         if self.m().is_none() {
             return;
         }
+        if matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_))) {
+            return self.sheet_view(ui, &resp, whole);
+        }
         let mut card = self.cad.card.take();
         let fast = self.set.gpu;
         let Some(d) = self.mm() else { return };
@@ -891,7 +894,8 @@ impl App {
             let key = if key == Key::Equals { Key::Plus } else { key };
             // Tasten ohne Zusatz gehören zuerst den Werkzeugen des 3D-Bereichs.
             let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
-            let c = CadCmd::ALL.iter().copied().find(|c| c.shortcut() == Some(key) && c.draws() == sketching && self.cad_shows(*c));
+            let paper = matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_)));
+            let c = CadCmd::ALL.iter().copied().find(|c| c.shortcut() == Some(key) && c.draws() == sketching && (c.paper() == paper || c == &CadCmd::Drawing) && self.cad_shows(*c));
             if let Some(c) = c.filter(|_| !m.command && !m.alt && !m.shift) {
                 if !repeat {
                     self.cad_run(c);
@@ -920,6 +924,7 @@ impl App {
                 self.form_end(ok);
             }
             Mode::Sketch(s) => s.enter(ok),
+            Mode::Sheet(e) => e.enter(ok),
             Mode::Idle => {
                 if !ok {
                     d.play = None;

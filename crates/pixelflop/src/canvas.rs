@@ -2548,9 +2548,9 @@ impl App {
     }
 }
 
-/// Stiftdruck, sofern das System ihn als Berührung meldet, sonst voller Druck.
+/// Stiftdruck: als Berührung gemeldet oder, auf dem Mac, direkt vom Tablett. Sonst voller Druck.
 fn pressure(ctx: &Context) -> f32 {
-    ctx.input(|i| i.events.iter().rev().find_map(|e| if let Event::Touch { force: Some(f), .. } = e { Some(*f) } else { None })).unwrap_or(1.0)
+    ctx.input(|i| i.events.iter().rev().find_map(|e| if let Event::Touch { force: Some(f), .. } = e { Some(*f) } else { None })).or_else(pixelflop_sys::pen).unwrap_or(1.0)
 }
 
 /// Stelle mit der stärksten Kante in der Nähe.

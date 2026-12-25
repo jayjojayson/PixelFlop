@@ -10,6 +10,7 @@ use crate::lang::t;
 use crate::mcp::{self, Out};
 use crate::remote::Res;
 use crate::settings::dirs;
+use pixelflop_cad::brick;
 use pixelflop_core::adjust::Adjustment;
 use pixelflop_core::filters::FILTERS;
 use rhai::{Dynamic, Engine, EvalAltResult, Map, Position, Scope};
@@ -127,9 +128,24 @@ fn from_json(v: &Value) -> Dynamic {
     }
 }
 
+/// Prüft eine Erweiterung, ohne sie auszuführen.
+pub fn check(code: &str) -> Res<brick::Head> {
+    brick::check(code).map_err(|e| crate::lang::msg(e.message(crate::lang::de())))
+}
+/// Womit ein Skript beginnt.
+pub enum Start {
+    /// Das ganze Skript mit den Angaben aus `args`.
+    All(Vec<String>),
+    /// Eine Funktion einer Erweiterung; sie bekommt weniger Rechte als eigene Skripte.
+    Entry(String, Value),
+}
 /// Führt ein Skript aus; muss in einem eigenen Faden laufen. `say` bekommt jede Ausgabezeile.
-pub fn run(code: &str, args: Vec<String>, p: Poster, stop: &Stop, say: impl Fn(String) + 'static) -> Res<()> {
+pub fn run(code: &str, start: Start, p: Poster, stop: &Stop, say: impl Fn(String) + 'static) -> Res<()> {
+    let own = matches!(start, Start::All(_));
     let mut e = Engine::new();
+    if !own {
+        brick::fence(&mut e);
+    }
     // Weder andere Dateien laden noch Text als Programm ausführen.
     e.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
     e.disable_symbol("eval");
@@ -161,7 +177,7 @@ pub fn run(code: &str, args: Vec<String>, p: Poster, stop: &Stop, say: impl Fn(S
     for (name, wants) in mcp::tool_names().filter(|t| !matches!(t.0, "view_image" | "view_model")) {
         // Werkzeuge, die ein Bild oder Modell ergeben, geben es zurück; die übrigen das, was sie berichten.
         let wants_doc = wants == Some("document");
-        let reports = matches!(name, "describe_image" | "describe_model" | "check_model" | "parts_list");
+        let reports = matches!(name, "describe_image" | "describe_model" | "check_model" | "parts_list" | "describe_drawing");
         let back = move |v: Value| {
             if reports {
                 from_json(&v)
@@ -230,7 +246,10 @@ pub fn run(code: &str, args: Vec<String>, p: Poster, stop: &Stop, say: impl Fn(S
         let i = v["models"].as_array().and_then(|a| a.iter().find(|i| i["current"] == true));
         i.map(mdl).ok_or_else(|| oops(t("Es ist kein 3D-Modell geöffnet.", "No 3D model is open.")))
     });
-    e.register_fn("files", |dir: &str| -> Out2 {
+    e.register_fn("files", move |dir: &str| -> Out2 {
+        if !own {
+            return Err(oops(t("Erweiterungen dürfen keine Ordner auflisten.", "Extensions may not list folders.")));
+        }
         let d = std::fs::read_dir(dir).map_err(|e| oops(format!("{dir}: {e}")))?;
         let mut v: Vec<String> = d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path().to_string_lossy().into_owned()).collect();
         v.sort();
@@ -240,17 +259,27 @@ pub fn run(code: &str, args: Vec<String>, p: Poster, stop: &Stop, say: impl Fn(S
     e.register_fn("file_name", |p: &str| std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy().into_owned());
 
     let mut scope = Scope::new();
-    scope.push_constant("args", args.into_iter().map(Dynamic::from).collect::<Vec<_>>());
-    e.run_with_scope(&mut scope, code).map_err(|e| match *e {
+    let r = match start {
+        Start::All(args) => {
+            scope.push_constant("args", args.into_iter().map(Dynamic::from).collect::<Vec<_>>());
+            e.run_with_scope(&mut scope, code)
+        }
+        Start::Entry(key, values) => {
+            let ast = e.compile(code).map_err(|e| e.to_string())?;
+            let o = rhai::CallFnOptions::new().eval_ast(false);
+            e.call_fn_with_options::<Dynamic>(o, &mut scope, &ast, key, (from_json(&values),)).map(|_| ())
+        }
+    };
+    r.map_err(|e| match e.unwrap_inner() {
         EvalAltResult::ErrorTerminated(..) => STOPPED.into(),
-        e => e.to_string(),
+        _ => e.to_string(),
     })
 }
 
 /// Führt ein Skript ohne Fenster aus.
 pub fn run_headless(app: &mut App, code: String, args: Vec<String>) -> Res<()> {
     let p = app.poster();
-    let h = std::thread::spawn(move || run(&code, args, p, &Stop::default(), |l| println!("{l}")));
+    let h = std::thread::spawn(move || run(&code, Start::All(args), p, &Stop::default(), |l| println!("{l}")));
     while !h.is_finished() {
         app.pump();
         std::thread::sleep(std::time::Duration::from_micros(300));

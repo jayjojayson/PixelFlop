@@ -38,7 +38,7 @@ Use list_options to see available commands, filters, adjustments, blend modes an
 For 3D objects: create a model with new_model; the 3D tools take its `model` number. Units are millimeters and degrees, z points up, the print bed is z = 0. \
 Define the main sizes with set_parameter, draw a sketch with add_sketch, then extrude it with add_feature and refine it; list_options shows the form of all features and shapes. \
 Check sizes with describe_model, look with view_model and use check_model before exporting STL with save_model. \
-Moving assemblies are made with set_component and add_joint. \
+Moving assemblies are made with set_component and add_joint, technical drawings with add_drawing and edit_drawing. \
 Files are only written by save_image, save_model, save_animation and render_model with a path.";
 
 /// Liest Anfragen Zeile für Zeile, bis die Eingabe endet.
@@ -269,8 +269,17 @@ const TOOLS: &[Row] = &[
     ("to_relief", "Turn an open image into a printable relief in a new model; bright areas become high.",
         &[DOC, ("width", "string", "Width in mm"), ("base", "string", "Thickness of the plate in mm"), ("height", "string", "Height of the relief in mm")], false),
     ("undo_model", "Undo steps in a model.", &[MODEL, ("steps", "integer", "Default 1")], false),
-    ("save_model", "Save to a file. The extension decides: pixelflop3d stays editable; step is for CAD programs; stl, 3mf, obj and ply are for printing; dxf and svg write the last sketch.",
-        &[MODEL, ("path*", "string", ""), ("overwrite", "boolean", "Replace an existing file, default false"), ("body", "pair", "Only this body")], false),
+    ("save_model", "Save to a file. The extension decides: pixelflop3d stays editable; step is for CAD programs; stl, 3mf, obj and ply are for printing; pdf writes all drawings; dxf and svg write the first drawing, or the last sketch if there is none.",
+        &[MODEL, ("path*", "string", ""), ("overwrite", "boolean", "Replace an existing file, default false"), ("body", "pair", "Only this body"), ("drawing", "integer", "Only this drawing, for pdf, dxf and svg; 0 for the last sketch")], false),
+    ("add_drawing", "Create a technical drawing of the model: a sheet with front, top, side and pictorial view, title block and, if wanted, dimensions. Returns the drawing number, the views and all marks.",
+        &[MODEL, ("name", "string", ""), ("setup", "object", "{\"paper\": \"A3\" or \"A4 portrait\", \"scale\": \"1:2\", \"first\": true for first angle projection, \"border\": \"fields|plain|none\", \"block\": \"full|small|none\", \"digits\": 2, \"text\": 3.5, \"fields\": {\"title\", \"number\", \"company\", \"author\", \"checked\", \"date\", \"material\", \"revision\", \"general\", \"surface\"}}"), ("auto", "strings", "Marks to add at once: sizes, center_lines, holes, balloons; default the first three")], false),
+    ("describe_drawing", "Setup, views, marks and the points of each view of a drawing. Positions in a view are in mm of the model, for example x and z in a front view; positions on paper are in mm from the lower left corner.", &[MODEL, ("drawing*", "integer", "Number from add_drawing or describe_model")], true),
+    ("view_drawing", "See a drawing as an image.", &[MODEL, ("drawing*", "integer", ""), ("max_size", "integer", "Longest side in pixels, default 1600")], true),
+    ("edit_drawing", "Change a drawing: sheet, views, dimensions and symbols. Look at it with view_drawing afterwards.",
+        &[MODEL, ("drawing*", "integer", ""), ("name", "string", ""), ("setup", "object", "Values that change, as in add_drawing"), ("table", "boolean", "Show the parts list"),
+          ("views", "steps", "New: {\"direction\": \"front|back|left|right|top|bottom|iso\"} or {\"from\": view} or {\"section\": view, \"line\": [[x, y], …], \"flip\": false} or {\"detail\": view, \"center\": [x, y], \"radius\": r}, each with \"at\": [x, y] on paper and optional scale, label, hidden_lines. Change: {\"view\": number, \"at\", \"scale\", \"label\", \"hidden_lines\", \"smooth_lines\", \"delete\"}"),
+          ("marks", "steps", "New: {\"type\": \"dimension|center_line|note|roughness|weld|tolerance|datum|balloon\", \"view\": number, \"on\": [[x, y]] near an edge, circle or point, two of them for a distance or angle, \"at\": [x, y] of the text on paper relative to the middle of the view, \"values\": {…}}. A dimension takes values such as {\"text\": {\"before\": \"4x \", \"tol\": {\"even\": 0.1} or {\"limits\": [0.1, -0.1]} or {\"fit\": \"H7\"}}}, a note {\"text\": \"…\"}. Change: {\"mark\": number, \"at\", \"values\", \"delete\"}"),
+          ("auto", "strings", "Add what is missing: sizes, center_lines, holes, balloons"), ("delete", "boolean", "Delete the drawing")], false),
     ("set_component", "Assemblies: group bodies into a component that moves as one, copy a component, or change one. Bodies and features stay in the position in which they were modeled; the component is moved as a whole.",
         &[MODEL, ("component", "integer", "Component to change; omit to create one"), ("bodies", "pairs", "Bodies for a new component"), ("copy_of", "integer", "Create a copy that always follows this component"), ("name", "string", ""), ("position", "numbers", "Shift [x, y, z] in mm, numbers or expressions"), ("rotation", "numbers", "Angles about x, y and z in degrees"), ("fixed", "boolean", "Does not move with joints"), ("visible", "boolean", ""), ("delete", "boolean", "Dissolve the component, bodies stay")], false),
     ("add_joint", "Connect two components so that one can move against the other. The axis of the joint is the axis of a hole or round edge, or the normal of a flat face. Points are given in the position in which the bodies were modeled.",
@@ -307,6 +316,7 @@ pub fn tools() -> Vec<Value> {
                     "pairs" => json!({"type": "array", "items": {"type": "array", "items": {"type": "integer"}}}),
                     "integers" => json!({"type": "array", "items": {"type": "integer"}}),
                     "numbers" => json!({"type": "array", "items": {"type": ["number", "string", "null"]}}),
+                    "strings" => json!({"type": "array", "items": {"type": "string"}}),
                     "pair" => json!({"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}),
                     // Manche Dienste verlangen immer einen Typ.
                     "any" => json!({"type": ["string", "integer", "object"]}),
@@ -353,7 +363,7 @@ pub fn read<T: DeserializeOwned>(v: Value) -> Res<T> {
     serde_json::from_value(v).map_err(|e| format!("Invalid arguments: {e}"))
 }
 /// Ersetzt in den Vorgaben, was angegeben ist. Unbekannte Namen sind ein Fehler.
-fn merge(base: &mut Value, with: Value) -> Res<()> {
+pub fn merge(base: &mut Value, with: Value) -> Res<()> {
     match (base, with) {
         (Value::Object(b), Value::Object(w)) => {
             for (k, v) in w {

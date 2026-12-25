@@ -331,7 +331,7 @@ impl App {
 
     pub fn cad_similar(&mut self, c: CadCmd) {
         let Some(d) = self.mm() else { return };
-        if matches!(d.mode, Mode::Sketch(_) | Mode::Place | Mode::Join(_)) {
+        if matches!(d.mode, Mode::Sketch(_) | Mode::Place | Mode::Join(_) | Mode::Sheet(_)) {
             return;
         }
         if c == CadCmd::KeepSet {

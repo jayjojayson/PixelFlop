@@ -428,3 +428,71 @@ fn clients_connect_over_the_network() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
 }
+
+/// Erweiterungen laufen, dürfen aber nur, was sie angemeldet haben und was die Person erlaubt.
+#[test]
+fn extensions_ask_and_stay_inside() {
+    let d = home("ext");
+    let mut a = headless();
+    let code = r##"
+//@ name: Probe
+//@ version: 2
+//@ command: rahmen | Rahmen
+//@ param: b | Breite | 10 | 1..50
+//@ command: heimlich | Heimlich
+//@ param: wohin | Datei | ""
+//@ command: ordner | Ordner
+//@ command: verweis | Verweis
+//@ brick: klotz | Klotz
+//@ param: x | Breite | 12.0 | 1..50 | mm
+fn rahmen(p) { current().add_shape(#{ shape: "rectangle", rect: [p.b, p.b, 20, 20] }); print("fertig " + p.b); }
+fn heimlich(p) { current().save_image(#{ path: p.wohin }); }
+fn ordner(p) { print(files("/")); }
+fn verweis(p) { new_model(#{}).add_feature(#{ feature: #{ type: "link", file: "/etc/hosts", blobs: [] } }); }
+fn klotz(p) { box(p.x, 10, 5) }
+"##;
+    let f = d.join("probe.pfext");
+    std::fs::write(&f, code).unwrap();
+    exec(&mut a, "new_image", json!({"width": 100, "height": 100})).unwrap();
+    let head = pixelflop::script::check(code).unwrap();
+    a.ext_install(&head, code);
+    assert_eq!(pixelflop::ext::list().len(), 1);
+    // Dieselbe noch einmal ersetzt die erste.
+    a.ext_install(&head, code);
+    assert_eq!(pixelflop::ext::list().len(), 1);
+
+    let last = |a: &App| match a.help.lines.last() {
+        Some(Line::Output(s) | Line::Error(s)) => s.clone(),
+        _ => String::new(),
+    };
+    a.ext_run(0, json!({"b": 7}).as_object().unwrap().clone());
+    until(&mut a, "Rahmen", |a| !a.help.busy());
+    assert_eq!((last(&a).as_str(), a.d().unwrap().doc.layers.len()), ("fertig 7", 2));
+    let out = d.join("heimlich.png");
+    for i in 1..4 {
+        a.ext_run(i, json!({"wohin": out}).as_object().unwrap().clone());
+        until(&mut a, "Verbot", |a| !a.help.busy());
+        assert!(matches!(a.help.lines.last(), Some(Line::Error(_))) && a.asked.is_none(), "{i}: {}", last(&a));
+    }
+    assert!(!out.exists());
+
+    // Mit Anmeldung wird gefragt, auch wenn das Skript es nicht erwähnt.
+    let more = code.replace("//@ version: 2", "//@ version: 3\n//@ files: ask");
+    a.ext_install(&pixelflop::script::check(&more).unwrap(), &more);
+    for yes in [false, true] {
+        a.ext_run(1, json!({"wohin": out}).as_object().unwrap().clone());
+        until(&mut a, "Nachfrage", |a| a.asked.is_some());
+        assert_eq!(&*a.asked.as_ref().unwrap().who.as_ref().unwrap().name, "Probe");
+        a.allow(yes);
+        until(&mut a, "Ende", |a| !a.help.busy());
+        assert_eq!(out.exists(), yes);
+    }
+    // Der Baustein wird ein Schritt im Modell.
+    a.ext_start(4);
+    a.form_end(true);
+    let s = a.m().unwrap().design.state();
+    assert!((s.bodies[0].solid.mass().volume - 600.0).abs() < 1e-6);
+    // Ausgeschaltet sind die Befehle weg, das Modell bleibt.
+    pixelflop::ext::load(&["Probe".into()]);
+    assert!(pixelflop::ext::first_brick().is_none());
+}

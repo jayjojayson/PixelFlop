@@ -12,4 +12,10 @@
     <glob pattern="*.pixelflop3d"/>
     <icon name="pixelflop"/>
   </mime-type>
+  <mime-type type="application/x-pixelflop-extension">
+    <comment>PixelFlop extension</comment>
+    <comment xml:lang="de">PixelFlop-Erweiterung</comment>
+    <glob pattern="*.pfext"/>
+    <icon name="pixelflop"/>
+  </mime-type>
 </mime-info>

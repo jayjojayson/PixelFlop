@@ -24,7 +24,7 @@ use std::sync::Arc;
 macro_rules! extras {
     ($($name:ident, $records:literal, $de:literal, $en:literal;)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Extra { $($name,)* CompApply(usize), CompUpdate(usize), CompDelete(usize), Stack(usize), Pane(usize), Workspace(usize), WorkspaceDelete(usize), Vision(usize) }
+        pub enum Extra { $($name,)* CompApply(usize), CompUpdate(usize), CompDelete(usize), Stack(usize), Pane(usize), Workspace(usize), WorkspaceDelete(usize), Vision(usize), Ext(usize) }
         impl Extra {
             pub const ALL: &'static [Extra] = &[$(Extra::$name),*];
             pub fn name(self) -> &'static str {
@@ -37,6 +37,7 @@ macro_rules! extras {
                     Extra::Workspace(i) => crate::dock::workspaces().get(i).copied().unwrap_or(t("Eigener Arbeitsbereich", "Custom Workspace")),
                     Extra::Vision(i) => crate::views::vision_name(i),
                     Extra::WorkspaceDelete(_) => t("Arbeitsbereich löschen", "Delete Workspace"),
+                    Extra::Ext(_) => t("Erweiterung ausführen", "Run Extension"),
                     Extra::Stack(i) => match i.checked_sub(1).and_then(|i| pixelflop_core::smart::StackMode::ALL.get(i)) {
                         Some(m) => crate::lang::loc(m.name(de())),
                         None => t("Nicht verrechnen", "Do Not Combine"),
@@ -100,6 +101,7 @@ extras! {
     Expert, false, "Expertenanzeige", "Expert View";
     Assistant, false, "Assistent und Befehlszeile", "Assistant and Command Line";
     Scripts, false, "Skripte", "Scripts";
+    Extensions, false, "Erweiterungen verwalten …", "Manage Extensions…";
     Develop, false, "Foto entwickeln …", "Develop Photo…";
     Gallery, false, "Filtergalerie …", "Filter Gallery…";
     Carve, false, "Inhaltsbasiert skalieren …", "Content-Aware Scale…";
@@ -209,11 +211,11 @@ impl Extra {
     }
     /// Lässt laufende Modi in Ruhe.
     pub fn quiet(self) -> bool {
-        matches!(self, Extra::Timeline | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Timeline | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -241,6 +243,7 @@ pub enum Ask {
     Serial(crate::serial::SerialAsk),
     Anim(crate::timeline::AnimAsk),
     Cad(crate::cad::looks::CadAsk),
+    Ext(crate::ext::ExtAsk),
     /// Fehlende Schriften mit ihrem Ersatz.
     Fonts(Vec<(String, String)>),
     KeepShape { name: String, path: Vec<pixelflop_core::shape::SubPath> },
@@ -255,6 +258,7 @@ impl Ask {
             Ask::Serial(_) => 370.0,
             Ask::Anim(_) => 350.0,
             Ask::Cad(a) => a.width(),
+            Ask::Ext(a) => a.width(),
             _ => 320.0,
         }
     }
@@ -282,6 +286,7 @@ impl Ask {
             Ask::Plus(p) => p.title(),
             Ask::Serial(p) => p.title(),
             Ask::Cad(a) => a.title(),
+            Ask::Ext(a) => a.title(),
             Ask::Anim(_) => t("Bewegtes Bild exportieren", "Export Animation"),
             Ask::Fonts(_) => t("Fehlende Schriften", "Missing Fonts"),
             Ask::KeepShape { .. } => t("Eigene Form speichern", "Save Custom Shape"),
@@ -694,6 +699,8 @@ impl App {
             Extra::Expert => self.set_simple(false),
             Extra::Assistant => self.open_assist(0),
             Extra::Scripts => self.open_assist(1),
+            Extra::Extensions => self.ext_manage(),
+            Extra::Ext(i) => self.ext_start(i),
             Extra::Develop | Extra::Gallery | Extra::Carve | Extra::Puppet | Extra::PerspWarp | Extra::Vanish | Extra::AutoAlign | Extra::AutoBlend | Extra::Panorama | Extra::Hdr | Extra::ApplyImage | Extra::Calculations | Extra::SplitScans | Extra::Sky
             | Extra::Focus | Extra::Hair => self.photo_cmd(x),
             Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::OnPath | Extra::InShape | Extra::Unflow | Extra::ToPoint | Extra::ToBox | Extra::FixFonts | Extra::SelShape | Extra::KeepShape | Extra::CopyCss | Extra::CopySvg => self.type_cmd(x),
@@ -737,6 +744,7 @@ impl App {
             Ask::Serial(p) => return self.serial_ui(ui, p),
             Ask::Anim(p) => return self.anim_ui(ui, p),
             Ask::Cad(p) => return self.cad_ask_ui(ui, p),
+            Ask::Ext(p) => return self.ext_ui(ui, p),
             Ask::Fade { opacity, blend } => {
                 slider(ui, t("Deckkraft", "Opacity"), opacity, 0.0..=100.0, "%");
                 field(ui, t("Modus", "Mode"), |ui| _ = blend_combo(ui, "fade-blend", blend, false, 160.0));
@@ -797,6 +805,7 @@ impl App {
             Ask::Serial(p) => self.serial_done(p),
             Ask::Anim(p) => self.anim_done(p),
             Ask::Cad(p) => self.cad_ask_done(p),
+            Ask::Ext(p) => self.ext_done(p),
             Ask::Fonts(list) => self.swap_fonts(&list),
             Ask::KeepShape { name, path } => self.keep_shape(name, path),
             Ask::Preset { kind, index, name, group, was } => self.preset_rename(kind, index, &name, &group, &was),

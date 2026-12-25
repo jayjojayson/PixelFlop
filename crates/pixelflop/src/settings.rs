@@ -41,6 +41,15 @@ pub struct Settings {
     pub history_steps: usize,
     /// Ebenen für die Anzeige auf der Grafikkarte zusammenrechnen.
     pub gpu: bool,
+    /// Profil des Monitors: leer vom System, „-“ keins, sonst der Name.
+    pub monitor: String,
+    /// Ausgeschaltete Erweiterungen nach Dateinamen.
+    pub ext_off: Vec<String>,
+    /// Vorlagen für Zeichnungsblätter und die Vorgabe für neue.
+    pub sheets: Vec<(String, pixelflop_cad::sheet::Setup)>,
+    pub sheet: Option<pixelflop_cad::sheet::Setup>,
+    /// Menüs auf dem Mac auch im Fenster zeigen.
+    pub window_menu: bool,
     pub swatches: Vec<[u8; 3]>,
     /// Eigene Pinsel und Formen bis 0.2.4, seitdem in der Vorgabensammlung.
     #[serde(skip_serializing)]
@@ -113,6 +122,11 @@ impl Default for Settings {
             autosave_minutes: 5,
             history_steps: 100,
             gpu: true,
+            monitor: String::new(),
+            ext_off: vec![],
+            sheets: vec![],
+            sheet: None,
+            window_menu: true,
             swatches: default_swatches(),
             brushes: vec![],
             sidebar: 300.0,

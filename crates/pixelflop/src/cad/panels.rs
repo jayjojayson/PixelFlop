@@ -99,6 +99,7 @@ fn kind_cmd(k: &Kind) -> CadCmd {
         Kind::Gear { .. } => CadCmd::Gear,
         Kind::Pulley { .. } => CadCmd::Pulley,
         Kind::Splined { .. } => CadCmd::Splined,
+        Kind::Brick { .. } => CadCmd::Brick,
         Kind::MeshFix { .. } => CadCmd::MeshFix,
         Kind::PatternPath { .. } => CadCmd::PatPath,
         Kind::PatternPoints { .. } => CadCmd::PatPoints,
@@ -182,7 +183,7 @@ impl App {
                     d.rev += 1;
                 }
             }
-            Mode::Sketch(_) | Mode::Join(_) => {}
+            Mode::Sketch(_) | Mode::Join(_) | Mode::Sheet(_) => {}
             Mode::Idle => {
                 if let (Pick::View(i), false) = (&p, add) {
                     d.view_to(*i);
@@ -942,7 +943,7 @@ impl App {
         if k.lines {
             ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.max.y, Stroke::new(1.0, k.border));
         }
-        if !self.ui.panels_hidden {
+        if !self.ui.panels_hidden && !matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_))) {
             let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
             Panel::bottom("cad-time").resizable(false).show_separator_line(k.lines).exact_size((44.0 * k.density + k.gap).round()).frame(area_frame(k.panel, Margin { left: g, right: g, top: 0, bottom: g })).show(ui, |ui| {
                 if busy || sketching {
@@ -968,6 +969,19 @@ impl App {
         }
         let Some(d) = self.m() else { return };
         let sketching = matches!(d.mode, Mode::Sketch(_));
+        if matches!(d.mode, Mode::Sheet(_)) {
+            let (top, low) = (r.min.y + GAP, r.max.y - GAP);
+            self.card(ui, r, Side::Left, top, low, t("Blätter", "Sheets"), busy, |a, ui| a.sheet_list(ui));
+            self.card(ui, r, Side::Right, top, low, t("Eigenschaften", "Properties"), busy, |a, ui| {
+                inset(ui, |ui| {
+                    ScrollArea::vertical().id_salt("sheet-props").auto_shrink([false, true]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        a.sheet_props(ui);
+                    });
+                });
+            });
+            return;
+        }
         let task = matches!(d.mode, Mode::Form(_) | Mode::Place | Mode::Sketch(_) | Mode::Join(_));
         let low = r.max.y - GAP;
         self.card(ui, r, Side::Left, r.min.y + GAP, low, t("Browser", "Browser"), busy || sketching, |a, ui| a.cad_browser(ui));

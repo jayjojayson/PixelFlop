@@ -182,7 +182,7 @@ impl App {
             Err(e) => self.help.lines.push(Line::Error(e)),
             Ok((name, args)) => self.assist_run(move |p, stop| {
                 let r = p.call(&name, args, false, stop)?;
-                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "save_animation" | "render_model");
+                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "save_animation" | "render_model" | "describe_drawing" | "view_drawing");
                 p.post(move |a| match r {
                     Out::Image(b) => {
                         let c = a.ctx.clone();
@@ -195,6 +195,25 @@ impl App {
             }),
         }
     }
+    /// Führt den Befehl einer Erweiterung aus. Dauert es länger, erscheint das Fenster mit dem Knopf zum Anhalten.
+    pub fn ext_go(&mut self, who: crate::bridge::Who, title: String, code: String, key: String, values: serde_json::Map<String, Value>) {
+        self.help.lines.push(Line::Note(format!("{}: {title}", who.name)));
+        self.assist_run(move |p, stop| {
+            let (q, s) = (p.clone(), stop.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                q.post(move |a| if a.help.run.as_ref().is_some_and(|r| r.same(&s)) { (a.help.open, a.help.tab) = (true, 0) });
+            });
+            let q = p.clone();
+            let r = script::run(&code, script::Start::Entry(key, values.into()), p.clone().for_ext(who), stop, move |l| q.post(move |a| a.help.lines.push(Line::Output(l))));
+            if let Err(e) = r.as_ref().map_err(String::clone) {
+                if e != STOPPED {
+                    p.post(move |a| if !a.help.open { a.error(e) });
+                }
+            }
+            r
+        });
+    }
     /// Führt das Skript im Editor aus.
     pub fn script_run(&mut self) {
         if self.help.busy() {
@@ -205,7 +224,7 @@ impl App {
         self.help.lines.push(Line::Note(format!("{} {}", t("Skript gestartet", "Script started"), self.help.name)));
         self.assist_run(move |p, stop| {
             let q = p.clone();
-            script::run(&code, args, p.clone(), stop, move |l| q.post(move |a| a.help.lines.push(Line::Output(l))))?;
+            script::run(&code, script::Start::All(args), p.clone(), stop, move |l| q.post(move |a| a.help.lines.push(Line::Output(l))))?;
             p.post(|a| a.help.lines.push(Line::Note(t("Skript beendet.", "Script finished.").into())));
             Ok(())
         });
@@ -295,12 +314,14 @@ impl App {
         let k = tk();
         let Some(c) = &self.asked else { return };
         let what = match c.name.as_str() {
-            "open_image" | "open_model" => t("Das Modell möchte eine Datei öffnen:", "The model wants to open a file:"),
-            "place_image" => t("Das Modell möchte eine Datei einfügen:", "The model wants to insert a file:"),
-            "save_image" | "save_model" | "save_animation" | "render_model" => t("Das Modell möchte eine Datei speichern:", "The model wants to save a file:"),
-            "close_model" => t("Das Modell möchte ein 3D-Modell schließen. Ungesichertes geht verloren.", "The model wants to close a 3D model. Unsaved changes are lost."),
-            _ => t("Das Modell möchte ein Bild schließen. Ungesichertes geht verloren.", "The model wants to close an image. Unsaved changes are lost."),
+            "open_image" | "open_model" => t("möchte eine Datei öffnen:", "wants to open a file:"),
+            "place_image" => t("möchte eine Datei einfügen:", "wants to insert a file:"),
+            "save_image" | "save_model" | "save_animation" | "render_model" => t("möchte eine Datei speichern:", "wants to save a file:"),
+            "close_model" => t("möchte ein 3D-Modell schließen. Ungesichertes geht verloren.", "wants to close a 3D model. Unsaved changes are lost."),
+            _ => t("möchte ein Bild schließen. Ungesichertes geht verloren.", "wants to close an image. Unsaved changes are lost."),
         };
+        let who = c.who.as_ref().map_or_else(|| t("Das Modell", "The model").to_string(), |w| format!("{} „{}“", t("Die Erweiterung", "The extension"), w.name));
+        let what = format!("{who} {what}");
         let path = c.args["path"].as_str().unwrap_or_default().to_string();
         let over = c.args["overwrite"] == true;
         let mut go = None;
@@ -399,6 +420,9 @@ impl App {
                     self.script_save();
                 }
             });
+            if self.help.code.contains("//@") && ui.button(t("Installieren …", "Install…")).on_hover_text(t("Als Erweiterung ins Menü aufnehmen", "Add to the menu as an extension")).clicked() {
+                self.ext_from_editor();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.help.busy() {
                     if ui.button(t("Anhalten", "Stop")).clicked() {

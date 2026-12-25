@@ -3644,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "directories",
  "eframe",
@@ -3653,6 +3653,7 @@ dependencies = [
  "getrandom 0.4.4",
  "pixelflop-cad",
  "pixelflop-core",
+ "pixelflop-sys",
  "pixelflop-update",
  "rayon",
  "rfd",
@@ -3668,12 +3669,13 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-cad"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "manifold-rust",
  "pixelflop-core",
  "rayon",
  "resvg",
+ "rhai",
  "roxmltree",
  "serde",
  "serde_json",
@@ -3681,7 +3683,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-core"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "base64",
  "exr",
@@ -3707,8 +3709,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pixelflop-sys"
+version = "0.2.8"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "windows",
+ "x11rb",
+]
+
+[[package]]
 name = "pixelflop-update"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "minisign-verify",
  "semver",

@@ -202,7 +202,7 @@ impl App {
 
     pub fn open_dialog(&mut self) {
         let models = [&[pixelflop_cad::io::EXT][..], &pixelflop_cad::io::IN[..]].concat();
-        let all = [io::OPEN_EXT, &models[..]].concat();
+        let all = [io::OPEN_EXT, &models[..], &[crate::ext::EXT]].concat();
         let files = self
             .picker()
             .set_title(t("Öffnen", "Open"))
@@ -223,6 +223,9 @@ impl App {
     /// Lädt im Hintergrund und öffnet einen neuen Tab. Ist die Datei schon offen, wird nur gewechselt.
     pub fn open_path(&mut self, p: PathBuf) {
         let p = std::path::absolute(&p).unwrap_or(p);
+        if io::extension(&p) == crate::ext::EXT {
+            return self.ext_offer(&p);
+        }
         if self.cad_open(&p) {
             return;
         }

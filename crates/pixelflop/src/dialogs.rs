@@ -1628,6 +1628,8 @@ impl App {
                 }
             }
         });
+        self.prefs_system(ui);
+        ui.add_space(4.0);
         ui.checkbox(&mut self.set.check_updates, t("Automatisch nach Updates suchen", "Check for updates automatically")).on_hover_text(t("Fragt bei GitHub nach der neuesten Version. Installiert wird nur nach deiner Bestätigung.", "Asks GitHub for the latest version. Nothing installs without your confirmation."));
     }
 

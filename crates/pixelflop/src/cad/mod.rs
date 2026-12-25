@@ -6,6 +6,7 @@ pub mod cmd;
 pub mod form;
 pub mod looks;
 pub mod panels;
+pub mod paper;
 pub mod sketch;
 pub mod slicer;
 pub mod tools;
@@ -65,6 +66,8 @@ pub enum Mode {
     Measure(Vec<(Pick, V3)>),
     /// Gelenk zwischen zwei Bauteilen setzen.
     Join(Box<assembly::Joining>),
+    /// Zeichnungsblatt.
+    Sheet(Box<paper::SheetEdit>),
 }
 
 /// Schnittansicht: Achse (0 bis 2), Lage und Seite.
@@ -590,12 +593,17 @@ impl App {
             Cmd::Clear => self.cad_delete(),
             Cmd::ZoomIn | Cmd::ZoomOut => {
                 if let Some(d) = self.mm() {
+                    if let Mode::Sheet(e) = &mut d.mode {
+                        e.zoom *= if c == Cmd::ZoomIn { 1.25 } else { 0.8 };
+                        return true;
+                    }
                     let mut g = d.goal.unwrap_or(d.cam);
                     g.span = (g.span * if c == Cmd::ZoomIn { 0.8 } else { 1.25 }).clamp(0.05, 1e5);
                     d.goal = Some(g);
                 }
             }
             Cmd::Fit => self.cad_run(CadCmd::Fit),
+            Cmd::Export if matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_))) => self.cad_run(CadCmd::SheetOut),
             Cmd::Export => self.cad_run(CadCmd::ExportStl),
             Cmd::X(Extra::NextDoc | Extra::PrevDoc) => {
                 let n = self.cad.docs.len().max(1);
@@ -627,6 +635,10 @@ impl App {
         let Some(d) = self.mm() else { return };
         if let Mode::Sketch(s) = &mut d.mode {
             s.delete();
+            return;
+        }
+        if matches!(d.mode, Mode::Sheet(_)) {
+            self.paper_delete();
             return;
         }
         if !matches!(d.mode, Mode::Idle) {
@@ -691,6 +703,22 @@ impl App {
         d.play = (!playing).then_some(Play { at: if at < n { at.max(1) } else { 1 }, since: None });
         d.hover = None;
     }
+    /// Schließt ab, was gerade offen ist: Schritt, Skizze, Messung oder Gelenk.
+    pub fn cad_rest(&mut self) {
+        let Some(d) = self.mm() else { return };
+        match &d.mode {
+            Mode::Form(f) => {
+                let ok = !f.stale && d.design.error(f.id).is_none();
+                self.form_end(ok);
+            }
+            Mode::Sketch(_) => self.sketch_done(true),
+            Mode::Measure(_) | Mode::Place | Mode::Join(_) | Mode::Sheet(_) => {
+                d.mode = Mode::Idle;
+                d.rev += 1;
+            }
+            Mode::Idle => {}
+        }
+    }
     pub fn cad_run(&mut self, c: CadCmd) {
         let Some(d) = self.mm() else { return };
         if c.group() != cmd::Group::View {
@@ -701,6 +729,14 @@ impl App {
             self.cad_similar(c);
             return;
         }
+        if c.paper() || c == CadCmd::Drawing || matches!((&d.mode, c), (Mode::Sheet(_), CadCmd::Fit)) {
+            self.paper_run(c);
+            return;
+        }
+        if matches!(d.mode, Mode::Sheet(_)) && c.group() == cmd::Group::View {
+            d.mode = Mode::Idle;
+            d.rev += 1;
+        }
         if c.draws() {
             if matches!(d.mode, Mode::Sketch(_)) {
                 self.sketch_cmd(c);
@@ -709,21 +745,10 @@ impl App {
         }
         // Reine Ansichtsbefehle lassen offene Schritte in Ruhe.
         if !matches!(c.group(), cmd::Group::View) && !matches!(c, CadCmd::Section | CadCmd::Params) {
-            match &d.mode {
-                Mode::Form(f) => {
-                    let ok = !f.stale && d.design.error(f.id).is_none();
-                    self.form_end(ok);
-                }
-                Mode::Sketch(_) => self.sketch_done(true),
-                Mode::Measure(_) | Mode::Place | Mode::Join(_) => {
-                    let same = matches!((&d.mode, c), (Mode::Measure(_), CadCmd::Measure) | (Mode::Place, CadCmd::Sketch) | (Mode::Join(_), CadCmd::Joint));
-                    d.mode = Mode::Idle;
-                    d.rev += 1;
-                    if same {
-                        return;
-                    }
-                }
-                Mode::Idle => {}
+            let same = matches!((&d.mode, c), (Mode::Measure(_), CadCmd::Measure) | (Mode::Place, CadCmd::Sketch) | (Mode::Join(_), CadCmd::Joint));
+            self.cad_rest();
+            if same {
+                return;
             }
         }
         let Some(d) = self.mm() else { return };
@@ -841,6 +866,7 @@ impl App {
             CadCmd::Origin => (d.origin, d.guide, d.rev) = (!d.origin, false, d.rev + 1),
             c if matches!(c.group(), cmd::Group::Asm) || matches!(c, CadCmd::Link | CadCmd::Relink) => self.asm_run(c),
             c if c.shows() => self.looks_run(c),
+            CadCmd::Brick if crate::ext::first_brick().is_none() => self.ext_manage(),
             c => self.form_new(c),
         }
     }

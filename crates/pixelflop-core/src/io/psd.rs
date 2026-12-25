@@ -2,9 +2,11 @@
 //!
 //! Lesen und Schreiben: PSD und PSB in RGB, Graustufen, Duplex, CMYK, Lab und Mehrkanal mit 8 und 16 Bit,
 //! RGB und Graustufen auch mit 32 Bit; dazu Gruppen, Masken, Mischmodi, Schnittmasken, Alphakanäle, Volltonfarben
-//! und Farbprofil. Nur gelesen werden Bitmap und indizierte Farben.
+//! und Farbprofil, Einstellungs- und Füllebenen und Ebenenstile (`fx`). Nur gelesen werden Bitmap und indizierte Farben.
 
+use super::fx::{self, Patterns, Tiles};
 use super::{Error, Note, Opened, Result};
+use crate::adjust::Adjustment;
 use crate::blend::BlendMode;
 use crate::buffer::{IRect, Mask, PixelBuf};
 use crate::color::{self, Mode, Profile};
@@ -226,9 +228,14 @@ struct Rec {
     section: u32,
     group_blend: Option<BlendMode>,
     adjustment: bool,
+    /// Nachgebaute Korrektur; fehlt sie bei `adjustment`, ist die Art unbekannt.
+    adj: Option<Adjustment>,
+    fill_spec: Option<FillSpec>,
+    style: Option<LayerStyle>,
 }
 
 const LONG_KEYS: &[&[u8; 4]] = &[b"LMsk", b"Lr16", b"Lr32", b"Layr", b"Mt16", b"Mt32", b"Mtrn", b"Alph", b"FMsk", b"lnk2", b"FEid", b"FXid", b"PxSD"];
+const FILL_KEYS: &[&[u8; 4]] = &[b"SoCo", b"GdFl", b"PtFl"];
 const ADJ_KEYS: &[&[u8; 4]] = &[
     b"levl", b"curv", b"expA", b"vibA", b"hue ", b"hue2", b"blnc", b"blwh", b"phfl", b"mixr", b"clrL", b"nvrt", b"post", b"thrs", b"grdm", b"selc", b"brit",
 ];
@@ -279,7 +286,10 @@ pub fn decode(data: &[u8], name: &str) -> Result<Opened> {
         let mut info = lm.sub(n.min(lm.left()))?;
         if info.left() >= 2 {
             clear = info.d[0] & 0x80 != 0;
-            layers = layer_info(&mut info, mode, depth, big, &mut note)?;
+            let mut rest = Rd { d: lm.d, p: lm.p, le: false };
+            let n = rest.u32().unwrap_or(0) as usize;
+            let _ = rest.take(n.min(rest.left()));
+            layers = layer_info(&mut info, mode, depth, big, &patterns(rest, big), &mut note)?;
         }
         // Dateien mit mehr als 8 Bit legen die Ebenen in einem Zusatzblock ab.
         if layers.is_empty() && lm.left() > 4 {
@@ -353,6 +363,7 @@ pub fn decode(data: &[u8], name: &str) -> Result<Opened> {
 
 /// Zusatzblöcke nach den Ebenen; bei mehr als 8 Bit stecken dort die Ebenen selbst.
 fn blocks(lm: &mut Rd, mode: u16, depth: u16, big: bool, note: &mut dyn FnMut(Note)) -> Result<(Vec<Layer>, bool)> {
+    let pats = patterns(Rd { d: lm.d, p: lm.p, le: lm.le }, big);
     while lm.left() >= 12 {
         let sig = lm.key()?;
         if &sig != b"8BIM" && &sig != b"8B64" {
@@ -364,10 +375,38 @@ fn blocks(lm: &mut Rd, mode: u16, depth: u16, big: bool, note: &mut dyn FnMut(No
         let _ = lm.take(((4 - n % 4) % 4).min(lm.left()));
         if matches!(&key, b"Lr16" | b"Lr32" | b"Layr") && b.left() > 2 {
             let clear = b.d[usize::from(b.le)] & 0x80 != 0;
-            return Ok((layer_info(&mut b, mode, depth, big, note)?, clear));
+            return Ok((layer_info(&mut b, mode, depth, big, &pats, note)?, clear));
         }
     }
     Ok((vec![], false))
+}
+
+/// Muster für Stile und Füllebenen aus den Zusatzblöcken.
+fn patterns(mut r: Rd, big: bool) -> Patterns {
+    let mut o = Patterns::new();
+    let mut next = || -> Result<bool> {
+        if r.left() < 12 || !matches!(&r.key()?, b"8BIM" | b"8B64") {
+            return Ok(false);
+        }
+        let key = r.key()?;
+        let n = r.len(big && LONG_KEYS.contains(&&key))?;
+        let b = r.sub(n.min(r.left()))?;
+        let _ = r.take(((4 - n % 4) % 4).min(r.left()));
+        if matches!(&key, b"Patt" | b"Pat2" | b"Pat3") {
+            o.extend(fx::read_patterns(b));
+        }
+        Ok(true)
+    };
+    while next().unwrap_or(false) {}
+    o
+}
+/// Zusatzblock hinter den Ebenen, auf vier Byte aufgefüllt.
+fn pattern_block(t: &Tiles) -> Result<Vec<u8>> {
+    let d = t.bytes();
+    if d.is_empty() {
+        return Ok(d);
+    }
+    Ok([b"8BIMPatt", &size32(d.len())?[..], &d].concat())
 }
 
 /// Ebenen, die eine TIFF-Datei in ihrem privaten Feld mitführt.
@@ -387,7 +426,8 @@ pub(super) fn to_tiff(doc: &Document) -> Result<(Vec<u8>, Vec<Note>)> {
         65, 100, 111, 98, 101, 32, 80, 104, 111, 116, 111, 115, 104, 111, 112, 32, 68, 111, 99, 117, 109, 101, 110, 116, 32, 68, 97, 116, 97, 32, 66, 108, 111, 99, 107, 0,
     ];
     let mut notes = vec![];
-    let info = layer_bytes(doc, false, true, &mut notes)?;
+    let mut tiles = Tiles::default();
+    let info = layer_bytes(doc, false, true, &mut tiles, &mut notes)?;
     let mut out = HEAD.to_vec();
     out.extend(b"8BIM");
     out.extend(match doc.depth {
@@ -397,6 +437,7 @@ pub(super) fn to_tiff(doc: &Document) -> Result<(Vec<u8>, Vec<Note>)> {
     });
     out.extend(size32(info.len())?);
     out.extend(info);
+    out.extend(pattern_block(&tiles)?);
     Ok((out, notes))
 }
 fn size32(n: usize) -> Result<[u8; 4]> {
@@ -515,14 +556,14 @@ fn merged(r: &mut Rd, w: usize, h: usize, count: usize, depth: u16, big: bool) -
     Ok(planes)
 }
 
-fn layer_info(r: &mut Rd, mode: u16, depth: u16, big: bool, note: &mut dyn FnMut(Note)) -> Result<Vec<Layer>> {
+fn layer_info(r: &mut Rd, mode: u16, depth: u16, big: bool, pats: &Patterns, note: &mut dyn FnMut(Note)) -> Result<Vec<Layer>> {
     let count = r.i16()?.unsigned_abs() as usize;
     let mut recs = Vec::new();
     for _ in 0..count {
-        recs.push(record(r, big, note)?);
+        recs.push(record(r, big, pats, note)?);
     }
     let mut stack: Vec<Vec<Layer>> = vec![vec![]];
-    for rec in recs {
+    for mut rec in recs {
         let (w, h) = (rec.r.w() as usize, rec.r.h() as usize);
         let mut planes: Vec<(i16, Plane)> = vec![];
         let mut mask = None;
@@ -552,7 +593,9 @@ fn layer_info(r: &mut Rd, mode: u16, depth: u16, big: bool, note: &mut dyn FnMut
                 planes.push((*id, Arc::new(plane(&mut c, w, h, depth, big)?)));
             }
         }
+        let style = rec.style.take().filter(|s| s.any()).map(Box::new);
         let finish = |l: &mut Layer| {
+            l.style = style;
             l.visible = rec.visible;
             l.opacity = rec.opacity as f32 / 255.0;
             l.fill = rec.fill as f32 / 255.0;
@@ -576,12 +619,17 @@ fn layer_info(r: &mut Rd, mode: u16, depth: u16, big: bool, note: &mut dyn FnMut
                 }
             }
             _ => {
-                if rec.adjustment {
+                let mut l = if let Some(a) = rec.adj.take() {
+                    Layer::new(rec.name.clone(), LayerKind::Adjustment(a))
+                } else if rec.adjustment {
                     note(Note::AdjustmentsSkipped);
                     continue;
-                }
-                let p = to_pixels(mode, depth, w, h, &|i| planes.iter().find(|p| p.0 == i).map(|p| p.1.clone()));
-                let mut l = Layer::raster(rec.name.clone(), p, rec.r.x0, rec.r.y0);
+                } else if let Some(f) = rec.fill_spec.take() {
+                    Layer::new(rec.name.clone(), LayerKind::Fill(f))
+                } else {
+                    let p = to_pixels(mode, depth, w, h, &|i| planes.iter().find(|p| p.0 == i).map(|p| p.1.clone()));
+                    Layer::raster(rec.name.clone(), p, rec.r.x0, rec.r.y0)
+                };
                 finish(&mut l);
                 l.mask = mask;
                 if let Some(s) = stack.last_mut() {
@@ -607,7 +655,7 @@ fn rect(r: &mut Rd) -> Result<IRect> {
     Ok(IRect::new(l, t, rr, b))
 }
 
-fn record(r: &mut Rd, big: bool, note: &mut dyn FnMut(Note)) -> Result<Rec> {
+fn record(r: &mut Rd, big: bool, pats: &Patterns, note: &mut dyn FnMut(Note)) -> Result<Rec> {
     let rc = rect(r)?;
     let n = r.u16()?;
     let mut ch = vec![];
@@ -636,6 +684,7 @@ fn record(r: &mut Rd, big: bool, note: &mut dyn FnMut(Note)) -> Result<Rec> {
     let mut name: String = x.take(n)?.iter().map(|b| if b.is_ascii() { *b as char } else { '?' }).collect();
     x.take(((4 - (n + 1) % 4) % 4).min(x.left()))?;
     let (mut section, mut group_blend, mut fill, mut adjustment) = (0, None, 255, false);
+    let (mut adj, mut exact, mut fill_spec, mut style, mut old_style, mut vector) = (None, false, None, None, false, false);
     while x.left() >= 12 {
         let sig = x.key()?;
         if &sig != b"8BIM" && &sig != b"8B64" {
@@ -661,13 +710,41 @@ fn record(r: &mut Rd, big: bool, note: &mut dyn FnMut(Note)) -> Result<Rec> {
                 }
             }
             b"iOpa" if b.left() >= 1 => fill = b.u8()?,
-            b"lfx2" | b"lrFX" => note(Note::EffectsSkipped),
-            b"TySh" | b"tySh" | b"vmsk" | b"vsms" | b"SoLd" | b"SoLE" | b"PlLd" => note(Note::TextAsPixels),
-            k if ADJ_KEYS.contains(&k) => adjustment = true,
+            b"lfx2" | b"lmfx" | b"lfxs" => match fx::read_style(&mut b, pats) {
+                Ok(s) => style = Some(s),
+                Err(_) => note(Note::EffectsSkipped),
+            },
+            b"lrFX" => old_style = true,
+            b"vmsk" | b"vsms" => {
+                vector = true;
+                note(Note::TextAsPixels);
+            }
+            k if FILL_KEYS.contains(&k) => fill_spec = fx::read_fill(k, &mut b, pats).unwrap_or(None),
+            // Neuere Angaben zu Helligkeit und Kontrast gehen den alten vor.
+            b"CgEd" => {
+                if let Ok(Some(a)) = fx::read_adjustment(b"CgEd", &mut b) {
+                    (adj, exact) = (Some(a), true);
+                }
+            }
+            b"TySh" | b"tySh" | b"SoLd" | b"SoLE" | b"PlLd" => note(Note::TextAsPixels),
+            k if ADJ_KEYS.contains(&k) => {
+                adjustment = true;
+                if !exact {
+                    adj = fx::read_adjustment(k, &mut b).unwrap_or(None);
+                }
+            }
             _ => {}
         }
     }
+    if old_style && style.is_none() {
+        note(Note::EffectsSkipped);
+    }
+    // Eine Füllung mit Vektormaske ist eine Form und kommt als Pixel.
+    let fill_spec = fill_spec.filter(|_| !vector);
     Ok(Rec {
+        adj: adj.filter(|_| adjustment),
+        fill_spec,
+        style,
         r: rc,
         ch,
         blend,
@@ -694,24 +771,17 @@ struct Out<'a> {
 }
 
 /// Schreibt die Ebenen im Aufbau der Formatbeschreibung.
-fn layer_bytes(doc: &Document, big: bool, clear: bool, notes: &mut Vec<Note>) -> Result<Vec<u8>> {
+fn layer_bytes(doc: &Document, big: bool, clear: bool, tiles: &mut Tiles, notes: &mut Vec<Note>) -> Result<Vec<u8>> {
     let mut list = vec![];
-    fn collect<'a>(doc: &Document, ls: &'a [Layer], out: &mut Vec<Out<'a>>, notes: &mut Vec<Note>) {
+    fn collect<'a>(doc: &Document, ls: &'a [Layer], out: &mut Vec<Out<'a>>) {
         for l in ls {
-            if l.style.as_ref().is_some_and(|s| s.visible && s.any()) && !notes.contains(&Note::StylesNotSaved) {
-                notes.push(Note::StylesNotSaved);
-            }
             match &l.kind {
                 LayerKind::Group { children, open } => {
                     out.push(Out { l, pixels: None, r: IRect::EMPTY, section: 3 });
-                    collect(doc, children, out, notes);
+                    collect(doc, children, out);
                     out.push(Out { l, pixels: None, r: IRect::EMPTY, section: if *open { 1 } else { 2 } });
                 }
-                LayerKind::Adjustment(_) => {
-                    if !notes.contains(&Note::AdjustmentsNotSaved) {
-                        notes.push(Note::AdjustmentsNotSaved);
-                    }
-                }
+                LayerKind::Adjustment(_) => out.push(Out { l, pixels: None, r: IRect::EMPTY, section: 0 }),
                 LayerKind::Fill(f) => {
                     let mut p = doc.blank(doc.width, doc.height);
                     let (main, black) = doc.color.split_fill(f);
@@ -735,7 +805,10 @@ fn layer_bytes(doc: &Document, big: bool, clear: bool, notes: &mut Vec<Note>) ->
             }
         }
     }
-    collect(doc, &doc.layers, &mut list, notes);
+    collect(doc, &doc.layers, &mut list);
+    if list.iter().any(|o| matches!(o.l.kind, LayerKind::Text(_) | LayerKind::Shape(_) | LayerKind::Smart(_))) {
+        notes.push(Note::ShapesAsPixels);
+    }
     let (depth, inks) = (doc.depth, inks_of(doc));
 
     let mut info = Vec::new();
@@ -773,7 +846,7 @@ fn layer_bytes(doc: &Document, big: bool, clear: bool, notes: &mut Vec<Note>) ->
         let u = |v: f32| (v * 255.0 + 0.5) as u8;
         info.push(if o.section == 3 { 255 } else { u(o.l.opacity) });
         info.push(u8::from(o.l.clip && o.section != 3));
-        info.push(u8::from(o.l.lock_alpha) | if o.l.visible || o.section == 3 { 0 } else { 2 } | if o.section > 0 { 24 } else { 8 });
+        info.push(u8::from(o.l.lock_alpha) | if o.l.visible || o.section == 3 { 0 } else { 2 } | if o.section > 0 || matches!(o.l.kind, LayerKind::Adjustment(_)) { 24 } else { 8 });
         info.push(0);
         let mut x = Vec::new();
         match mask {
@@ -813,6 +886,19 @@ fn layer_bytes(doc: &Document, big: bool, clear: bool, notes: &mut Vec<Note>) ->
             block(b"lsct", &d);
         } else if o.l.fill < 1.0 {
             block(b"iOpa", &[u(o.l.fill), 0, 0, 0]);
+        }
+        if o.section != 3 {
+            match &o.l.kind {
+                LayerKind::Adjustment(a) => fx::write_adjustment(a).iter().for_each(|(k, d)| block(k, d)),
+                LayerKind::Fill(f) => {
+                    let (k, d) = fx::write_fill(f, tiles);
+                    block(k, &d);
+                }
+                _ => {}
+            }
+            if let Some(s) = o.l.style.as_ref().filter(|s| s.any()) {
+                block(if o.section > 0 { b"lfxs" } else { b"lfx2" }, &fx::write_style(s, tiles));
+            }
         }
         info.extend((x.len() as u32).to_be_bytes());
         info.extend(x);
@@ -918,22 +1004,26 @@ pub fn encode(doc: &Document, c: &Compositor, big: bool) -> Result<(Vec<u8>, Vec
         if big { out.extend((n as u64).to_be_bytes()) } else { out.extend(size32(n)?) }
         Ok(())
     };
-    let (word, info) = (if big { 8 } else { 4 }, if multi { vec![] } else { layer_bytes(doc, big, clear, &mut notes)? });
+    let mut tiles = Tiles::default();
+    let (word, info) = (if big { 8 } else { 4 }, if multi { vec![] } else { layer_bytes(doc, big, clear, &mut tiles, &mut notes)? });
+    let pats = pattern_block(&tiles)?;
     if info.is_empty() {
         len(&mut out, 0)?;
     } else if depth > 8 {
         // Über 8 Bit bleibt der übliche Platz leer, die Ebenen stehen in einem Zusatzblock.
-        len(&mut out, info.len() + 2 * word + 12)?;
+        len(&mut out, info.len() + 2 * word + 12 + pats.len())?;
         len(&mut out, 0)?;
         out.extend([0; 4]);
         out.extend(if depth == 16 { b"8BIMLr16" } else { b"8BIMLr32" });
         len(&mut out, info.len())?;
         out.extend(info);
+        out.extend(pats);
     } else {
-        len(&mut out, info.len() + word + 4)?;
+        len(&mut out, info.len() + word + 4 + pats.len())?;
         len(&mut out, info.len())?;
         out.extend(info);
         out.extend(0u32.to_be_bytes());
+        out.extend(pats);
     }
     // Gesamtbild: Zeilenlängen aller Kanäle zuerst, danach die Daten.
     let mut p = c.flatten(doc);

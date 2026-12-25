@@ -23,9 +23,12 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 
 ![3D-Bereich im Theme Dark](docs/bilder/3d.jpg)
 
+![Technische Zeichnung mit Schnitt und Einzelheit](docs/bilder/zeichnung.jpg)
+
 - Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
 - Baugruppen mit Gelenken, Bewegungsstudie, Explosionsansicht und Stückliste
+- Technische Zeichnungen mit Schnitten, Bemaßung, Schriftfeld und Stückliste als PDF, DXF oder SVG
 - Texturen, gerenderte Bilder und Varianten eines Teils als Tabelle
 - Teilebibliothek mit Schrauben, Muttern und Lagern samt passender Bohrung
 - Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht, Vorschlag für die Ausrichtung
@@ -36,6 +39,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 ## In beiden Bereichen
 
 - Assistent mit lokalem oder Online-Modell nach Wahl (Ollama, LM Studio, OpenRouter, ChatGPT, Gemini, Claude)
+- Erweiterungen mit eigenen Befehlen und 3D-Bausteinen, [selbst geschrieben](docs/ERWEITERUNGEN.md) oder von anderen
 - Skripte, Kommandozeile und MCP-Server, auf Wunsch auch für eine KI im eigenen Netzwerk
 - Anzeige „Einfach“ oder „Experte“
 - Fünf Themes: Dark, Light, Lite, Lite Dark und Modern

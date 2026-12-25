@@ -35,7 +35,7 @@ fn home() {
 fn app(theme: Theme) -> H {
     home();
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_eframe(move |cc| {
-        let set = Settings { theme, lang: Some(pixelflop::lang::Lang::De), check_updates: false, ..Default::default() };
+        let set = Settings { theme, lang: Some(pixelflop::lang::Lang::De), check_updates: false, monitor: "-".into(), ..Default::default() };
         let mut a = App::new(&cc.egui_ctx, set);
         a.use_gpu(cc.wgpu_render_state.as_ref());
         a

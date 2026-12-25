@@ -789,6 +789,8 @@ pub struct Proof {
     /// Helligkeit der Anzeige bei 32 Bit, in Blendenstufen.
     pub exposure: f32,
     pub vision: Vision,
+    /// Farbprofil des Monitors; ohne Angabe sRGB.
+    pub screen: Option<Arc<Profile>>,
 }
 
 /// Farbsehen, das die Ansicht nachstellt.
@@ -864,8 +866,25 @@ pub fn to_srgb(b: PixelBuf, setup: &ColorSetup) -> PixelBuf {
 
 /// Übersetzt Dokumentwerte in 8-Bit-sRGB für den Bildschirm.
 pub fn to_screen(b: PixelBuf, setup: &ColorSetup, proof: &Proof) -> PixelBuf {
-    let mut o = proofed(b, setup, proof);
-    proof.vision.show(&mut o);
+    let Some(s) = proof.screen.as_ref().filter(|s| s.mode == Mode::Rgb) else {
+        let mut o = proofed(b, setup, proof);
+        proof.vision.show(&mut o);
+        return o;
+    };
+    // Ohne Zwischenschritt über sRGB, damit ein Monitor mit großem Farbraum ihn auch zeigt.
+    let plain = !proof.gamut && proof.vision == Vision::Normal && setup.table.is_none() && (b.fl.is_none() || proof.exposure == 0.0);
+    let mut o = if plain {
+        match &proof.target {
+            Some(t) => convert(t, s, Intent::Perceptual).buf(&setup.out(&b, t, proof.intent)),
+            None => setup.out(&b, s, Intent::Perceptual),
+        }
+    } else {
+        let mut o = proofed(b, setup, proof);
+        proof.vision.show(&mut o);
+        convert(&SRGB, s, Intent::Perceptual).buf(&o)
+    };
+    o.k = None;
+    o.set_depth(8);
     o
 }
 fn proofed(b: PixelBuf, setup: &ColorSetup, proof: &Proof) -> PixelBuf {

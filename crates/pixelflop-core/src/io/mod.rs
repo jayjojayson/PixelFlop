@@ -2,6 +2,7 @@
 
 pub mod exr;
 pub mod flat;
+mod fx;
 pub mod kra;
 pub mod ora;
 pub mod pdf;
@@ -87,12 +88,11 @@ pub struct Opened {
     pub notes: Vec<Note>,
 }
 impl Note {
-    pub const ALL: [Note; 11] = [
+    pub const ALL: [Note; 10] = [
         Note::TextAsPixels,
         Note::AdjustmentsSkipped,
         Note::DuotoneAsGray,
         Note::EffectsSkipped,
-        Note::StylesNotSaved,
         Note::AdjustmentsNotSaved,
         Note::StylesBaked,
         Note::ShapesAsPixels,
@@ -107,7 +107,6 @@ pub enum Note {
     AdjustmentsSkipped,
     DuotoneAsGray,
     EffectsSkipped,
-    StylesNotSaved,
     AdjustmentsNotSaved,
     StylesBaked,
     ShapesAsPixels,
@@ -124,10 +123,9 @@ impl Note {
             Note::Merged => ("Gruppen mit Maske oder Stil sind zu einer Ebene zusammengefasst.", "Groups with a mask or style are merged into one layer."),
             Note::BlendChanged => ("Einige Mischmodi gibt es auf der anderen Seite nicht genau so.", "Some blend modes have no exact match."),
             Note::LayersSkipped => ("Einige Ebenen (etwa Vektor-, Filter- oder verknüpfte Ebenen) wurden nicht übernommen.", "Some layers (such as vector, filter or linked layers) were not imported."),
-            Note::AdjustmentsSkipped => ("Einstellungsebenen aus der PSD wurden nicht übernommen.", "Adjustment layers in the PSD were not imported."),
+            Note::AdjustmentsSkipped => ("Einige Einstellungsebenen aus der PSD wurden nicht übernommen.", "Some adjustment layers in the PSD were not imported."),
             Note::DuotoneAsGray => ("PSD-Dateien geben Duplex nur als Graustufen weiter, ohne die Druckfarben.", "PSD files pass duotones on as grayscale only, without the inks."),
-            Note::EffectsSkipped => ("Ebenenstile aus der PSD wurden nicht übernommen.", "Layer styles in the PSD were not imported."),
-            Note::StylesNotSaved => ("Ebenenstile sind in der PSD nur im Gesamtbild enthalten, nicht je Ebene.", "Layer styles are only in the PSD's merged image, not per layer."),
+            Note::EffectsSkipped => ("Einige Ebenenstile aus der PSD wurden nicht übernommen.", "Some layer styles in the PSD were not imported."),
             Note::AdjustmentsNotSaved => ("Einstellungsebenen sind nur im Gesamtbild enthalten.", "Adjustment layers are only in the merged image."),
         };
         if de { d } else { e }

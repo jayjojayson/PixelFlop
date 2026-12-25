@@ -9,6 +9,8 @@ macro_rules! errors {
             /// Unbekannter Parameter.
             Unknown(String),
             File(String),
+            /// Meldung aus einem Bausteinskript.
+            Script(String),
             $($name,)*
         }
         impl Error {
@@ -20,11 +22,13 @@ macro_rules! errors {
                     (Error::Unknown(s), false) => format!("There is no such parameter: {s}"),
                     (Error::File(s), true) => format!("Dateifehler: {s}"),
                     (Error::File(s), false) => format!("File error: {s}"),
+                    (Error::Script(s), true) => format!("Das Skript des Bausteins meldet: {s}"),
+                    (Error::Script(s), false) => format!("The script of the part reports: {s}"),
                     $((Error::$name, true) => $de.into(), (Error::$name, false) => $en.into(),)*
                 }
             }
             pub fn all() -> Vec<Error> {
-                vec![Error::Formula("{}".into()), Error::Unknown("{}".into()), Error::File("{}".into()), $(Error::$name),*]
+                vec![Error::Formula("{}".into()), Error::Unknown("{}".into()), Error::File("{}".into()), Error::Script("{}".into()), $(Error::$name),*]
             }
         }
     };
@@ -70,6 +74,8 @@ errors! {
     NoRoom = "An der Schnittfläche ist kein Platz für die Verbinder. Durchmesser oder Tiefe verkleinern.", "There is no room for the connectors on the cut face. Reduce the diameter or the depth.";
     OpenRib = "Die Linie führt nicht bis an den Körper. Andere Seite wählen oder die Linie anders legen.", "The line does not lead to the body. Choose the other side or draw the line differently.";
     OpenLoop = "Die Gelenke lassen sich so nicht schließen.", "The joints cannot be closed this way.";
+    ScriptHead = "Der Erweiterung fehlen Name oder Befehle im Kopf.", "The extension has no name or no commands in its header.";
+    ScriptLimit = "Das Skript rechnet zu lange oder erzeugt zu viel und wurde angehalten.", "The script takes too long or creates too much and was stopped.";
     Format = "Dieses 3D-Format wird nicht unterstützt.", "This 3D format is not supported.";
 }
 impl std::fmt::Display for Error {

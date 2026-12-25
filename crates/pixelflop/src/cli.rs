@@ -331,7 +331,10 @@ fn models(files: &[PathBuf], to: &Path, format: Option<String>, overwrite: bool)
             Err(format!("{} {}", t("Die Datei gibt es schon:", "The file already exists:"), target.display()))
         } else {
             tools::open(&mut app, f).and_then(|_| {
-                let b = app.m().map(|d| tools::encode(d, &ext, &[]));
+                if let Some(d) = app.mm().filter(|d| ext == "pdf" && d.design.model.sheets.is_empty()) {
+                    crate::cad::paper::sheet_ready(d);
+                }
+                let b = app.m().map(|d| tools::encode(d, &ext, &[], None));
                 app.cad_drop(app.cad.cur);
                 b.ok_or_else(String::new)?
             })

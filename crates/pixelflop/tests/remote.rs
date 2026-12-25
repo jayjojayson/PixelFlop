@@ -79,8 +79,8 @@ fn edits_an_image_over_mcp() {
     // Vorhandenes bleibt ohne ausdrückliche Angabe unberührt.
     assert_eq!(call(&mut s, "save_image", json!({"document": doc, "path": psd}))["isError"], true);
     let v = ok(&mut s, "open_image", json!({"path": psd}));
-    // Einstellungsebenen kommen in einer PSD nur ins Gesamtbild.
-    assert_eq!(v["layers"].as_array().unwrap().len(), 4);
+    // Auch die Einstellungsebene steht in der PSD.
+    assert_eq!(v["layers"].as_array().unwrap().len(), 5);
     let v = ok(&mut s, "place_image", json!({"document": doc, "path": psd, "width": 100, "x": 5, "y": 6}));
     assert_eq!(v["layers"][0]["bounds"], json!([5, 6, 100, 75]));
     // Fehler erklären sich, statt etwas halb zu tun.
@@ -255,4 +255,56 @@ fn builds_an_assembly_over_mcp() {
     ok(&mut s, "save_model", json!({"model": m, "path": p}));
     let v = ok(&mut s, "open_model", json!({"path": p}));
     assert_eq!((v["components"].as_array().unwrap().len(), v["joints"].as_array().unwrap().len(), v["variants"].as_array().unwrap().len()), (3, 1, 1));
+}
+
+#[test]
+fn draws_a_sheet_over_mcp() {
+    let d = dir().join("sheet");
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({"name": "Platte"}))["model"].clone();
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "primitive", "shape": "box", "at": [0, 0, 0], "size": [80, 50, 10], "op": "new"}}));
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "hole", "spots": {"on": {"plane": {"face": {"at": [0, 0, 10]}}, "at": [[25, 10], [-25, 10]]}}, "d": 8}}));
+    let v = ok(&mut s, "add_drawing", json!({"model": m, "setup": {"paper": "A4", "fields": {"number": "PF-7"}}}));
+    let id = v["drawing"].clone();
+    assert_eq!((v["views"].as_array().unwrap().len(), &v["setup"]["paper"][0]), (4, &json!(297.0)), "{v}");
+    assert!(v["marks"].as_array().unwrap().iter().any(|m| m["values"]["type"] == "round"), "{v}");
+    let top = v["views"].as_array().unwrap().iter().find(|v| (v["max"][1].as_f64().unwrap() - 25.0).abs() < 1e-6).unwrap()["view"].clone();
+    let n = v["marks"].as_array().unwrap().len();
+    let v = ok(&mut s, "edit_drawing", json!({"model": m, "drawing": id, "table": true,
+        "views": [{"section": top, "line": [[-45, 10], [45, 10]], "at": [90, 60]}, {"detail": top, "center": [25, 10], "radius": 6, "at": [230, 150]}],
+        "marks": [
+            {"type": "dimension", "view": top, "on": [[25, 10], [-25, 10]], "at": [0, 40], "values": {"text": {"tol": {"even": 0.1}}}},
+            {"type": "roughness", "view": top, "on": [[40, 0]], "at": [55, 10], "values": {"text": "Ra 1.6"}},
+            {"type": "note", "at": [30, 30], "values": {"text": "Kanten gebrochen"}}]}));
+    let marks = v["marks"].as_array().unwrap();
+    assert_eq!((v["views"].as_array().unwrap().len(), marks.len()), (6, n + 3), "{v}");
+    assert_eq!((&marks[n]["values"]["type"], &marks[n]["values"]["text"]["tol"]["even"]), (&json!("length"), &json!(0.1)), "{v}");
+    assert!(marks.iter().all(|m| m.get("lost").is_none()));
+    let ids: std::collections::HashSet<u64> = marks.iter().map(|m| m["mark"].as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), marks.len());
+    // Fehler ändern nichts
+    for bad in [json!({"marks": [{"type": "datum", "view": top, "on": [[500, 500]]}]}), json!({"setup": {"papre": 1}}), json!({"views": [{"at": [0, 0]}]})] {
+        let mut a = bad;
+        (a["model"], a["drawing"]) = (m.clone(), id.clone());
+        assert_eq!(call(&mut s, "edit_drawing", a)["isError"], true);
+    }
+    let r = call(&mut s, "view_drawing", json!({"model": m, "drawing": id}));
+    assert_eq!(r["content"][0]["type"], "image");
+    if let Some(p) = std::env::var_os("PIXELFLOP_SHOTS") {
+        std::fs::write(std::path::Path::new(&p).join("sheet-mcp.png"), pixelflop::mcp::unbase64(r["content"][0]["data"].as_str().unwrap()).unwrap()).unwrap();
+    }
+    for n in ["platte.pdf", "platte.dxf", "platte.svg", "platte.pixelflop3d"] {
+        ok(&mut s, "save_model", json!({"model": m, "path": d.join(n)}));
+    }
+    assert!(std::fs::read(d.join("platte.pdf")).unwrap().starts_with(b"%PDF"));
+    // Das gesicherte Modell bringt sein Blatt mit; auf der Kommandozeile entsteht für andere Dateien ein neues.
+    ok(&mut s, "save_model", json!({"model": m, "path": d.join("netz.stl")}));
+    for f in ["platte.pixelflop3d", "netz.stl"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_pixelflop")).args(["convert", f, "--to", &format!("{f}.pdf")]).current_dir(&d).env("PIXELFLOP_HOME", d.join("home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(std::fs::read(d.join(format!("{f}.pdf"))).unwrap().starts_with(b"%PDF"));
+    }
+    ok(&mut s, "edit_drawing", json!({"model": m, "drawing": id, "delete": true}));
+    assert!(ok(&mut s, "describe_model", json!({"model": m}))["drawings"].as_array().unwrap().is_empty());
 }

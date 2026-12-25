@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 pixelflop-core.workspace = true
 pixelflop-cad.workspace = true
+pixelflop-sys.workspace = true
 pixelflop-update.workspace = true
 serde.workspace = true
 serde_json.workspace = true

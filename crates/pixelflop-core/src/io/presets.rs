@@ -70,7 +70,7 @@ fn skip(r: &mut Rd, n: usize) -> Result<()> {
     r.take(n.min(r.left())).map(|_| ())
 }
 /// Text in UTF-16 mit vorangestellter Zeichenzahl.
-fn wide(r: &mut Rd) -> Result<String> {
+pub(super) fn wide(r: &mut Rd) -> Result<String> {
     let n = r.u32()? as usize;
     wide_of(r, n)
 }
@@ -115,7 +115,10 @@ fn hsb(h: f64, s: f64, b: f64) -> [u8; 3] {
 fn lab(l: f64, a: f64, b: f64) -> [u8; 3] {
     let y = (l + 16.0) / 116.0;
     let f = |t: f64| if t > 6.0 / 29.0 { t * t * t } else { (t - 4.0 / 29.0) * 108.0 / 841.0 };
-    let (x, y, z) = (f(y + a / 500.0) * 0.96422, f(y), f(y - b / 200.0) * 0.82521);
+    xyz([f(y + a / 500.0) * 0.96422, f(y), f(y - b / 200.0) * 0.82521])
+}
+/// XYZ bei D50 nach sRGB.
+pub(super) fn xyz([x, y, z]: [f64; 3]) -> [u8; 3] {
     let g = |v: f64| byte(255.0 * if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 });
     [
         g(3.133_856 * x - 1.616_867 * y - 0.490_615 * z),
@@ -124,7 +127,7 @@ fn lab(l: f64, a: f64, b: f64) -> [u8; 3] {
     ]
 }
 /// Farbe aus Farbraum und vier Zahlen, wie sie Farbtafeln benutzen.
-fn quad(space: u16, v: [u16; 4]) -> Option<[u8; 3]> {
+pub(super) fn quad(space: u16, v: [u16; 4]) -> Option<[u8; 3]> {
     let f = v.map(|v| v as f64 / 65535.0);
     let s = |v: u16| v as i16 as f64 / 100.0;
     Some(match space {
@@ -294,7 +297,7 @@ pub fn write_swatches(v: &[(String, [u8; 3])], ext: &str) -> Vec<u8> {
 
 /// Wert in einer Beschreibung aus Schlüsseln und Werten.
 #[derive(Clone, Debug)]
-enum Val {
+pub(super) enum Val {
     Obj(Desc),
     List(Vec<Val>),
     Num(f64),
@@ -302,30 +305,31 @@ enum Val {
     /// Aufzählungswert.
     Pick(String),
     Bool(bool),
+    Raw(Vec<u8>),
     Other,
 }
 #[derive(Clone, Debug, Default)]
-struct Desc {
+pub(super) struct Desc {
     class: String,
-    v: HashMap<String, Val>,
+    pub(super) v: HashMap<String, Val>,
 }
 impl Desc {
-    fn obj(&self, k: &str) -> Option<&Desc> {
+    pub(super) fn obj(&self, k: &str) -> Option<&Desc> {
         if let Some(Val::Obj(d)) = self.v.get(k) { Some(d) } else { None }
     }
     fn list(&self, k: &str) -> &[Val] {
         if let Some(Val::List(d)) = self.v.get(k) { d } else { &[] }
     }
-    fn num(&self, k: &str) -> Option<f64> {
+    pub(super) fn num(&self, k: &str) -> Option<f64> {
         if let Some(Val::Num(d)) = self.v.get(k) { Some(*d).filter(|v| v.is_finite()) } else { None }
     }
-    fn text(&self, k: &str) -> Option<&str> {
+    pub(super) fn text(&self, k: &str) -> Option<&str> {
         if let Some(Val::Text(d)) = self.v.get(k) { Some(d) } else { None }
     }
     fn pick(&self, k: &str) -> &str {
         if let Some(Val::Pick(d)) = self.v.get(k) { d } else { "" }
     }
-    fn on(&self, k: &str) -> bool {
+    pub(super) fn on(&self, k: &str) -> bool {
         matches!(self.v.get(k), Some(Val::Bool(true)))
     }
     fn pct(&self, k: &str, or: f32) -> f32 {
@@ -336,7 +340,7 @@ fn id(r: &mut Rd) -> Result<String> {
     let n = r.u32()? as usize;
     Ok(String::from_utf8_lossy(r.take(if n == 0 { 4 } else { n })?).trim_end().to_string())
 }
-fn desc(r: &mut Rd, deep: usize) -> Result<Desc> {
+pub(super) fn desc(r: &mut Rd, deep: usize) -> Result<Desc> {
     if deep > 32 {
         return Err(BAD);
     }
@@ -391,7 +395,11 @@ fn value(r: &mut Rd, deep: usize) -> Result<Val> {
             id(r)?;
             Val::Other
         }
-        b"alis" | b"tdta" | b"Pth " => {
+        b"tdta" => {
+            let n = r.u32()? as usize;
+            Val::Raw(r.take(n)?.to_vec())
+        }
+        b"alis" | b"Pth " => {
             let n = r.u32()? as usize;
             r.take(n)?;
             Val::Other
@@ -419,7 +427,7 @@ fn value(r: &mut Rd, deep: usize) -> Result<Val> {
     })
 }
 
-fn color_of(d: &Desc) -> Option<[u8; 3]> {
+pub(super) fn color_of(d: &Desc) -> Option<[u8; 3]> {
     let n = |k: &str| d.num(k);
     Some(match d.class.as_str() {
         "RGBC" => [byte(n("Rd")?), byte(n("Grn")?), byte(n("Bl")?)],
@@ -430,19 +438,28 @@ fn color_of(d: &Desc) -> Option<[u8; 3]> {
         _ => return None,
     })
 }
-fn blend_of(s: &str) -> BlendMode {
-    const MAP: &[(&str, &[u8; 4])] = &[
-        ("Dslv", b"diss"), ("Drkn", b"dark"), ("Mltp", b"mul "), ("CBrn", b"idiv"), ("linearBurn", b"lbrn"), ("darkerColor", b"dkCl"), ("Lghn", b"lite"), ("Scrn", b"scrn"), ("CDdg", b"div "),
-        ("linearDodge", b"lddg"), ("lighterColor", b"lgCl"), ("Ovrl", b"over"), ("SftL", b"sLit"), ("HrdL", b"hLit"), ("vividLight", b"vLit"), ("linearLight", b"lLit"), ("pinLight", b"pLit"),
-        ("hardMix", b"hMix"), ("Dfrn", b"diff"), ("Xclu", b"smud"), ("blendSubtraction", b"fsub"), ("blendDivide", b"fdiv"), ("H", b"hue "), ("Strt", b"sat "), ("Clr", b"colr"), ("Lmns", b"lum "),
-    ];
-    MAP.iter().find(|m| m.0 == s).map_or(BlendMode::Normal, |m| BlendMode::from_psd(m.1))
+/// Namen der Mischmodi in Beschreibungen neben ihrem Kürzel.
+const MODES: &[(&str, &[u8; 4])] = &[
+    ("Dslv", b"diss"), ("Drkn", b"dark"), ("Mltp", b"mul "), ("CBrn", b"idiv"), ("linearBurn", b"lbrn"), ("darkerColor", b"dkCl"), ("Lghn", b"lite"), ("Scrn", b"scrn"), ("CDdg", b"div "),
+    ("linearDodge", b"lddg"), ("lighterColor", b"lgCl"), ("Ovrl", b"over"), ("SftL", b"sLit"), ("HrdL", b"hLit"), ("vividLight", b"vLit"), ("linearLight", b"lLit"), ("pinLight", b"pLit"),
+    ("hardMix", b"hMix"), ("Dfrn", b"diff"), ("Xclu", b"smud"), ("blendSubtraction", b"fsub"), ("blendDivide", b"fdiv"), ("H", b"hue "), ("Strt", b"sat "), ("Clr", b"colr"), ("Lmns", b"lum "),
+];
+pub(super) fn blend_of(s: &str) -> BlendMode {
+    MODES.iter().find(|m| m.0 == s).map_or(BlendMode::Normal, |m| BlendMode::from_psd(m.1))
+}
+/// Gegenstück zu `blend_of`; Kürzel mit weniger als vier Zeichen werden aufgefüllt.
+pub(super) fn blend_key(b: BlendMode) -> &'static str {
+    match MODES.iter().find(|m| m.1 == b.psd_key()).map_or("Nrml", |m| m.0) {
+        "H" => "H   ",
+        "Clr" => "Clr ",
+        s => s,
+    }
 }
 
 // ---------------------------------------------------------------- Verläufe
 
 /// Farb- und Deckungsstufen zusammen: Ort 0 bis 1, Wert, Mitte zum nächsten Punkt.
-fn stops(col: &mut [(f32, [f32; 3], f32)], op: &mut [(f32, f32, f32)]) -> Vec<GradientStop> {
+pub(super) fn stops(col: &mut [(f32, [f32; 3], f32)], op: &mut [(f32, f32, f32)]) -> Vec<GradientStop> {
     col.sort_by(|a, b| a.0.total_cmp(&b.0));
     op.sort_by(|a, b| a.0.total_cmp(&b.0));
     // Zwischen zwei Punkten verschiebt die Mitte den Ort des halben Übergangs.
@@ -667,7 +684,7 @@ fn pat(d: &[u8], o: &mut Presets) -> Result<()> {
     Ok(())
 }
 /// Muster hintereinander, mit oder ohne vorangestellte Länge.
-fn pattern_block(mut r: Rd) -> HashMap<String, Arc<Texture>> {
+pub(super) fn pattern_block(mut r: Rd) -> HashMap<String, Arc<Texture>> {
     let mut m = HashMap::new();
     while r.left() > 24 {
         let peek = &r.d[r.p..r.p + 8];
@@ -948,7 +965,21 @@ fn effect<'a>(d: &'a Desc, k: &str, many: &str) -> Option<&'a Desc> {
     let v = d.list(many).iter().filter_map(|v| if let Val::Obj(d) = v { Some(d) } else { None });
     v.clone().find(|d| d.on("enab")).or_else(|| d.obj(k)).or_else(|| v.clone().next())
 }
-fn style_of(d: &Desc, pats: &HashMap<String, Arc<Texture>>) -> LayerStyle {
+pub(super) fn gradient_fill(e: &Desc) -> Option<FillSpec> {
+    let kind = match e.pick("Type") {
+        "Rdl" => GradientKind::Radial,
+        "Angl" => GradientKind::Angle,
+        "Rflc" => GradientKind::Reflected,
+        "Dmnd" => GradientKind::Diamond,
+        _ => GradientKind::Linear,
+    };
+    let deg = |d: &Desc, k: &str, or: f32| d.num(k).map_or(or, |v| v as f32);
+    e.obj("Grad").and_then(gradient_of).map(|stops| FillSpec::Gradient { gradient: GradientSpec { kind, stops, reverse: e.on("Rvrs"), dither: e.on("Dthr") }, angle: deg(e, "Angl", 90.0), scale: (e.pct("Scl", 1.0) * 100.0).clamp(10.0, 300.0) })
+}
+pub(super) fn pattern_fill(e: &Desc, pats: &HashMap<String, Arc<Texture>>) -> Option<FillSpec> {
+    e.obj("Ptrn").and_then(|p| pats.get(p.text("Idnt")?)).map(|t| FillSpec::Tile { image: t.clone(), scale: (e.pct("Scl", 1.0) * 100.0).clamp(1.0, 1000.0) })
+}
+pub(super) fn style_of(d: &Desc, pats: &HashMap<String, Arc<Texture>>) -> LayerStyle {
     let mut s = LayerStyle::default();
     let col = |d: &Desc, k: &str, or: [u8; 3]| d.obj(k).and_then(color_of).unwrap_or(or);
     let len = |d: &Desc, k: &str, or: f32| d.num(k).map_or(or, |v| v.clamp(0.0, 5000.0) as f32);
@@ -1018,18 +1049,11 @@ fn style_of(d: &Desc, pats: &HashMap<String, Arc<Texture>>) -> LayerStyle {
         over(&mut s.color, e, Some(FillSpec::Solid([c[0], c[1], c[2], 255])));
     }
     if let Some(e) = effect(d, "GrFl", "gradientFillMulti") {
-        let kind = match e.pick("Type") {
-            "Rdl" => GradientKind::Radial,
-            "Angl" => GradientKind::Angle,
-            "Rflc" => GradientKind::Reflected,
-            "Dmnd" => GradientKind::Diamond,
-            _ => GradientKind::Linear,
-        };
-        let f = e.obj("Grad").and_then(gradient_of).map(|stops| FillSpec::Gradient { gradient: GradientSpec { kind, stops, reverse: e.on("Rvrs"), dither: e.on("Dthr") }, angle: deg(e, "Angl", 90.0), scale: (e.pct("Scl", 1.0) * 100.0).clamp(10.0, 300.0) });
+        let f = gradient_fill(e);
         over(&mut s.gradient, e, f);
     }
     if let Some(e) = d.obj("patternFill") {
-        let f = e.obj("Ptrn").and_then(|p| pats.get(p.text("Idnt")?)).map(|t| FillSpec::Tile { image: t.clone(), scale: (e.pct("Scl", 1.0) * 100.0).clamp(1.0, 1000.0) });
+        let f = pattern_fill(e, pats);
         over(&mut s.pattern, e, f);
     }
     if let Some(e) = effect(d, "FrFX", "frameFXMulti") {
@@ -1152,36 +1176,7 @@ fn csh(d: &[u8], o: &mut Presets) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Baut Testdateien nach der Formatbeschreibung.
-    #[derive(Default)]
-    struct W(Vec<u8>);
-    impl W {
-        fn raw(mut self, b: &[u8]) -> W {
-            self.0.extend(b);
-            self
-        }
-        fn n2(self, v: u16) -> W {
-            self.raw(&v.to_be_bytes())
-        }
-        fn n4(self, v: u32) -> W {
-            self.raw(&v.to_be_bytes())
-        }
-        fn wide(self, s: &str) -> W {
-            let u: Vec<u16> = s.encode_utf16().chain([0]).collect();
-            let w = self.n4(u.len() as u32);
-            u.iter().fold(w, |w, c| w.n2(*c))
-        }
-        fn block(self, b: &[u8]) -> W {
-            self.n4(b.len() as u32).raw(b)
-        }
-        fn obj(self, class: &str, items: &[(&str, W)]) -> W {
-            let w = self.wide("").key(class).n4(items.len() as u32);
-            items.iter().fold(w, |w, (k, v)| w.key(k).raw(&v.0))
-        }
-        fn key(self, k: &str) -> W {
-            if k.len() == 4 { self.n4(0) } else { self.n4(k.len() as u32) }.raw(k.as_bytes())
-        }
-    }
+    use super::super::fx::W;
     fn w() -> W {
         W::default()
     }

@@ -4,6 +4,7 @@
 
 pub mod asm;
 pub mod blend;
+pub mod brick;
 pub mod draw;
 pub mod error;
 pub mod expr;
@@ -21,6 +22,7 @@ pub mod parts;
 pub mod refs;
 pub mod scan;
 pub mod region;
+pub mod sheet;
 pub mod sketch;
 pub mod skin;
 pub mod solid;

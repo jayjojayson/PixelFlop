@@ -17,3 +17,4 @@ rayon = "1.12"
 manifold-rust = { version = "0.19", features = ["parallel"] }
 resvg = "0.51"
 roxmltree = "0.21"
+rhai = { version = "1.27", default-features = false, features = ["std"] }

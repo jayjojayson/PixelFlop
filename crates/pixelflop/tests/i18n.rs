@@ -96,6 +96,7 @@ fn texts() -> Texts {
     pixelflop_cad::trace::Env::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     pixelflop_core::figures::all().iter().for_each(|x| add(x.de, x.en));
     pixelflop_cad::model::Kind::NAMES.iter().for_each(|x| add(x.1, x.2));
+    pixelflop_cad::sheet::page::WORDS.iter().for_each(|x| add(x.0, x.1));
     pixelflop_cad::model::MATERIALS.iter().for_each(|x| add(x.0, x.1));
     pixelflop_cad::Error::all().iter().for_each(|x| add(&x.message(true), &x.message(false)));
     for (d, e) in both(&|| Tool::ALL.iter().flat_map(|x| [x.name().into(), x.tip().into()]).chain(Extra::ALL.iter().map(|x| x.name().into())).collect()) {
@@ -146,9 +147,9 @@ fn every_text_is_translated() {
             }
         }
         for k in m.keys() {
-            let ok = match k.split_once('|') {
+            let ok = all.contains_key(k) || match k.split_once('|') {
                 Some((e, d)) => all.get(e).is_some_and(|x| x.contains(d)),
-                None => all.contains_key(k),
+                None => false,
             };
             if !ok {
                 bad.push(format!("{l:?}: {k} wird nirgends gebraucht"));
@@ -186,7 +187,7 @@ fn french_and_spanish_interface() {
         }
     };
     for l in [Lang::Fr, Lang::Es] {
-        let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).wgpu().build_eframe(move |cc| App::new(&cc.egui_ctx, Settings { lang: Some(l), check_updates: false, ..Default::default() }));
+        let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).wgpu().build_eframe(move |cc| App::new(&cc.egui_ctx, Settings { lang: Some(l), check_updates: false, monitor: "-".into(), ..Default::default() }));
         let mut doc = Document::new(900, 600, 72.0, Some([250, 240, 225, 255]), "Photo");
         doc.insert_above_active(Layer::text("Texte", pixelflop_core::text::TextSpec { text: "Été · Año".into(), size: 90.0, matrix: [1.0, 0.0, 0.0, 1.0, 120.0, 260.0], ..Default::default() }));
         h.state_mut().add_doc(doc, "Photo".into(), None, "Neu");

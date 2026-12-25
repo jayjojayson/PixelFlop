@@ -16,6 +16,10 @@ Rechnen,        Körper,         prüfen, installieren,
 Dateiformate    Zeitleiste      neu starten
 ```
 
+Dazu kommt `pixelflop-sys`: die Verbindung zum Betriebssystem. Nur dieses kleine Paket darf unsicheren Code enthalten, in allen anderen
+verbietet ihn der Compiler. Es reicht unter macOS Dateien aus dem Finder, die Menüleiste und den Stiftdruck weiter und fragt unter Windows und X11 nach
+dem Farbprofil des Monitors.
+
 Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschirm testbar.
 
 ## 1. Rust-Kern (`pixelflop-core`)
@@ -36,6 +40,7 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `anim` / `dataset` | Einzelbilder und bewegte Dateien, Variablen und Datensätze |
 | `palette` / `measure` / `meta` | Bitmap, Farbtabellen und Überfüllung; Messwerte; Datei-Informationen |
 | `scene` | Beleuchtung, Baum und Rahmen |
+| `io::fx` | Einstellungsebenen, Füllungen und Ebenenstile in PSD |
 | `io::presets` | Vorgabedateien anderer Programme und eigene Sammlungen |
 | `photo` / `io::raw` | RAW-Dateien lesen und entwickeln, Objektiv- und Weitwinkelkorrektur |
 | `stitch` | Aufnahmen ausrichten und überblenden, Panorama, HDR |
@@ -70,7 +75,7 @@ die anderen nicht können.
 | `cli` / `mcp` | Kommandozeile und MCP-Server, auf Wunsch unsichtbar mit eigenen Bildern |
 | `bridge` | Verbindung eines MCP-Servers zum offenen Fenster, nur auf diesem Rechner und mit zufälligem Schlüssel |
 | `net` | MCP über HTTP für andere Rechner im Netz, abgeschaltet bis zur Freigabe, nur mit Schlüssel |
-| `script` | Skripte (Rhai), ohne eigenen Zugriff auf Netz oder Programme |
+| `script` / `ext` | Skripte (Rhai) und Erweiterungen, ohne eigenen Zugriff auf Netz oder Programme |
 | `ai` / `assist` / `generate` | Anbieter, Gespräch mit Werkzeugen, Bilder erzeugen |
 
 Dateizugriffe des Modells bestätigt der Benutzer. Schlüssel stehen in `keys.json` neben den Einstellungen, lesbar nur für das eigene Konto.
@@ -102,6 +107,8 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `asm` | Bauteile, Kopien, Gelenke, Kontakte und Bewegungsstudie |
 | `skin` / `trace` | Texturen und Oberflächen, gerendertes Bild mit Licht und Umgebung, Krümmung und Zugänglichkeit |
 | `extra` | Auswahlhilfen, verknüpfte Dateien, Verlauf und Vergleich |
+| `brick` | Eigene Bausteine als Skript, mit festen Grenzen für Zeit und Größe |
+| `sheet` | Technische Zeichnungen: sichtbare und verdeckte Linien, Schnitte, Maße und Zeichen, Schriftfeld, Ausgabe als PDF, DXF und SVG |
 | `inspect` | Messen, Gewicht, Überschneidungen, Druckprüfung |
 | `step` | STEP lesen und schreiben |
 | `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pixelflop3d`; Zeichnen der Ansicht |

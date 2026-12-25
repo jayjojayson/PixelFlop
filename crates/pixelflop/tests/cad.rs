@@ -25,7 +25,7 @@ fn app(theme: Theme) -> H {
         pixelflop::settings::use_home(d);
     });
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_eframe(move |cc| {
-        let set = Settings { theme, lang: Some(pixelflop::lang::Lang::De), check_updates: false, ..Default::default() };
+        let set = Settings { theme, lang: Some(pixelflop::lang::Lang::De), check_updates: false, monitor: "-".into(), ..Default::default() };
         let mut a = App::new(&cc.egui_ctx, set);
         a.use_gpu(cc.wgpu_render_state.as_ref());
         a
@@ -190,7 +190,7 @@ fn every_command_opens_and_closes() {
     assert!((v - 80.0 * 50.0 * 24.0).abs() < 1e-6);
     use CadCmd::*;
     // `Send` öffnet ein echtes Programm und hat einen eigenen Test mit einem Ersatz dafür.
-    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportSketch, ToImage, Send, Link];
+    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportSketch, ToImage, Send, Link, SheetOut];
     let around = |h: &mut H, c: CadCmd| {
         h.state_mut().cad_run(c);
         h.run_steps(3);
@@ -203,6 +203,9 @@ fn every_command_opens_and_closes() {
         around(&mut h, c);
         if matches!(h.state().m().unwrap().mode, Mode::Sketch(_)) {
             h.state_mut().sketch_done(false);
+        }
+        if matches!(h.state().m().unwrap().mode, Mode::Sheet(_)) {
+            h.state_mut().cad_run(Drawing);
         }
         assert!(matches!(h.state().m().unwrap().mode, Mode::Idle), "{c:?} bleibt offen");
         assert!((volume(&h) - v).abs() < 1e-6, "{c:?} hat das Modell verändert");
@@ -1257,4 +1260,170 @@ fn finishes_views_and_probes() {
     calm(&mut h);
     assert_eq!(h.state().docs.len(), docs + 1);
     assert_eq!((h.state().docs[docs].doc.width, h.state().docs[docs].doc.height), (160, 120));
+}
+
+#[test]
+fn extensions_bring_commands_and_parts() {
+    let mut h = new_model(Theme::Dark);
+    let code = pixelflop::ext::example();
+    h.state_mut().help.code = code.into();
+    h.state_mut().ext_from_editor();
+    h.run_steps(3);
+    shot(&mut h, "ext-install");
+    h.get_by_label("Installieren").click();
+    h.run_steps(5);
+    assert!(h.state().dialog.is_none());
+    h.state_mut().ext_manage();
+    h.run_steps(3);
+    shot(&mut h, "ext-manage");
+    h.state_mut().dialog = None;
+    // Der Baustein öffnet seinen Schritt mit den Angaben aus dem Kopf des Skripts.
+    h.state_mut().cad_run(CadCmd::Brick);
+    calm(&mut h);
+    shot(&mut h, "ext-brick");
+    h.state_mut().form_end(true);
+    calm(&mut h);
+    sound(&h);
+    assert!(volume(&h) > 500.0);
+    h.state_mut().ext_start(0);
+    h.run_steps(3);
+    shot(&mut h, "ext-run");
+}
+
+#[test]
+fn drawing_sheet_from_start_to_file() {
+    use pixelflop_cad::sheet::{Look, Sheet, What};
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let v = volume(&h);
+    fn sheet(h: &H) -> &Sheet {
+        let d = h.state().m().unwrap();
+        let Mode::Sheet(e) = &d.mode else { panic!("kein Blatt") };
+        d.design.model.sheets.iter().find(|s| s.id == e.id).unwrap()
+    }
+    fn paper(h: &H, p: [f64; 2]) -> Pos2 {
+        let Mode::Sheet(e) = &h.state().m().unwrap().mode else { panic!("kein Blatt") };
+        e.screen(p).unwrap()
+    }
+    let tap = |h: &mut H, p: [f64; 2]| {
+        let q = paper(h, p);
+        press(h, q, q);
+    };
+    h.state_mut().cad_run(CadCmd::Drawing);
+    calm(&mut h);
+    shot(&mut h, "sheet-new");
+    assert_eq!(sheet(&h).views.len(), 4);
+    h.state_mut().cad_run(CadCmd::SheetAuto);
+    shot(&mut h, "sheet-auto");
+    let n = sheet(&h).marks.len();
+    assert!(n >= 3, "{n}");
+    // Ein Maß von Hand: Unterkante der Vorderansicht
+    let front = sheet(&h).views[0].id;
+    let (k, _) = sheet(&h).map(front);
+    let c = sheet(&h).place(front);
+    key(&mut h, Key::D);
+    tap(&mut h, [c[0] + 3.0, c[1] - 12.0 * k]);
+    let q = paper(&h, [c[0] + 3.0, c[1] - 12.0 * k - 18.0]);
+    h.event(Event::PointerMoved(q));
+    shot(&mut h, "sheet-dim");
+    press(&mut h, q, q);
+    assert_eq!(sheet(&h).marks.len(), n + 1);
+    assert!(matches!(sheet(&h).marks[n].what, What::Length { .. }));
+    // Schnitt durch die Mitte der Draufsicht
+    let top = sheet(&h).views[1].id;
+    let (at, k) = (sheet(&h).place(top), sheet(&h).map(top).0);
+    h.state_mut().cad_run(CadCmd::ViewCut);
+    tap(&mut h, [at[0] - 45.0 * k, at[1]]);
+    tap(&mut h, [at[0] + 45.0 * k, at[1]]);
+    key(&mut h, Key::Enter);
+    let to = [at[0], at[1] - 38.0];
+    let q = paper(&h, to);
+    h.event(Event::PointerMoved(q));
+    shot(&mut h, "sheet-cut");
+    press(&mut h, q, q);
+    shot(&mut h, "sheet-section");
+    assert!(matches!(sheet(&h).views[4].look, Look::Section { .. }));
+    // Einzelheit an einer Ecke
+    h.state_mut().cad_run(CadCmd::ViewZoom);
+    tap(&mut h, [c[0] - 40.0 * k, c[1] + 12.0 * k]);
+    tap(&mut h, [c[0] - 40.0 * k + 8.0, c[1] + 12.0 * k]);
+    tap(&mut h, [370.0, 200.0]);
+    assert!(matches!(sheet(&h).views[5].look, Look::Detail { .. }));
+    // Text, Zeichen und Positionsnummer an der Vorderansicht
+    for (i, t) in [CadCmd::SheetText, CadCmd::SheetRough, CadCmd::SheetWeld, CadCmd::SheetFrame, CadCmd::SheetDatum, CadCmd::SheetBalloon].into_iter().enumerate() {
+        let n = sheet(&h).marks.len();
+        h.state_mut().cad_run(t);
+        let x = c[0] - 30.0 * k + i as f64 * 10.0 * k;
+        tap(&mut h, [x, c[1] + 12.0 * k]);
+        tap(&mut h, [x + 4.0, c[1] + 12.0 * k + 12.0 + (i % 3) as f64 * 9.0]);
+        assert_eq!(sheet(&h).marks.len(), n + 1, "{t:?}");
+        shot(&mut h, &format!("sheet-mark{i}"));
+    }
+    h.state_mut().cad_run(CadCmd::SheetTable);
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::Escape);
+    shot(&mut h, "sheet-full");
+    // Ziehen verschiebt eine Ansicht, Entf löscht sie, Rückgängig holt sie wieder.
+    let iso = sheet(&h).views[3].clone();
+    let p = sheet(&h).place(iso.id);
+    let (a, b) = (paper(&h, p), paper(&h, [p[0] + 12.0, p[1] + 6.0]));
+    press(&mut h, a, b);
+    assert!((sheet(&h).view(iso.id).unwrap().at[0] - iso.at[0] - 12.0).abs() < 1.5);
+    key(&mut h, Key::Delete);
+    assert!(sheet(&h).view(iso.id).is_none());
+    h.state_mut().run(Cmd::Undo);
+    h.run_steps(3);
+    assert!(sheet(&h).view(iso.id).is_some());
+    // Ausgabe
+    let dir = std::env::temp_dir().join(format!("pixelflop-sheet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = sheet(&h).id;
+    for (ext, start) in [("pdf", &b"%PDF"[..]), ("svg", b"<svg"), ("dxf", b"0")] {
+        let p = dir.join(format!("blatt.{ext}"));
+        h.state_mut().sheet_save(id, &p, ext);
+        let b = std::fs::read(&p).unwrap();
+        assert!(b.len() > 2000 && b.trim_ascii_start().starts_with(start), "{ext}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    h.state_mut().cad_run(CadCmd::Drawing);
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Idle));
+    assert!((volume(&h) - v).abs() < 1e-6);
+}
+
+/// Ein Teil aus der Praxis: Flansch mit Bohrungen, Schnitt und Einzelheit.
+#[test]
+fn drawing_of_a_real_part() {
+    use serde_json::json;
+    let mut h = new_model(Theme::Dark);
+    let m = h.state().m().unwrap().uid;
+    let run = |h: &mut H, name: &str, v: serde_json::Value| match pixelflop::cad::tools::run(h.state_mut(), name, v) {
+        Ok(pixelflop::mcp::Out::Json(v)) => v,
+        x => panic!("{name}: {x:?}"),
+    };
+    for f in [
+        json!({"type": "primitive", "shape": "box", "at": [0, 0, 0], "size": [90, 60, 12], "op": "new"}),
+        json!({"type": "fillet", "edges": [{"at": [45, 30, 6]}, {"at": [-45, 30, 6]}, {"at": [45, -30, 6]}, {"at": [-45, -30, 6]}], "r": 10}),
+        json!({"type": "primitive", "shape": "cylinder", "at": [0, 0, 12], "size": [40, 28, 0], "op": "join"}),
+        json!({"type": "hole", "spots": {"on": {"plane": {"face": {"at": [0, 0, 40]}}, "at": [[0, 0]]}}, "d": 24}),
+        json!({"type": "hole", "spots": {"on": {"plane": {"face": {"at": [33, 0, 12]}}, "at": [[33, 18], [-33, 18], [33, -18], [-33, -18]]}}, "d": 7, "depth": null, "kind": {"sink": {"d": 13, "angle": 90}}}),
+        json!({"type": "chamfer", "edges": [{"at": [20, 0, 40]}], "a": 1.5}),
+    ] {
+        run(&mut h, "add_feature", json!({"model": m, "feature": f}));
+    }
+    let v = run(&mut h, "add_drawing", json!({"model": m, "setup": {"scale": "1:1", "fields": {"title": "Flansch", "number": "PF-0815", "company": "Musterwerk", "author": "M. Muster"}}}));
+    let (id, top, front) = (v["drawing"].clone(), v["views"][1]["view"].clone(), v["views"][0]["view"].clone());
+    let v = run(&mut h, "edit_drawing", json!({"model": m, "drawing": id, "table": true,
+        "views": [{"section": top, "line": [[-52, 18], [0, 18], [0, 0], [52, 0]], "at": [100, 38]}, {"detail": front, "center": [20, 38], "radius": 6, "at": [380, 235], "scale": "2:1"}],
+        "marks": [{"type": "roughness", "view": front, "on": [[-10, 40]], "at": [-22, 32], "values": {"text": "Ra 1,6"}}]}));
+    assert!(v["marks"].as_array().unwrap().iter().all(|m| m.get("lost").is_none()));
+    h.state_mut().cad_run(CadCmd::Drawing);
+    shot(&mut h, "sheet-part");
+    // Ändert sich das Teil, folgt die Zeichnung, und der Schnitt bleibt an seiner Stelle.
+    let old = v["views"][4]["shows"]["section"]["line"].clone();
+    let step = h.state().m().unwrap().design.model.steps[0].id;
+    run(&mut h, "edit_step", json!({"model": m, "step": step, "changes": {"size": [100, 60, 12], "at": [5, 0, 0]}}));
+    h.run_steps(3);
+    let v = run(&mut h, "describe_drawing", json!({"model": m, "drawing": id}));
+    assert_eq!((&v["views"][0]["min"][0], &v["views"][0]["max"][0]), (&json!(-45.0), &json!(55.0)), "{v}");
+    assert_eq!((&old, &old[0]), (&v["views"][4]["shows"]["section"]["line"], &json!([-52.0, 18.0])));
 }

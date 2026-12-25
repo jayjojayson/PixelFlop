@@ -105,7 +105,7 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
         Kind::Revolve { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::Axis, t("Achse", "Axis"), Want::Axis)],
         Kind::Sweep { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::Axis, t("Weg", "Path"), Want::Path)],
         Kind::Loft { .. } => vec![(Part::Main, t("Profile der Reihe nach", "Profiles in order"), Want::Profile)],
-        Kind::Primitive { .. } | Kind::Coil { .. } | Kind::Relief { .. } | Kind::Canvas { .. } | Kind::Gear { .. } | Kind::Pulley { .. } | Kind::Splined { .. } => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
+        Kind::Primitive { .. } | Kind::Coil { .. } | Kind::Relief { .. } | Kind::Canvas { .. } | Kind::Gear { .. } | Kind::Pulley { .. } | Kind::Splined { .. } | Kind::Brick { .. } => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
         Kind::Hole { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot)],
         Kind::Part { .. } | Kind::Boss { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Rib { .. } => vec![(Part::Main, t("Linien", "Lines"), Want::Path), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
@@ -169,13 +169,13 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
 /// Verknüpfung eines Schritts, der einen neuen Körper erzeugt.
 pub fn op_of(k: &Kind) -> Option<&Op> {
     match k {
-        Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } | Kind::Gear { op, .. } | Kind::Pulley { op, .. } | Kind::Splined { op, .. } => Some(op),
+        Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } | Kind::Gear { op, .. } | Kind::Pulley { op, .. } | Kind::Splined { op, .. } | Kind::Brick { op, .. } => Some(op),
         _ => None,
     }
 }
 fn op_mut(k: &mut Kind) -> Option<&mut Op> {
     match k {
-        Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } | Kind::Gear { op, .. } | Kind::Pulley { op, .. } | Kind::Splined { op, .. } => Some(op),
+        Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } | Kind::Gear { op, .. } | Kind::Pulley { op, .. } | Kind::Splined { op, .. } | Kind::Brick { op, .. } => Some(op),
         _ => None,
     }
 }
@@ -246,7 +246,7 @@ fn point_of(k: &mut Kind, p: Part) -> Option<&mut PointRef> {
 fn bodies_of(k: &mut Kind, p: Part) -> Option<&mut Vec<BodyId>> {
     match (k, p) {
         (Kind::Combine { tools, .. }, Part::Targets) => Some(tools),
-        (Kind::Extrude { targets, .. } | Kind::Revolve { targets, .. } | Kind::Sweep { targets, .. } | Kind::Loft { targets, .. } | Kind::Primitive { targets, .. } | Kind::Coil { targets, .. } | Kind::Rib { targets, .. } | Kind::Part { targets, .. } | Kind::Boss { targets, .. } | Kind::Snap { targets, .. } | Kind::Grid { targets, .. } | Kind::Gear { targets, .. } | Kind::Pulley { targets, .. } | Kind::Splined { targets, .. }, Part::Targets) => Some(targets),
+        (Kind::Extrude { targets, .. } | Kind::Revolve { targets, .. } | Kind::Sweep { targets, .. } | Kind::Loft { targets, .. } | Kind::Primitive { targets, .. } | Kind::Coil { targets, .. } | Kind::Rib { targets, .. } | Kind::Part { targets, .. } | Kind::Boss { targets, .. } | Kind::Snap { targets, .. } | Kind::Grid { targets, .. } | Kind::Gear { targets, .. } | Kind::Pulley { targets, .. } | Kind::Splined { targets, .. } | Kind::Brick { targets, .. }, Part::Targets) => Some(targets),
         (Kind::Snap { into, .. }, Part::Into) => Some(into),
         (Kind::Split { bodies, .. } | Kind::Move { bodies, .. } | Kind::Scale { bodies, .. } | Kind::Remove { bodies } | Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::MeshFix { bodies, .. }, Part::Main) => Some(bodies),
         (k, Part::Main) => items_of(k).map(|i| &mut i.bodies),
@@ -261,7 +261,7 @@ fn faces_of(k: &mut Kind) -> Option<&mut Vec<FaceRef>> {
 }
 fn plane_of(k: &mut Kind, p: Part) -> Option<&mut PlaneRef> {
     match (k, p) {
-        (Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Relief { on, .. } | Kind::Canvas { on, .. } | Kind::Gear { on, .. } | Kind::Pulley { on, .. } | Kind::Splined { on, .. }, Part::Plane) => Some(on),
+        (Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Relief { on, .. } | Kind::Canvas { on, .. } | Kind::Gear { on, .. } | Kind::Pulley { on, .. } | Kind::Splined { on, .. } | Kind::Brick { on, .. }, Part::Plane) => Some(on),
         (Kind::Draft { plane, .. } | Kind::Mirror { plane, .. } | Kind::Split { by: plane, .. } | Kind::SplitFace { by: plane, .. } | Kind::ReplaceFace { by: plane, .. }, Part::Plane) => Some(plane),
         (Kind::Plane { def: PlaneDef::Offset(p, _) | PlaneDef::Angle(p, ..) | PlaneDef::Middle(p, _) } | Kind::Axis { def: AxisRef::Planes(p, _) } | Kind::Point { def: PointDef::Meet(_, p) }, Part::Plane) => Some(p),
         (Kind::Plane { def: PlaneDef::Middle(_, p) } | Kind::Axis { def: AxisRef::Planes(_, p) }, Part::Plane2) => Some(p),
@@ -444,7 +444,7 @@ pub fn put(k: &mut Kind, part: Part, p: &Pick, at: V3, st: &State) {
         Pick::Plane(n) => {
             let Some(r) = plane_of(k, part) else { return };
             *r = n.clone();
-            if let (Kind::Primitive { at: a, on, .. } | Kind::Coil { at: a, on, .. } | Kind::Gear { at: a, on, .. } | Kind::Pulley { at: a, on, .. } | Kind::Splined { at: a, on, .. }, Ok(f)) = (k, st.plane(n)) {
+            if let (Kind::Primitive { at: a, on, .. } | Kind::Coil { at: a, on, .. } | Kind::Gear { at: a, on, .. } | Kind::Pulley { at: a, on, .. } | Kind::Splined { at: a, on, .. } | Kind::Brick { at: a, on, .. }, Ok(f)) = (k, st.plane(n)) {
                 let q = f.to2(at);
                 if matches!(on, PlaneRef::Face(_)) {
                     (a[0], a[1]) = (q[0].round().into(), q[1].round().into());
@@ -624,6 +624,7 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
         CadCmd::Gear => Kind::Gear { on: PlaneRef::Xy, at: z(), turn: n("0"), kind: GearKind::Spur, m: n("2"), z: n("20"), width: n("8"), angle: n("20"), helix: n("0"), double: false, bore: n("5"), play: n("0.1"), op: Op::New, targets: vec![] },
         CadCmd::Pulley => Kind::Pulley { on: PlaneRef::Xy, at: z(), turn: n("0"), belt: Belt::default(), z: n("20"), width: n("7"), flange: n("1"), bore: n("5"), play: n("0.1"), op: Op::New, targets: vec![] },
         CadCmd::Splined => Kind::Splined { on: PlaneRef::Xy, at: z(), turn: n("0"), n: n("6"), inner: n("16"), outer: n("20"), b: n("4"), len: n("40"), play: n("0.2"), op: Op::New, targets: vec![] },
+        CadCmd::Brick => return crate::ext::first_brick(),
         CadCmd::PatPath => Kind::PatternPath { items: items(), path: open(), curves: vec![], n: n("5"), gap: None, align: true },
         CadCmd::PatPoints => Kind::PatternPoints { items: items(), sketch: st.sketches.iter().rev().find(|s| !pixelflop_cad::model::hole_spots(&s.1.sketch).is_empty()).map_or(0, |s| *s.0) },
         CadCmd::Grid => Kind::Grid { sketch: last, profiles: vec![], cell: Cell::default(), size: n("8"), wall: n("1.6"), border: n("2"), whole: false, depth: None, flip: false, targets: vec![] },
@@ -671,7 +672,7 @@ pub fn handles(k: &Kind, st: &State, v: &Vars) -> Vec<Handle> {
         }
         Kind::PushPull { faces, d } | Kind::Dome { faces, h: d } => faces.first().and_then(face).map(|(o, dir)| Handle { o, dir, v: get(d) }).into_iter().collect(),
         Kind::Emboss { face: f, h, .. } if set(f) => face(f).map(|(o, dir)| Handle { o, dir, v: get(h) }).into_iter().collect(),
-        Kind::Gear { on, at, .. } | Kind::Pulley { on, at, .. } | Kind::Splined { on, at, .. } => {
+        Kind::Gear { on, at, .. } | Kind::Pulley { on, at, .. } | Kind::Splined { on, at, .. } | Kind::Brick { on, at, .. } => {
             let Ok(f) = st.plane(on) else { return vec![] };
             let a = at.each_ref().map(get);
             vec![Handle { o: f.up([0.0, a[1]], a[2]), dir: f.x, v: a[0] }, Handle { o: f.up([a[0], 0.0], a[2]), dir: f.y, v: a[1] }, Handle { o: f.at([a[0], a[1]]), dir: f.n(), v: a[2] }]
@@ -748,7 +749,7 @@ pub fn pull(k: &mut Kind, i: usize, v: f64) {
             }
         }
         Kind::PushPull { d, .. } | Kind::Dome { h: d, .. } | Kind::Emboss { h: d, .. } | Kind::Plane { def: PlaneDef::Offset(_, d) } => *d = v.into(),
-        Kind::Gear { at, .. } | Kind::Pulley { at, .. } | Kind::Splined { at, .. } | Kind::Point { def: PointDef::At(at) } => at[i] = v.into(),
+        Kind::Gear { at, .. } | Kind::Pulley { at, .. } | Kind::Splined { at, .. } | Kind::Brick { at, .. } | Kind::Point { def: PointDef::At(at) } => at[i] = v.into(),
         Kind::Fillet { r, .. } | Kind::Chamfer { a: r, .. } => *r = pos(),
         Kind::Primitive { shape, at, size, .. } => match (i, tall(*shape)) {
             (0 | 1, _) => at[i] = v.into(),
@@ -1070,7 +1071,7 @@ pub fn auto_op(f: &mut Form, st: &State) {
             Some(s) if on_face(&s.sketch.on) => Some(if *flip { Op::Cut } else { Op::Join }),
             _ => Some(Op::New),
         },
-        Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Gear { on, .. } | Kind::Pulley { on, .. } | Kind::Splined { on, .. } => Some(if on_face(on) { Op::Join } else { Op::New }),
+        Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Gear { on, .. } | Kind::Pulley { on, .. } | Kind::Splined { on, .. } | Kind::Brick { on, .. } => Some(if on_face(on) { Op::Join } else { Op::New }),
         _ => None,
     };
     if let (Some(o), Some(m)) = (op, op_mut(&mut f.kind)) {
@@ -1447,6 +1448,12 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State) {
                 num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
             }
             seat_ui(ui, at, turn, v);
+        }
+        k @ Kind::Brick { .. } => {
+            crate::ext::brick_ui(ui, k, v, fo);
+            if let Kind::Brick { at, turn, .. } = k {
+                seat_ui(ui, at, turn, v);
+            }
         }
         Kind::MeshFix { crumbs, tol, smooth, .. } => {
             num_field(ui, t("Krümel bis", "Crumbs up to"), crumbs, v, "mm³", fo);

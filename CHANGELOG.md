@@ -3,6 +3,35 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.8] – 2026-12-25
+
+### Neu: Technische Zeichnungen im 3D-Bereich
+- **Zeichnungsblatt** mit Vorder-, Drauf- und Seitenansicht und Schrägbild, Maßstab und Anordnung kommen von selbst. Weitere Ansichten lassen sich ableiten, verschieben und einzeln einstellen, verdeckte Kanten erscheinen gestrichelt.
+- **Schnitte** entlang einer Linie, auch mit Stufen oder nur zur Hälfte, und vergrößerte **Einzelheiten**.
+- **Bemaßung:** Längen, Durchmesser, Halbmesser und Winkel mit einem Werkzeug, mit Toleranzen und Passungen. „Automatisch bemaßen“ setzt Außenmaße, Bohrungen und Mittellinien.
+- **Zeichen** für Oberflächen, Schweißnähte, Form- und Lagetoleranzen, Bezüge, dazu Hinweistexte.
+- **Schriftfeld, Stückliste und Positionsnummern**, eigene Vorlagen für Blätter, Papier von A5 bis A0 und US-Größen, europäische und amerikanische Anordnung.
+- **Ausgabe als PDF, DXF und SVG.** Im PDF bleiben Linien scharf und Texte durchsuchbar.
+- Die Zeichnung folgt dem Modell: Ändert sich ein Teil, ändern sich Ansichten und Maße mit.
+- Vier neue Werkzeuge für Assistent, MCP und Skripte. Auf der Kommandozeile macht `pixelflop convert teil.pixelflop3d --to teil.pdf` eine bemaßte Zeichnung.
+
+### Neu: Erweiterungen
+- **Eigene Befehle und 3D-Bausteine** in einer Datei mit der Endung `.pfext`, selbst geschrieben oder von anderen. Verwalten, prüfen, ein- und ausschalten im Menü.
+- Erweiterungen kommen nicht ins Internet und nicht an andere Programme. Dateien öffnen und speichern sie nur nach Rückfrage.
+- 3D-Bausteine sind ein Schritt in der Zeitleiste mit eigenen Angaben. Wie man sie schreibt, steht in [docs/ERWEITERUNGEN.md](docs/ERWEITERUNGEN.md).
+
+### Neu: Bildbearbeitung
+- **PSD, PSB und TIFF** behalten Einstellungsebenen, Füllebenen, Muster und Ebenenstile, beim Lesen und beim Schreiben. Bisher standen sie nur im zusammengerechneten Bild.
+- **Farbprofil des Monitors:** PixelFlop übernimmt es unter Windows und Linux mit X11 vom System, unter macOS rechnet das System selbst um. In den Einstellungen lässt sich ein anderes wählen.
+
+### Neu auf dem Mac
+- Dateien öffnen sich per Doppelklick im Finder, über „Öffnen mit“ und durch Ziehen auf das Symbol im Dock.
+- Die Menüs stehen in der Menüleiste von macOS, auf Wunsch zusätzlich im Fenster.
+- Stiftdruck wird ausgewertet.
+
+### Geändert
+- Projekte mit Zeichnungen oder eigenen Bausteinen brauchen zum Öffnen mindestens diese Version. Ältere Projekte öffnen sich wie bisher.
+
 ## [0.2.7] – 2026-12-25
 
 ### Neu: Bildbearbeitung

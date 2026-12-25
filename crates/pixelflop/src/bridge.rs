@@ -3,6 +3,7 @@
 
 use crate::app::{App, Done};
 use crate::canvas::Act;
+use crate::lang::t;
 use crate::mcp::{self, Out, Server};
 use crate::remote::Res;
 use crate::settings::dirs;
@@ -23,6 +24,9 @@ impl Stop {
     pub fn set(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
+    pub fn same(&self, o: &Stop) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
     pub fn on(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
@@ -30,11 +34,20 @@ impl Stop {
 /// Text eines Abbruchs; wird nirgends angezeigt.
 pub const STOPPED: &str = "stopped";
 
+/// Erweiterung, für die ein Aufruf kommt.
+#[derive(Clone, Debug)]
+pub struct Who {
+    pub name: Arc<str>,
+    /// Darf nach Dateien fragen.
+    pub files: bool,
+}
+
 pub struct Call {
     pub name: String,
     pub args: Value,
     /// Vor Zugriffen auf Dateien erst nachfragen.
     ask: bool,
+    pub who: Option<Who>,
     stop: Stop,
     reply: Sender<Res<Out>>,
 }
@@ -45,15 +58,32 @@ impl Call {
             // Ein Pfad schreibt eine Datei, ohne ihn ist es nur ein Blick.
             || self.name == "render_model" && !self.args["path"].is_null()
     }
+    /// Verstößt der Aufruf einer Erweiterung gegen ihre Rechte?
+    fn barred(&self) -> bool {
+        // Schritte können Dateien verknüpfen, die später still nachgeladen würden.
+        fn links(v: &Value) -> bool {
+            match v {
+                Value::Array(a) => a.iter().any(links),
+                Value::Object(o) => o.contains_key("link") || o.get("type").is_some_and(|t| t == "link") || o.contains_key("stamp") || o.values().any(links),
+                _ => false,
+            }
+        }
+        self.who.as_ref().is_some_and(|w| self.risky() && !w.files || matches!(self.name.as_str(), "run_steps" | "add_feature" | "edit_step") && links(&self.args))
+    }
 }
 
 /// Schickt Arbeit aus einem anderen Faden an das Programm.
 #[derive(Clone)]
 pub struct Poster {
+    who: Option<Who>,
     tx: Sender<(String, Done)>,
     ctx: Context,
 }
 impl Poster {
+    /// Derselbe Weg für eine Erweiterung.
+    pub fn for_ext(self, who: Who) -> Poster {
+        Poster { who: Some(who), ..self }
+    }
     pub fn post(&self, f: impl FnOnce(&mut App) + Send + 'static) {
         let _ = self.tx.send((String::new(), Box::new(f)));
         self.ctx.request_repaint();
@@ -61,7 +91,7 @@ impl Poster {
     /// Ruft ein Werkzeug auf und wartet auf das Ergebnis.
     pub fn call(&self, name: &str, args: Value, ask: bool, stop: &Stop) -> Res<Out> {
         let (reply, rx) = channel();
-        let c = Call { name: name.into(), args, ask, stop: stop.clone(), reply };
+        let c = Call { name: name.into(), args, ask: ask || self.who.is_some(), who: self.who.clone(), stop: stop.clone(), reply };
         self.post(move |a| a.calls.push_back(c));
         loop {
             match rx.recv_timeout(Duration::from_millis(100)) {
@@ -76,7 +106,7 @@ impl Poster {
 
 impl App {
     pub fn poster(&self) -> Poster {
-        Poster { tx: self.tx.clone(), ctx: self.ctx.clone() }
+        Poster { who: None, tx: self.tx.clone(), ctx: self.ctx.clone() }
     }
     /// Führt wartende Aufrufe aus, solange niemand sonst am Bild arbeitet.
     pub fn calls_tick(&mut self) {
@@ -86,6 +116,10 @@ impl App {
             }
             let Some(c) = self.calls.pop_front() else { return };
             if c.stop.on() {
+                continue;
+            }
+            if c.barred() {
+                let _ = c.reply.send(Err(t("Diese Erweiterung darf keine Dateien öffnen, speichern oder schließen.", "This extension may not open, save or close files.").into()));
                 continue;
             }
             if c.ask && c.risky() {

@@ -56,7 +56,9 @@ impl App {
                 ui.add_space(6.0);
                 self.space_switch(ui);
                 ui.add_space(4.0);
-                self.menu_bar(ui);
+                if self.set.window_menu || !pixelflop_sys::HAS_MENU {
+                    self.menu_bar(ui);
+                }
                 self.top_right(ui);
             });
         });
@@ -411,7 +413,8 @@ impl App {
                     ui.add(Spinner::new().size(13.0).color(k.accent2));
                     ui.label(small(format!("{b} …")));
                 } else {
-                    ui.add(Label::new(small(crate::cad::cmd::nav_text().replace('\n', "   ·   "))).truncate());
+                    let s = if matches!(self.m().map(|d| &d.mode), Some(crate::cad::Mode::Sheet(_))) { t("Verschieben: rechte Maustaste, freie Fläche oder Leertaste + ziehen   ·   Zoomen: Mausrad oder zwei Finger", "Pan: right mouse button, empty area or Space + drag   ·   Zoom: mouse wheel or two fingers").to_string() } else { crate::cad::cmd::nav_text().replace('\n', "   ·   ") };
+                    ui.add(Label::new(small(s)).truncate());
                 }
                 return;
             }

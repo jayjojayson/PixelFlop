@@ -480,6 +480,24 @@ pub enum Kind {
         #[serde(default)]
         targets: Vec<BodyId>,
     },
+    /// Baustein aus einem Skript. Das Skript liegt im Modell, damit die Datei überall gleich aussieht.
+    Brick {
+        code: String,
+        /// Funktion im Skript.
+        part: String,
+        #[serde(default)]
+        on: PlaneRef,
+        #[serde(default = "zero3")]
+        at: [Num; 3],
+        #[serde(default = "zero")]
+        turn: Num,
+        #[serde(default)]
+        values: BTreeMap<String, Num>,
+        #[serde(default)]
+        op: Op,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
     /// Welle mit Keilen, beim Ausschneiden eine Nabe mit Spiel.
     Splined {
         #[serde(default)]
@@ -557,7 +575,7 @@ pub enum Kind {
 }
 impl Kind {
     /// Kennung, deutscher und englischer Name.
-    pub const NAMES: [(&'static str, &'static str, &'static str); 53] = [
+    pub const NAMES: [(&'static str, &'static str, &'static str); 54] = [
         ("sketch", "Skizze", "Sketch"),
         ("extrude", "Extrusion", "Extrusion"),
         ("revolve", "Drehkörper", "Revolved body"),
@@ -611,6 +629,7 @@ impl Kind {
         ("grid", "Gitter", "Grid"),
         ("point", "Punkt", "Point"),
         ("link", "Verknüpfte Datei", "Linked file"),
+        ("brick", "Eigener Baustein", "Custom part"),
     ];
     pub fn index(&self) -> usize {
         match self {
@@ -667,6 +686,7 @@ impl Kind {
             Kind::Grid { .. } => 50,
             Kind::Point { .. } => 51,
             Kind::Link { .. } => 52,
+            Kind::Brick { .. } => 53,
         }
     }
 }
@@ -767,6 +787,9 @@ pub struct Model {
     pub sets: Vec<crate::extra::Set>,
     #[serde(default, skip_serializing_if = "plain")]
     pub views: Vec<crate::extra::Saved>,
+    /// Technische Zeichnungen.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub sheets: Vec<crate::sheet::Sheet>,
     #[serde(skip)]
     pub blobs: BTreeMap<u32, Blob>,
 }
@@ -1821,6 +1844,11 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             let s = gears::splined(&f, whole(n.get(v)?), inner.get(v)?, outer.get(v)?, b.get(v)?, [l.min(0.0) - e, l.max(0.0) + e], grow, id)?;
             tool(st, vec![s], *op, targets)
         }
+        Kind::Brick { code, part, on, at, turn, values, op, targets } => {
+            let f = seat(&st.plane(on)?, get3(at)?, turn.get(v)?);
+            let s = crate::brick::build(code, part, values, v, id)?;
+            tool(st, vec![s.mapped(&Map { c: [f.x, f.y, f.n()], t: f.o }, |n| n)], *op, targets)
+        }
         Kind::MeshFix { bodies, crumbs, tol, smooth } => {
             let (c, t, w) = (crumbs.get(v)?, tol.get(v)?, smooth.get(v)?);
             for i in st.pick(bodies)? {
@@ -2380,7 +2408,7 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             v.extend(sections.iter().map(|s| s.0));
             ids(targets, &mut v);
         }
-        Kind::Primitive { on, targets, .. } | Kind::Coil { on, targets, .. } | Kind::Gear { on, targets, .. } | Kind::Pulley { on, targets, .. } | Kind::Splined { on, targets, .. } => {
+        Kind::Primitive { on, targets, .. } | Kind::Coil { on, targets, .. } | Kind::Gear { on, targets, .. } | Kind::Pulley { on, targets, .. } | Kind::Splined { on, targets, .. } | Kind::Brick { on, targets, .. } => {
             plane(on, &mut v);
             ids(targets, &mut v);
         }

@@ -1107,3 +1107,60 @@ fn patterns_from_pictures() {
     let c = o.get(9, 4);
     assert!(c[0] > 180 && c[1] < 90 && c[2] < 90, "{c:?}");
 }
+
+#[test]
+fn psd_keeps_adjustments_fills_and_styles() {
+    use pixelflop_core::adjust::Adjustment;
+    let c = Compositor::default();
+    let mut d = Document::new(64, 48, 72.0, Some([230, 240, 250, 255]), "Grund");
+    let mut top = Layer::raster("Fleck", colorful(30, 20), 12, 9);
+    let mut s = LayerStyle::default();
+    (s.stroke.on, s.stroke.size, s.drop_shadow.on, s.pattern.on, s.pattern.opacity) = (true, 3.0, true, true, 0.5);
+    top.style = Some(Box::new(s.clone()));
+    let mut look = Layer::new("Farbton", LayerKind::Adjustment(Adjustment::HueSaturation { ranges: [[60.0, 20.0, 0.0], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]], colorize: false }));
+    let mut m = Mask::new(64, 48, 0);
+    m.data[..64 * 24].fill(255);
+    look.mask = Some(LayerMask::new(m));
+    let mut fill = Layer::new("Verlauf", LayerKind::Fill(s.gradient.fill.clone()));
+    (fill.opacity, fill.blend) = (0.5, BlendMode::Multiply);
+    let mut g = Layer::group("Gruppe", vec![top]);
+    s.drop_shadow.on = false;
+    s.pattern.on = false;
+    g.style = Some(Box::new(s));
+    d.layers.extend([g, fill, look]);
+    let want = c.flatten(&d);
+    for depth in [8, 16] {
+        d.set_depth(depth);
+        for ext in ["psd", "psb", "tif"] {
+            let v = match ext {
+                "tif" => flat::encode_layered(&d, &c).unwrap().0,
+                _ => psd::encode(&d, &c, ext == "psb").unwrap().0,
+            };
+            if let Some(p) = std::env::var_os("PIXELFLOP_FILES") {
+                std::fs::write(std::path::Path::new(&p).join(format!("stile{depth}.{ext}")), &v).unwrap();
+            }
+            let o = io::open_bytes(&v, ext, "x").unwrap();
+            assert!(o.notes.is_empty(), "{ext} {depth}: {:?}", o.notes);
+            let l = &o.doc.layers;
+            assert!(matches!(&l[3].kind, LayerKind::Adjustment(_)) && matches!(&l[2].kind, LayerKind::Fill(FillSpec::Gradient { .. })) && l[1].style.is_some());
+            let got = c.flatten(&o.doc);
+            let off = want.data.iter().zip(&got.data).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(off <= Some(3), "{ext} {depth}: {off:?}");
+        }
+    }
+}
+
+#[test]
+fn the_view_follows_the_monitor() {
+    use pixelflop_core::color::{Proof, builtins, to_screen};
+    let wide = builtins().into_iter().find(|p| p.name.contains("P3")).unwrap();
+    let mut d = Document::new(4, 4, 72.0, Some([255, 0, 0, 255]), "x");
+    let see = |d: &Document, screen: Option<&std::sync::Arc<pixelflop_core::color::Profile>>| to_screen(d.layers[0].pixels.as_ref().clone(), &d.color, &Proof { screen: screen.cloned(), ..Default::default() }).get(0, 0);
+    assert_eq!(see(&d, None), [255, 0, 0, 255]);
+    // Rot aus sRGB ist auf dem größeren Farbraum nicht das kräftigste Rot.
+    let p = see(&d, Some(&wide));
+    assert!(p[0].abs_diff(234) <= 2 && p[1].abs_diff(51) <= 3 && p[2].abs_diff(35) <= 4, "{p:?}");
+    // Ein Bild im Farbraum des Monitors kommt unverändert an.
+    d.assign_profile(wide.clone());
+    assert_eq!(see(&d, Some(&wide)), [255, 0, 0, 255]);
+}

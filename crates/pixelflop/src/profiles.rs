@@ -92,6 +92,10 @@ impl App {
         let i = self.profiles.iter().position(|p| p.name == name)?;
         self.profile_at(i)
     }
+    pub fn profile_names(&mut self, m: Mode) -> Vec<String> {
+        self.scan_profiles();
+        self.profiles.iter().filter(|p| p.mode == m).map(|p| p.name.clone()).collect()
+    }
     /// Auswahlliste, auf Wunsch nur für ein Farbmodell. `usize::MAX` heißt Standardprofil.
     pub fn profile_choice(&mut self, ui: &mut Ui, sel: &mut usize, only: Option<Mode>, width: f32) {
         self.scan_profiles();

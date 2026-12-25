@@ -6,6 +6,7 @@ use crate::app::App;
 use crate::commands::{Cmd, menu_item};
 use crate::lang::{Lang, t};
 use crate::more::Extra;
+use crate::system::{recent, sub};
 use crate::theme::Theme;
 use crate::tools::Tool;
 use crate::widgets::primary;
@@ -65,7 +66,7 @@ impl App {
     pub fn simple_menus(&mut self, ui: &mut Ui, mark: &dyn Fn(Cmd, &App) -> Option<bool>, go: &mut Option<Cmd>) {
         let has = self.d().is_some();
         for (mi, (name, list)) in menus().into_iter().enumerate() {
-            ui.menu_button(name, |ui| {
+            sub(ui, name, |ui| {
                 ui.set_min_width(220.0);
                 for c in list {
                     match c {
@@ -73,19 +74,14 @@ impl App {
                         Some(c) => menu_item(ui, c, self.label(c), has, mark(c, self), go),
                     }
                     if c == Some(Cmd::Open) && !self.set.recent.is_empty() {
-                        ui.menu_button(t("Zuletzt verwendet", "Open Recent"), |ui| {
-                            for (i, p) in self.set.recent.iter().enumerate() {
-                                if ui.add(Button::new(p.file_name().unwrap_or_default().to_string_lossy()).wrap_mode(TextWrapMode::Extend)).clicked() {
-                                    *go = Some(Cmd::Recent(i));
-                                    ui.close();
-                                }
-                            }
+                        sub(ui, t("Zuletzt verwendet", "Open Recent"), |ui| {
+                            recent(ui, self, go);
                         });
                     }
                 }
                 if mi == 6 {
-                    ui.menu_button(t("Theme", "Theme"), |ui| Theme::ALL.into_iter().for_each(|x| menu_item(ui, Cmd::SetTheme(x), x.name().into(), has, mark(Cmd::SetTheme(x), self), go)));
-                    ui.menu_button(t("Sprache", "Language"), |ui| Lang::ALL.into_iter().for_each(|x| menu_item(ui, Cmd::Language(x), x.name().into(), has, mark(Cmd::Language(x), self), go)));
+                    sub(ui, t("Theme", "Theme"), |ui| Theme::ALL.into_iter().for_each(|x| menu_item(ui, Cmd::SetTheme(x), x.name().into(), has, mark(Cmd::SetTheme(x), self), go)));
+                    sub(ui, t("Sprache", "Language"), |ui| Lang::ALL.into_iter().for_each(|x| menu_item(ui, Cmd::Language(x), x.name().into(), has, mark(Cmd::Language(x), self), go)));
                 }
             });
         }

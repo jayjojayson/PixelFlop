@@ -7,6 +7,7 @@ use crate::commands::{Cmd, keys_text, menu_item};
 use crate::icons::{self, Icon};
 use crate::lang::{Lang, lang, t};
 use crate::more::Extra;
+use crate::system::{Pick, note, recent, recording, sub};
 use crate::theme::{Theme, tk};
 use crate::widgets::{primary, vline};
 use eframe::egui::*;
@@ -32,9 +33,13 @@ pub enum Group {
     Draw,
     Change,
     Rule,
+    /// Nur auf Zeichnungsblättern.
+    Sheet,
+    Note,
+    Sign,
 }
 impl Group {
-    pub const MENUS: [Group; 12] = [Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::Pick, Group::View];
+    pub const MENUS: [Group; 13] = [Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
     pub fn name(self) -> &'static str {
         match self {
             Group::Sketch => t("Skizze", "Sketch"),
@@ -52,6 +57,9 @@ impl Group {
             Group::Draw => t("Zeichnen", "Draw"),
             Group::Change => t("Bearbeiten", "Edit"),
             Group::Rule => t("Bedingungen", "Constraints"),
+            Group::Sheet => t("Zeichnung", "Drawing"),
+            Group::Note => t("Bemaßung", "Dimensions"),
+            Group::Sign => t("Zeichen", "Symbols"),
         }
     }
 }
@@ -96,6 +104,7 @@ cads! {
     Gear Kit CadGear "" false "Zahnrad" "Gear" "Stirnrad, Hohlrad oder Zahnstange mit Evolventenzähnen" "Spur gear, ring gear or rack with involute teeth";
     Pulley Kit CadPulley "" false "Riemenscheibe" "Pulley" "Für Zahnriemen wie GT2, HTD oder T5" "For timing belts such as GT2, HTD or T5";
     Splined Kit CadSplined "" false "Keilwelle" "Splined Shaft" "Welle mit geraden Keilen oder die passende Nabe" "Shaft with straight splines or the matching hub";
+    Brick Kit CadBrick "" false "Eigener Baustein" "Custom Part" "Teil aus einer Erweiterung setzen" "Place a part from an extension";
     Boss Kit CadBoss "" false "Schraubdom" "Screw Boss" "Säule mit Schraubloch und Rippen" "Column with a screw hole and ribs";
     Lip Kit CadLip "" false "Falz" "Lip or Groove" "Steg oder Nut an einem Rand, damit Deckel und Gehäuse ineinander greifen" "Lip or groove along a rim so that lid and case interlock";
     SnapHook Kit CadSnap "" false "Schnapphaken" "Snap Hook" "Federnder Haken mit Aussparung im Gegenstück" "Springy hook with a pocket in the counterpart";
@@ -171,6 +180,7 @@ cads! {
     ExportStep Output CadBox "" false "STEP für CAD-Programme" "STEP for CAD Programs" "Mit runden Flächen, Namen und Farben" "With round faces, names and colors";
     ExportObj Output CadMesh "" false "OBJ" "OBJ" "Netz für andere 3D-Programme" "Mesh for other 3D programs";
     ExportPly Output CadMesh "" false "PLY mit Farben" "PLY with Colors" "Netz mit den Farben der Körper" "Mesh with the colors of the bodies";
+    Drawing Output CadSheet "" false "Technische Zeichnung" "Technical Drawing" "Blatt mit Ansichten, Maßen, Schriftfeld und Stückliste" "Sheet with views, dimensions, title block and parts list";
     ExportSketch Output Curve "" false "Skizze als DXF oder SVG" "Sketch as DXF or SVG" "Für Laser, Fräse oder Plotter" "For laser cutters, mills or plotters";
     Render Output CadRender "" true "Rendern" "Render" "Bild mit Licht, Schatten und Spiegelungen berechnen" "Calculate an image with light, shadows and reflections";
     ToImage Output Image "" true "Ansicht als Bild" "View as Image" "Die Ansicht in der Bildbearbeitung öffnen" "Open the view in the image editor";
@@ -239,16 +249,33 @@ cads! {
     RuleCol Rule CadCollinear "" false "In einer Flucht" "Collinear" "Zwei Linien auf derselben Geraden" "Two lines on the same straight line";
     RuleSym Rule CadMirror "" false "Symmetrisch" "Symmetric" "Zwei Punkte zu einer Linie" "Two points about a line";
     RuleFix Rule Lock "" true "Festhalten" "Fix" "Punkt an seiner Stelle halten" "Keep a point in place";
+    SheetNew Sheet CadSheetNew "" false "Neues Blatt" "New Sheet" "Weiteres Zeichnungsblatt anlegen" "Add another drawing sheet";
+    ViewBase Sheet CadBox "" false "Ansicht einfügen" "Insert View" "Modell von vorn, oben, schräg oder wie in der 3D-Ansicht" "Model from the front, top, at an angle or as in the 3D view";
+    ViewSide Sheet CadSheetSide "" false "Ansicht ableiten" "Projected View" "Eine vorhandene Ansicht zur Seite klappen" "Fold an existing view out to the side";
+    ViewCut Sheet CadSheetCut "" false "Schnittansicht" "Section View on Sheet" "Schnitt entlang einer Linie, auch mit Stufen oder nur zur Hälfte" "Section along a line, also stepped or half";
+    ViewZoom Sheet CadSheetZoom "" false "Einzelheit" "Detail View" "Eine kleine Stelle vergrößert daneben zeigen" "Show a small area enlarged beside it";
+    SheetTable Sheet CadList "" false "Stückliste auf dem Blatt" "Parts Table" "Tabelle über dem Schriftfeld ein- oder ausblenden" "Show or hide the table above the title block";
+    SheetOut Sheet CadSheetOut "" false "Zeichnung ausgeben" "Export Drawing" "Als PDF, DXF oder SVG sichern" "Save as PDF, DXF or SVG";
+    SheetDim Note CadDim "D" false "Maß setzen" "Add Dimension" "Kante, Kreis, zwei Punkte oder zwei Kanten anklicken" "Click an edge, a circle, two points or two edges";
+    SheetAuto Note CadDimAuto "" false "Automatisch bemaßen" "Dimension Automatically" "Außenmaße, Bohrungen und Mittellinien setzen" "Add overall sizes, holes and center lines";
+    SheetCross Note CadCross "" false "Mittellinie" "Center Line" "Kreis, runde Fläche oder zwei Punkte anklicken" "Click a circle, a round face or two points";
+    SheetText Note CadNote "T" false "Hinweistext" "Text Note" "Text mit Hinweislinie oder frei auf dem Blatt" "Text with a leader or free on the sheet";
+    SheetRough Sign CadRough "" false "Oberflächenzeichen" "Surface Finish Symbol" "Rauheit einer Fläche angeben" "State the roughness of a face";
+    SheetWeld Sign CadWeld "" false "Schweißzeichen" "Welding Symbol" "Naht mit Art, Dicke und Länge" "Seam with type, size and length";
+    SheetFrame Sign CadFrame "" false "Form- und Lagetoleranz" "Geometric Tolerance" "Rahmen mit Zeichen, Wert und Bezügen" "Frame with symbol, value and datums";
+    SheetDatum Sign CadDatum "" false "Bezug" "Datum" "Fläche oder Kante als Bezug kennzeichnen" "Mark a face or edge as a datum";
+    SheetBalloon Sign CadBalloon "" false "Positionsnummer" "Balloon" "Nummer eines Teils aus der Stückliste" "Number of a part from the parts list";
+    SheetBalloons Sign CadBalloons "" false "Alle Teile nummerieren" "Number All Parts" "Positionsnummern für alle Teile setzen" "Add balloons for all parts";
 }
 
 impl Group {
     /// Grundfarbe der Werkzeugsymbole.
     fn tone(self) -> Color32 {
         match self {
-            Group::Sketch | Group::Draw | Group::Output => icons::GREEN,
+            Group::Sketch | Group::Draw | Group::Output | Group::Sheet => icons::GREEN,
             Group::Build | Group::Check | Group::Kit => icons::ORANGE,
-            Group::Insert | Group::Rule | Group::Asm | Group::Pick => icons::VIOLET,
-            Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View => icons::BLUE,
+            Group::Insert | Group::Rule | Group::Asm | Group::Pick | Group::Sign => icons::VIOLET,
+            Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View | Group::Note => icons::BLUE,
         }
     }
 }
@@ -283,6 +310,10 @@ impl CadCmd {
     pub fn draws(self) -> bool {
         matches!(self.group(), Group::Draw | Group::Change | Group::Rule)
     }
+    /// Arbeitet auf einem Zeichnungsblatt.
+    pub fn paper(self) -> bool {
+        matches!(self.group(), Group::Sheet | Group::Note | Group::Sign)
+    }
     fn hover(self) -> impl FnOnce(&mut Ui) {
         move |ui| {
             let k = self.key();
@@ -296,7 +327,7 @@ impl CadCmd {
 const MAIN: &[CadCmd] = {
     use CadCmd::*;
     &[
-        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, ImportMesh, ExportStl, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
+        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, ImportMesh, ExportStl, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
         DrawPolygon, DrawSlot, DrawText, Dim, Trim, Offset, Round, Aux, RuleFlat, RuleSame, RuleParallel, RulePerp, RuleTangent, RuleEqual,
     ]
 };
@@ -326,6 +357,15 @@ impl App {
             CadCmd::Reach => d.probe.as_ref().is_some_and(|p| matches!(p.what, Probe::Reach(..))),
             CadCmd::Compare => d.diff.is_some(),
             CadCmd::Quad => d.quad.is_some(),
+            CadCmd::Drawing => matches!(d.mode, Mode::Sheet(_)),
+            CadCmd::SheetTable => match &d.mode {
+                Mode::Sheet(e) => d.design.model.sheets.iter().any(|s| s.id == e.id && s.table),
+                _ => false,
+            },
+            c if c.paper() => match &d.mode {
+                Mode::Sheet(e) => e.tool == Some(c),
+                _ => false,
+            },
             c if c.draws() => match &d.mode {
                 Mode::Sketch(s) => s.tool == c,
                 _ => false,
@@ -337,9 +377,17 @@ impl App {
     /// Leiste unter dem Menü: Gruppen mit den wichtigsten Befehlen und einem Aufklappmenü für den Rest.
     pub fn cad_ribbon(&mut self, ui: &mut Ui) {
         let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
-        let groups: &[Group] = if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
+        let paper = matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_)));
+        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
         let mut go = None;
         let k = tk();
+        if paper {
+            if primary(ui, t("Zurück zum Modell", "Back to Model")).clicked() {
+                self.cad_rest();
+                return;
+            }
+            vline(ui);
+        }
         if sketching {
             if primary(ui, t("Skizze fertig", "Finish Sketch")).clicked() {
                 self.sketch_done(true);
@@ -395,6 +443,10 @@ impl App {
     fn cad_item(&self, ui: &mut Ui, c: CadCmd, go: &mut Option<CadCmd>) {
         let k = tk();
         let on = self.cad_marked(c) == Some(true);
+        if recording() {
+            let key = Key::from_name(c.key()).and_then(|k| crate::system::keys(Modifiers::NONE, k));
+            return note(ui, Pick::Model(c), c.name(), true, on, key);
+        }
         let (r, s) = ui.allocate_exact_size(vec2(ui.available_width().max(230.0), 26.0), Sense::click());
         s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, c.name()));
         if s.hovered() || on {
@@ -414,52 +466,51 @@ impl App {
         let (mut go, mut act) = (None, None);
         let has = self.m().is_some();
         MenuBar::new().ui(ui, |ui| {
-            ui.menu_button(t("Datei", "File"), |ui| {
+            sub(ui, t("Datei", "File"), |ui| {
                 ui.set_min_width(230.0);
                 for (n, c) in [(t("Neues 3D-Modell", "New 3D Model"), X(Extra::NewModel)), (t("Neues Bild …", "New Image…"), New)] {
                     menu_item(ui, c, n.into(), has, None, &mut go);
                 }
                 menu_item(ui, Open, Open.name(), has, None, &mut go);
-                ui.add_enabled_ui(!self.set.recent.is_empty(), |ui| {
-                    ui.menu_button(t("Zuletzt verwendet", "Open Recent"), |ui| {
-                        for (i, p) in self.set.recent.iter().enumerate() {
-                            if ui.add(Button::new(crate::files::file_name(p)).wrap_mode(TextWrapMode::Extend)).clicked() {
-                                go = Some(Recent(i));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                ui.separator();
+                ui.add_enabled_ui(!self.set.recent.is_empty(), |ui| sub(ui, t("Zuletzt verwendet", "Open Recent"), |ui| recent(ui, self, &mut go)));
+                crate::custom::line(ui);
                 for c in [Save, SaveAs] {
                     menu_item(ui, c, c.name(), has || !c.needs_doc(), None, &mut go);
                 }
                 for g in [Group::Insert, Group::Output] {
                     ui.add_enabled_ui(has, |ui| {
-                        ui.menu_button(g.name(), |ui| CadCmd::ALL.iter().filter(|c| c.group() == g && self.cad_shows(**c)).for_each(|c| self.cad_item(ui, *c, &mut act)));
+                        sub(ui, g.name(), |ui| CadCmd::ALL.iter().filter(|c| c.group() == g && self.cad_shows(**c)).for_each(|c| self.cad_item(ui, *c, &mut act)));
                     });
                 }
-                ui.separator();
+                crate::custom::line(ui);
                 for c in [Close, Quit] {
                     menu_item(ui, c, c.name(), has, None, &mut go);
                 }
             });
-            ui.menu_button(t("Bearbeiten", "Edit"), |ui| {
+            sub(ui, t("Bearbeiten", "Edit"), |ui| {
                 ui.set_min_width(230.0);
                 for c in [Undo, Redo, Clear] {
                     menu_item(ui, c, if c == Clear { t("Löschen", "Delete").into() } else { c.name() }, has, None, &mut go);
                 }
-                ui.separator();
+                crate::custom::line(ui);
+                sub(ui, t("Erweiterungen", "Extensions"), |ui| self.ext_menu(ui, &mut go));
                 for c in [X(Extra::Assistant), Palette, Prefs] {
                     menu_item(ui, c, c.name(), true, None, &mut go);
                 }
             });
-            for g in Group::MENUS.into_iter().filter(|g| !matches!(g, Group::Insert | Group::Output)) {
+            for g in Group::MENUS.into_iter().filter(|g| !matches!(g, Group::Insert | Group::Output) && (*g != Group::Sheet || !self.set.simple)) {
                 ui.add_enabled_ui(has, |ui| {
-                    ui.menu_button(g.name(), |ui| {
+                    sub(ui, g.name(), |ui| {
+                        if g == Group::Sheet {
+                            self.cad_item(ui, CadCmd::Drawing, &mut act);
+                            crate::custom::line(ui);
+                        }
                         CadCmd::ALL.iter().filter(|c| c.group() == g && self.cad_shows(**c)).for_each(|c| self.cad_item(ui, *c, &mut act));
+                        for more in [Group::Note, Group::Sign].into_iter().filter(|_| g == Group::Sheet) {
+                            sub(ui, more.name(), |ui| CadCmd::ALL.iter().filter(|c| c.group() == more).for_each(|c| self.cad_item(ui, *c, &mut act)));
+                        }
                         if g == Group::View {
-                            ui.separator();
+                            crate::custom::line(ui);
                             for c in [ZoomIn, ZoomOut, HidePanels, Fullscreen, X(Extra::Simple), X(Extra::Expert)] {
                                 let mark = match c {
                                     X(Extra::Simple) => Some(self.set.simple),
@@ -468,19 +519,21 @@ impl App {
                                 };
                                 menu_item(ui, c, c.name(), true, mark, &mut go);
                             }
-                            ui.menu_button(t("Theme", "Theme"), |ui| Theme::ALL.into_iter().for_each(|x| menu_item(ui, SetTheme(x), x.name().into(), true, Some(self.set.theme == x), &mut go)));
-                            ui.menu_button(t("Sprache", "Language"), |ui| Lang::ALL.into_iter().for_each(|x| menu_item(ui, Language(x), x.name().into(), true, Some(lang() == x), &mut go)));
+                            sub(ui, t("Theme", "Theme"), |ui| Theme::ALL.into_iter().for_each(|x| menu_item(ui, SetTheme(x), x.name().into(), true, Some(self.set.theme == x), &mut go)));
+                            sub(ui, t("Sprache", "Language"), |ui| Lang::ALL.into_iter().for_each(|x| menu_item(ui, Language(x), x.name().into(), true, Some(lang() == x), &mut go)));
                         }
                     });
                 });
             }
-            ui.menu_button(t("Hilfe", "Help"), |ui| {
+            sub(ui, t("Hilfe", "Help"), |ui| {
                 ui.set_min_width(200.0);
                 for c in [Palette, CheckUpdate, Website, About] {
                     menu_item(ui, c, c.name(), true, None, &mut go);
                 }
-                ui.separator();
-                ui.label(RichText::new(nav_text()).size(11.5).color(tk().muted));
+                crate::custom::line(ui);
+                if !recording() {
+                    ui.label(RichText::new(nav_text()).size(11.5).color(tk().muted));
+                }
             });
         });
         if let Some(c) = go {
