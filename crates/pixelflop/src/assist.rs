@@ -182,7 +182,7 @@ impl App {
             Err(e) => self.help.lines.push(Line::Error(e)),
             Ok((name, args)) => self.assist_run(move |p, stop| {
                 let r = p.call(&name, args, false, stop)?;
-                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model");
+                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "save_animation" | "render_model");
                 p.post(move |a| match r {
                     Out::Image(b) => {
                         let c = a.ctx.clone();
@@ -297,7 +297,7 @@ impl App {
         let what = match c.name.as_str() {
             "open_image" | "open_model" => t("Das Modell möchte eine Datei öffnen:", "The model wants to open a file:"),
             "place_image" => t("Das Modell möchte eine Datei einfügen:", "The model wants to insert a file:"),
-            "save_image" | "save_model" => t("Das Modell möchte eine Datei speichern:", "The model wants to save a file:"),
+            "save_image" | "save_model" | "save_animation" | "render_model" => t("Das Modell möchte eine Datei speichern:", "The model wants to save a file:"),
             "close_model" => t("Das Modell möchte ein 3D-Modell schließen. Ungesichertes geht verloren.", "The model wants to close a 3D model. Unsaved changes are lost."),
             _ => t("Das Modell möchte ein Bild schließen. Ungesichertes geht verloren.", "The model wants to close an image. Unsaved changes are lost."),
         };
@@ -653,7 +653,7 @@ As on the command line:
 }
 
 /// Der eigene Programmpfad. In einem AppImage zählt die Datei selbst, nicht ihr Inhalt.
-fn exe() -> std::path::PathBuf {
+pub fn exe() -> std::path::PathBuf {
     let own = std::env::var_os("APPIMAGE").map(Into::into).or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| "pixelflop".into());
     let own: std::path::PathBuf = own;
     // Unter Windows schreibt nur das eigene Konsolenprogramm in die Konsole.

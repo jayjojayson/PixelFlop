@@ -38,6 +38,14 @@ pub struct Extras {
     pub fresh_patterns: bool,
 }
 
+/// Marke im Bild, die sich ziehen lässt.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pin {
+    Note,
+    Count,
+    Sampler,
+}
+
 /// Rechteck im Bild, das sich an Griffen ziehen lässt.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Area {
@@ -185,7 +193,7 @@ impl App {
                 match hit {
                     Some(i) => {
                         self.x.note = Some(i);
-                        self.act = Act::PinDrag { i, from: p, count: false };
+                        self.act = Act::PinDrag { i, from: p, what: Pin::Note };
                     }
                     None => {
                         self.edit(t("Notiz", "Note"), |d, _| {
@@ -193,6 +201,30 @@ impl App {
                             true
                         });
                         self.x.note = self.d().and_then(|d| d.doc.notes.len().checked_sub(1));
+                    }
+                }
+            }
+            Tool::Sampler => {
+                let hit = self.d().and_then(|d| d.doc.samplers.iter().rposition(|q| map.scr(*q).distance(pos) < 11.0));
+                match hit {
+                    Some(i) if m.alt => {
+                        self.edit(t("Farbaufnehmer entfernen", "Remove Color Sampler"), |d, _| {
+                            d.samplers.remove(i);
+                            true
+                        });
+                    }
+                    Some(i) => self.act = Act::PinDrag { i, from: p, what: Pin::Sampler },
+                    None if m.alt => {}
+                    None => {
+                        if self.d().is_some_and(|d| d.doc.samplers.len() >= 10) {
+                            self.toast(t("Mehr als zehn Farbaufnehmer gehen nicht.", "No more than ten color samplers."));
+                            return true;
+                        }
+                        self.edit(Tool::Sampler.name(), |d, _| {
+                            d.samplers.push(p);
+                            true
+                        });
+                        self.show_pane(crate::dock::Pane::Info);
                     }
                 }
             }
@@ -209,7 +241,7 @@ impl App {
                     return true;
                 }
                 if let Some(i) = hit {
-                    self.act = Act::PinDrag { i, from: p, count: true };
+                    self.act = Act::PinDrag { i, from: p, what: Pin::Count };
                     return true;
                 }
                 self.edit(t("Zählen", "Count"), |d, _| {
@@ -283,10 +315,14 @@ impl App {
                     }
                 }
             }
-            Act::PinDrag { i, count, .. } => {
-                let (i, count, k) = (*i, *count, self.x.tally);
+            Act::PinDrag { i, what, .. } => {
+                let (i, what, k) = (*i, *what, self.x.tally);
                 if let Some(d) = self.dm() {
-                    let at = if count { d.doc.tallies.get_mut(k).and_then(|c| c.points.get_mut(i)) } else { d.doc.notes.get_mut(i).map(|n| &mut n.at) };
+                    let at = match what {
+                        Pin::Count => d.doc.tallies.get_mut(k).and_then(|c| c.points.get_mut(i)),
+                        Pin::Note => d.doc.notes.get_mut(i).map(|n| &mut n.at),
+                        Pin::Sampler => d.doc.samplers.get_mut(i),
+                    };
                     if let Some(a) = at {
                         *a = p;
                     }
@@ -346,13 +382,17 @@ impl App {
                 });
                 d.touch_all();
             }
-            Act::PinDrag { from, count, .. } => {
+            Act::PinDrag { from, what, .. } => {
                 if dist(from, p) * map.s < 2.0 {
                     if let Some(d) = self.dm() {
                         d.doc = d.hist.current().doc.clone();
                     }
                 } else if let Some(d) = self.dm() {
-                    d.commit(if count { t("Zählpunkt verschieben", "Move Count Point") } else { t("Notiz verschieben", "Move Note") });
+                    d.commit(match what {
+                        Pin::Count => t("Zählpunkt verschieben", "Move Count Point"),
+                        Pin::Note => t("Notiz verschieben", "Move Note"),
+                        Pin::Sampler => t("Farbaufnehmer verschieben", "Move Color Sampler"),
+                    });
                 }
             }
             _ => {}
@@ -562,13 +602,13 @@ impl App {
         let Some(d) = self.d() else { return };
         let doc = d.shown();
         let m = ui.input(|i| i.modifiers);
-        let frame = |r: [f32; 4]| Rect::from_min_max(map.scr([r[0], r[1]]), map.scr([r[2], r[3]]));
-        let outline = |r: Rect, c: Color32| {
-            p.rect_stroke(r, 0.0, Stroke::new(2.5, Color32::from_black_alpha(90)), StrokeKind::Middle);
-            p.rect_stroke(r, 0.0, Stroke::new(1.0, c), StrokeKind::Middle);
+        let frame = |r: [f32; 4]| map.quad(r);
+        let outline = |r: [Pos2; 4], c: Color32| {
+            p.add(Shape::closed_line(r.to_vec(), Stroke::new(2.5, Color32::from_black_alpha(90))));
+            p.add(Shape::closed_line(r.to_vec(), Stroke::new(1.0, c)));
         };
-        let knobs = |r: Rect| {
-            for q in [r.left_top(), r.center_top(), r.right_top(), r.right_center(), r.right_bottom(), r.center_bottom(), r.left_bottom(), r.left_center()] {
+        let knobs = |r: [Pos2; 4]| {
+            for q in (0..4).flat_map(|i| [r[i], r[i] + (r[(i + 1) % 4] - r[i]) * 0.5]) {
                 p.rect(Rect::from_center_size(q, Vec2::splat(8.0)), 2.0, Color32::WHITE, Stroke::new(1.5, k.accent), StrokeKind::Middle);
             }
         };
@@ -578,7 +618,7 @@ impl App {
             let Some(b) = l.board else { continue };
             let r = frame(floats(b.rect));
             let on = own == Some(l.id);
-            p.with_clip_rect(rect).text(r.left_top() - vec2(0.0, 4.0), Align2::LEFT_BOTTOM, &l.name, FontId::proportional(11.5), if on { k.accent2 } else { k.muted });
+            p.with_clip_rect(rect).text(r[0] - vec2(0.0, 4.0), Align2::LEFT_BOTTOM, &l.name, FontId::proportional(11.5), if on { k.accent2 } else { k.muted });
             if self.tool == Tool::Artboard {
                 outline(r, if on { k.accent } else { Color32::from_white_alpha(150) });
                 if on {
@@ -598,8 +638,8 @@ impl App {
             let c = if on { k.accent } else { Color32::from_gray(150) };
             if empty {
                 let r = frame(floats(l.content_bounds()));
-                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(1.0, c.gamma_multiply(0.7)));
-                p.line_segment([r.right_top(), r.left_bottom()], Stroke::new(1.0, c.gamma_multiply(0.7)));
+                p.line_segment([r[0], r[2]], Stroke::new(1.0, c.gamma_multiply(0.7)));
+                p.line_segment([r[1], r[3]], Stroke::new(1.0, c.gamma_multiply(0.7)));
             }
             for s in &v.path {
                 let pts: Vec<Pos2> = crate::canvas::flat(s).iter().map(|q| map.scr(*q)).collect();
@@ -613,12 +653,12 @@ impl App {
                 let r = frame(floats(s.rect));
                 let on = self.x.slice == Some(i);
                 if on {
-                    p.rect_filled(r, 0.0, c.gamma_multiply(0.12));
+                    p.add(Shape::convex_polygon(r.to_vec(), c.gamma_multiply(0.12), Stroke::NONE));
                 }
                 outline(r, c);
                 let g = p.layout_no_wrap(s.name.clone(), FontId::proportional(10.5), Color32::BLACK);
-                let tag = Rect::from_min_size(r.min, g.size() + vec2(8.0, 3.0));
-                if tag.width() < r.width() {
+                let tag = Rect::from_min_size(r[0], g.size() + vec2(8.0, 3.0));
+                if tag.width() < r[0].distance(r[1]) {
                     p.rect_filled(tag, 0.0, c);
                     p.galley(tag.min + vec2(4.0, 1.5), g, Color32::BLACK);
                 }
@@ -648,6 +688,21 @@ impl App {
             p.add(Shape::closed_line(v.clone(), Stroke::new(1.5, Color32::WHITE)));
             for c in v {
                 p.circle(c, 6.0, Color32::WHITE, Stroke::new(2.0, k.accent));
+            }
+        }
+        if matches!(self.tool, Tool::Sampler | Tool::Eyedropper) {
+            for (i, q) in doc.samplers.iter().enumerate() {
+                let s = map.scr(*q);
+                for (w, c) in [(3.0, Color32::from_black_alpha(150)), (1.4, Color32::WHITE)] {
+                    p.circle_stroke(s, 7.0, Stroke::new(w, c));
+                    for v in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                        p.line_segment([s + v * 4.0, s + v * 11.0], Stroke::new(w, c));
+                    }
+                }
+                let g = p.layout_no_wrap((i + 1).to_string(), semibold(11.5), Color32::WHITE);
+                let r = Rect::from_min_size(s + vec2(9.0, 7.0), g.size()).expand2(vec2(3.0, 0.0));
+                p.rect_filled(r, 3.0, Color32::from_black_alpha(160));
+                p.galley(r.min + vec2(3.0, 0.0), g, Color32::WHITE);
             }
         }
         if self.tool == Tool::Count {

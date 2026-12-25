@@ -23,6 +23,7 @@ use pixelflop_core::buffer::{IRect, Mask, PixelBuf};
 use pixelflop_core::color::{ColorSetup, Intent, Mode};
 use pixelflop_core::document::{Bevel, Document, Glow, LayerId, LayerStyle, Overlay, Satin, Shadow, StrokeFx, StrokePos, size_ok};
 use pixelflop_core::io::flat::{self, ExportOptions, Format};
+use pixelflop_core::meta::FileInfo;
 use pixelflop_core::selection;
 use pixelflop_core::transform::{Resample, resample};
 use pixelflop_core::{filters, style};
@@ -212,10 +213,17 @@ pub struct ExportState {
     depth: u8,
     srgb: bool,
     embed: bool,
+    info: FileInfo,
+    /// Titel und Urheber, Aufnahmedaten mitschreiben
+    keep: [bool; 2],
 }
 impl ExportState {
     fn options(&self) -> ExportOptions {
-        ExportOptions { format: self.format, quality: self.quality as u8, transparency: self.transparency, matte: self.matte, dpi: self.dpi, depth: self.depth, srgb: self.srgb, embed: self.embed }
+        ExportOptions { format: self.format, quality: self.quality as u8, transparency: self.transparency, matte: self.matte, dpi: self.dpi, depth: self.depth, srgb: self.srgb, embed: self.embed, info: self.told() }
+    }
+    fn told(&self) -> FileInfo {
+        let i = if self.keep[0] { self.info.clone() } else { FileInfo::default() };
+        FileInfo { shot: self.info.shot.clone().filter(|_| self.keep[1]), ..i }
     }
     fn dims(&self) -> (u32, u32) {
         let k = self.scale / 100.0;
@@ -316,7 +324,7 @@ impl Dialog {
         // Bildschirmbilder am besten in sRGB, Druckbilder in ihren eigenen Farben.
         let srgb = !color.is_cmyk();
         let last = a.ctx.data(|d| d.get_temp::<(Format, f32)>(Id::unique("last-export"))).unwrap_or((Format::Png, 90.0));
-        Dialog::Export(Box::new(ExportState { format: last.0, quality: last.1, transparency: true, matte: [255; 4], scale: 100.0, job: Job { running: false, stale: true }, size: None, flat: Arc::new(flat), color, dpi, depth: 32, srgb, embed: true }))
+        Dialog::Export(Box::new(ExportState { format: last.0, quality: last.1, transparency: true, matte: [255; 4], scale: 100.0, job: Job { running: false, stale: true }, size: None, flat: Arc::new(flat), color, dpi, depth: 32, srgb, embed: true, info: a.d().map(|d| d.doc.info.clone()).unwrap_or_default(), keep: [true; 2] }))
     }
     fn size(a: &App, anchor: usize) -> Option<SizeEdit> {
         let d = &a.d()?.doc;
@@ -380,7 +388,7 @@ impl Dialog {
     }
     /// Diese Dialoge zeigen ihre Wirkung im Bild und lassen es deshalb sichtbar.
     fn floating(&self) -> bool {
-        matches!(self, Dialog::Style(_) | Dialog::ColorRange(_) | Dialog::Refine(_) | Dialog::Live(_) | Dialog::Tone(_) | Dialog::Duotone(_))
+        matches!(self, Dialog::Ask(Ask::Plus(p)) if p.floats()) || matches!(self, Dialog::Style(_) | Dialog::ColorRange(_) | Dialog::Refine(_) | Dialog::Live(_) | Dialog::Tone(_) | Dialog::Duotone(_))
     }
     fn width(&self) -> f32 {
         match self {
@@ -390,6 +398,7 @@ impl Dialog {
             Dialog::Live(l) if matches!(l.op, Op::Develop { .. } | Op::Gallery(_)) => 520.0,
             Dialog::Palette { .. } | Dialog::Update => 480.0,
             Dialog::Prefs => 602.0,
+            Dialog::Ask(a) => a.width(),
             Dialog::Export(_) | Dialog::Profile { .. } | Dialog::Batch(_) | Dialog::BatchRun | Dialog::Unsaved { .. } | Dialog::Recovery { .. } | Dialog::About => 400.0,
             _ => 320.0,
         }
@@ -479,7 +488,7 @@ impl App {
         if !popup && end == End::Open && self.dialog.is_none() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) && !matches!(dlg, Dialog::Recovery { .. }) {
                 end = End::Cancel;
-            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(dlg, Dialog::Ask(Ask::Make(_)) | Dialog::Shortcuts | Dialog::Customize | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
+            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(&dlg, Dialog::Ask(a) if a.typing()) && !matches!(dlg, Dialog::Shortcuts | Dialog::Customize | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
                 end = End::Ok;
             }
         }
@@ -608,6 +617,7 @@ impl App {
         match dlg {
             Dialog::Live(_) | Dialog::Style(_) | Dialog::Tone(_) | Dialog::Duotone(_) => self.end_preview(None),
             Dialog::ColorRange(m) | Dialog::Refine(m) => self.end_preview(Some(m.quick_before)),
+            Dialog::Ask(Ask::Plus(p)) => self.plus_cancel(&p),
             Dialog::BatchRun => {
                 // Läuft noch etwas, wird nach dem laufenden Bild angehalten.
                 self.stop_batch();
@@ -645,6 +655,10 @@ impl App {
             }
             Dialog::Profile { what, sel, intent } if *what != ProfileUse::Proof => match self.profile_at(*sel) {
                 Some(p) => Step::Profile { assign: *what == ProfileUse::Assign, name: p.name.clone(), intent: *intent },
+                None => return,
+            },
+            Dialog::Ask(a) => match a.step() {
+                Some(s) => s,
                 None => return,
             },
             _ => return,
@@ -1055,6 +1069,14 @@ impl App {
                 }
                 if e.format.has_profile() {
                     ch |= ui.checkbox(&mut e.embed, t("Farbprofil einbetten", "Embed color profile")).changed();
+                }
+                if pixelflop_core::meta::holds(e.format) {
+                    if (FileInfo { shot: None, ..e.info.clone() }) != FileInfo::default() {
+                        ch |= ui.checkbox(&mut e.keep[0], t("Datei-Informationen mitschreiben", "Include file info")).on_hover_text(t("Titel, Urheber, Stichwörter und Copyright", "Title, author, keywords and copyright")).changed();
+                    }
+                    if e.info.shot.is_some() {
+                        ch |= ui.checkbox(&mut e.keep[1], t("Aufnahmedaten mitschreiben", "Include shot data")).on_hover_text(t("Kamera, Zeitpunkt und Ort", "Camera, time and location")).changed();
+                    }
                 }
                 ch |= slider_log(ui, t("Skalierung", "Scale"), &mut e.scale, 1.0..=400.0, "%").changed();
                 let (w, h) = e.dims();
@@ -1709,7 +1731,7 @@ impl App {
     }
 }
 
-fn close_button(ui: &mut Ui) -> End {
+pub fn close_button(ui: &mut Ui) -> End {
     ui.add_space(10.0);
     let mut e = End::Open;
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {

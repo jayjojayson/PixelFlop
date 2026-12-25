@@ -539,7 +539,10 @@ impl Compositor {
     /// Ganzes Bild zum Weitergeben, so wie es aussieht. Dokumente, deren Farben kein übliches Bildformat
     /// beschreiben kann (Duplex, Mehrkanal, Volltonfarben), kommen als sRGB heraus.
     pub fn output(&self, doc: &Document) -> (PixelBuf, ColorSetup) {
-        let p = self.flatten(doc);
+        let mut p = self.flatten(doc);
+        if let Some(t) = &doc.color.table {
+            t.snap(&mut p);
+        }
         let special = matches!(doc.color.mode, crate::color::Mode::Duotone | crate::color::Mode::Multichannel) || doc.channels.iter().any(|c| c.spot.is_some());
         if !special {
             return (p, doc.color.clone());

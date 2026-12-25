@@ -7,7 +7,7 @@ use crate::doc::{Doc, Grey, Target, View};
 use crate::lang::t;
 use crate::theme::{semibold, tk};
 use crate::tools::{MarqueeStyle, ShapeMode, Tool};
-use crate::widgets::checker;
+use crate::widgets::{checker, checker_quad};
 use eframe::egui::*;
 use pixelflop_core::adjust::GradientStop;
 use pixelflop_core::buffer::{IRect, Mask, PixelBuf, luma};
@@ -27,6 +27,7 @@ pub type P = [f32; 2];
 pub enum Act {
     None,
     Pan(View, Pos2),
+    Turn(View, Pos2),
     ZoomDrag { from: Pos2, at: P, zoom: f32, moved: bool },
     Paint(Painting),
     Marquee { from: P, to: P, mode: Combine, held: Modifiers },
@@ -52,7 +53,7 @@ pub enum Act {
     Persp { corner: Option<usize>, from: P, quad: [P; 4] },
     AreaNew { from: P, to: P },
     AreaDrag { what: crate::extras::Area, h: usize, from: P, rect: IRect, orig: Box<Document> },
-    PinDrag { i: usize, from: P, count: bool },
+    PinDrag { i: usize, from: P, what: crate::extras::Pin },
     Warp,
 }
 
@@ -151,20 +152,67 @@ pub struct Map {
     origin: Pos2,
     /// Bildschirmpunkte je Bildpixel.
     pub s: f32,
+    /// Drehung und Spiegelung ohne Maßstab: Spalten für x und y des Bildes.
+    x: Vec2,
+    y: Vec2,
+    /// Liegen die Kanten des Bildes schräg?
+    pub turned: bool,
 }
 impl Map {
-    fn new(r: Rect, v: View, ppp: f32) -> Self {
+    pub fn new(r: Rect, v: View, ppp: f32) -> Self {
         let s = v.zoom / ppp;
-        let o = r.center() - vec2(v.center[0], v.center[1]) * s;
+        let (sn, cs) = v.angle.sin_cos();
+        let f = if v.flip { -1.0 } else { 1.0 };
+        let (x, y) = if v.turned() { (vec2(cs * f, sn * f), vec2(-sn, cs)) } else { (vec2(f, 0.0), vec2(0.0, 1.0)) };
+        let o = r.center() - (x * v.center[0] + y * v.center[1]) * s;
         // Auf ganze Gerätepixel legen, sonst flimmert das Bild beim Verschieben.
-        Self { origin: pos2((o.x * ppp).round() / ppp, (o.y * ppp).round() / ppp), s }
+        Self { origin: pos2((o.x * ppp).round() / ppp, (o.y * ppp).round() / ppp), s, x, y, turned: v.turned() }
     }
     pub fn scr(&self, p: P) -> Pos2 {
-        self.origin + vec2(p[0], p[1]) * self.s
+        self.origin + (self.x * p[0] + self.y * p[1]) * self.s
     }
     pub fn doc(&self, p: Pos2) -> P {
         let v = (p - self.origin) / self.s;
-        [v.x, v.y]
+        [v.dot(self.x), v.dot(self.y)]
+    }
+    /// Dieselbe Umrechnung mit verschobenem Nullpunkt des Bildes.
+    pub fn moved(self, by: P) -> Self {
+        Self { origin: self.scr(by), ..self }
+    }
+    pub fn quad(&self, r: [f32; 4]) -> [Pos2; 4] {
+        [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]].map(|p| self.scr(p))
+    }
+    /// Winkel einer Richtung des Bildes auf dem Schirm.
+    pub fn angle(&self, a: f32) -> f32 {
+        let v = self.x * a.cos() + self.y * a.sin();
+        v.y.atan2(v.x)
+    }
+    /// Alles, was von der Bildebene in `r` zu sehen ist.
+    pub fn seen_f(&self, r: Rect) -> [f32; 4] {
+        let q = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| self.doc(p));
+        q.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, p| [a[0].min(p[0]), a[1].min(p[1]), a[2].max(p[0]), a[3].max(p[1])])
+    }
+    pub fn seen(&self, r: Rect) -> IRect {
+        let v = self.seen_f(r);
+        IRect::new(v[0].floor() as i32, v[1].floor() as i32, v[2].ceil() as i32 + 1, v[3].ceil() as i32 + 1)
+    }
+    /// Schatten und Schachbrett unter dem Bild.
+    pub fn sheet(&self, p: &Painter, rect: Rect, [w, h]: [f32; 2], single: bool) {
+        if !single {
+            checker(p, rect, 8.0);
+        } else if self.turned {
+            let q = self.quad([0.0, 0.0, w, h]);
+            let dark = Color32::from_black_alpha(if tk().dark { 18 } else { 8 });
+            for i in 1..7 {
+                let e = i as f32 * 3.0;
+                p.add(Shape::Path(epaint::PathShape { points: q.iter().map(|c| *c + vec2(0.0, 4.0)).collect(), closed: true, fill: Color32::TRANSPARENT, stroke: Stroke::new(e * 2.0, dark).into() }));
+            }
+            checker_quad(p, q, 8.0);
+        } else {
+            let img = Rect::from_two_pos(self.scr([0.0, 0.0]), self.scr([w, h]));
+            p.add(Shadow { offset: [0, 6], blur: 26, spread: 0, color: Color32::from_black_alpha(if tk().dark { 110 } else { 45 }) }.as_shape(img, 0.0));
+            checker(p, img.intersect(rect.expand(16.0)), 8.0);
+        }
     }
 }
 
@@ -174,11 +222,7 @@ impl App {
     pub fn zoom_to(&mut self, z: f32, at: Option<Pos2>) {
         let (Some(r), ppp) = (self.ui.canvas, self.ctx.pixels_per_point()) else { return };
         let Some(v) = self.dm().and_then(|d| d.view.as_mut()) else { return };
-        let at = at.unwrap_or(r.center());
-        let before = Map::new(r, *v, ppp).doc(at);
-        v.zoom = z.clamp(0.01, 64.0);
-        let s = v.zoom / ppp;
-        v.center = [before[0] - (at.x - r.center().x) / s, before[1] - (at.y - r.center().y) / s];
+        v.zoom_at(z, (at.unwrap_or(r.center()) - r.center()) * ppp);
     }
     pub fn zoom_step(&mut self, up: bool) {
         const STEPS: [f32; 22] = [0.01, 0.02, 0.03, 0.05, 0.0833, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 32.0, 64.0];
@@ -189,15 +233,18 @@ impl App {
         }
     }
     pub fn refit(&mut self, really: bool) {
-        if let (true, Some(d)) = (really, self.dm()) {
-            d.view = None;
+        if let (true, Some(v)) = (really, self.dm().and_then(|d| d.view.as_mut())) {
+            v.fit = true;
         }
     }
-    fn fit_view(d: &Doc, r: Rect, ppp: f32) -> View {
-        let (w, h) = (d.doc.width as f32, d.doc.height as f32);
+    /// Zeigt das ganze Bild; Drehung und Spiegelung der bisherigen Ansicht bleiben.
+    pub fn fit_view(d: &Doc, old: Option<View>, r: Rect, ppp: f32) -> View {
+        let (dw, dh) = (d.doc.width as f32, d.doc.height as f32);
+        let old = View { center: [dw / 2.0, dh / 2.0], fit: false, ..old.unwrap_or(View::new(1.0, [0.0; 2])) };
+        let [w, h] = old.span(dw, dh);
         let z = ((r.width() - 48.0).max(40.0) * ppp / w).min((r.height() - 48.0).max(40.0) * ppp / h);
         // Kleine Bilder in Originalgröße, winzige so groß, dass man etwas sieht.
-        View { zoom: if z > 1.0 { if w.max(h) < 200.0 { z.floor().clamp(1.0, 16.0) } else { 1.0 } } else { z }, center: [w / 2.0, h / 2.0] }
+        View { zoom: if z > 1.0 { if w.max(h) < 200.0 { z.floor().clamp(1.0, 16.0) } else { 1.0 } } else { z }, ..old }
     }
 
     // ---- Auswahl ----
@@ -542,6 +589,13 @@ impl App {
                 };
                 PaintKind::History(Arc::new(o.pixels.crop(l.rect().translate(-o.x, -o.y))))
             }
+            Tool::ArtHistory => {
+                let d = self.d()?;
+                // Gemalt wird aus dem markierten Stand, so wie das ganze Bild damals aussah.
+                let old = d.hist.entries.get(d.brush_source)?;
+                let source = Arc::new(d.comp.render(&old.doc, l.rect()));
+                PaintKind::ArtHistory { source, set: self.opt.art }
+            }
             Tool::Stamp | Tool::Heal if self.opt.in_plane && self.d().is_some_and(|d| d.plane.is_some()) => self.clone_in_plane(l, p, tool == Tool::Heal)?,
             Tool::Stamp | Tool::Heal => {
                 let Some(from) = self.clone_from else {
@@ -578,7 +632,14 @@ impl App {
         let name = tool.name().to_string();
         let uid = self.d().map(|d| d.uid);
         let mirrors = |x: i32, y: i32, a: &App| match a.d() {
-            Some(d) if tool.mirrors() => a.opt.symmetry.mirrors([d.doc.width as f32 / 2.0 - x as f32, d.doc.height as f32 / 2.0 - y as f32]),
+            Some(d) if tool.mirrors() => {
+                let (w, h) = (d.doc.width as f32, d.doc.height as f32);
+                let mut v = a.opt.symmetry.mirrors([w / 2.0 - x as f32, h / 2.0 - y as f32]);
+                if d.repeat {
+                    v.extend(paint::Mirror::around(w, h));
+                }
+                v
+            }
             _ => vec![],
         };
         let from = if line { self.last_paint.filter(|l| Some(l.0) == uid).map(|l| l.1) } else { None };
@@ -634,7 +695,7 @@ impl App {
                 return;
             }
             // Bis hier nur gelesen; jetzt Platz bis zum Bildrand schaffen.
-            let adds = matches!(tool, Tool::Brush | Tool::Pencil | Tool::Mixer | Tool::Stamp | Tool::PatternStamp | Tool::Smudge | Tool::Liquify | Tool::Blur | Tool::HistoryBrush | Tool::Heal | Tool::SpotHeal);
+            let adds = matches!(tool, Tool::Brush | Tool::Pencil | Tool::Mixer | Tool::Stamp | Tool::PatternStamp | Tool::Smudge | Tool::Liquify | Tool::Blur | Tool::HistoryBrush | Tool::ArtHistory | Tool::Heal | Tool::SpotHeal);
             let Some(d) = self.dm() else { return };
             let full = d.doc.rect();
             let Some(l) = d.doc.active_mut() else { return };
@@ -1343,7 +1404,6 @@ impl App {
     // ---- Maus ----
 
     pub fn canvas(&mut self, ui: &mut Ui) {
-        let k = tk();
         let outer = ui.available_rect_before_wrap();
         ui.allocate_rect(outer, Sense::hover());
         let ruler = if self.set.rulers { 20.0 } else { 0.0 };
@@ -1354,29 +1414,46 @@ impl App {
         let resp = ui.interact(rect, ui.scope_id().with("canvas"), Sense::click_and_drag());
         resp.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, t("Leinwand", "Canvas")));
         let Some(d) = self.docs.get_mut(self.cur) else { return };
-        if d.view.is_none() {
-            d.view = Some(Self::fit_view(d, rect, ppp));
+        if d.view.is_none_or(|v| v.fit) {
+            d.view = Some(Self::fit_view(d, d.view, rect, ppp));
         }
         self.navigate(ui, rect, &resp);
         let Some(view) = self.d().and_then(|d| d.view) else { return };
         let map = Map::new(rect, view, ppp);
-        self.pointer(ui, rect, &resp, map);
+        // In der Mustervorschau arbeitet man in jeder Kachel wie in der mittleren.
+        self.pointer(ui, rect, &resp, map.moved(self.ui.fold));
 
         // Bild
+        let play = self.play_texture();
         let Some(d) = self.docs.get_mut(self.cur) else { return };
         let Some(view) = d.view else { return };
         let map = Map::new(rect, view, ppp);
         let p = ui.painter().with_clip_rect(rect);
         let (w, h) = (d.shown().width as f32, d.shown().height as f32);
-        let img = Rect::from_min_max(map.scr([0.0, 0.0]), map.scr([w, h]));
-        p.add(Shadow { offset: [0, 6], blur: 26, spread: 0, color: Color32::from_black_alpha(if k.dark { 110 } else { 45 }) }.as_shape(img, 0.0));
-        checker(&p, img.intersect(rect.expand(16.0)), 8.0);
-        let (a, b) = (map.doc(rect.min), map.doc(rect.max));
-        let vis = IRect::new(a[0].floor() as i32, a[1].floor() as i32, b[0].ceil() as i32 + 1, b[1].ceil() as i32 + 1);
-        if d.paint(&p, &|q| map.scr(q), vis, view.zoom) {
+        map.sheet(&p, rect, [w, h], !d.repeat);
+        if d.paint(&p, &|q| map.scr(q), map.seen(rect), view.zoom, 0) {
             ui.ctx().request_repaint();
         }
-        self.overlays(ui, &p, rect, img, map, view);
+        if let Some(tex) = play {
+            map.sheet(&p, rect, [w, h], true);
+            let mut m = Mesh::with_texture(tex);
+            for (q, uv) in map.quad([0.0, 0.0, w, h]).into_iter().zip([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]) {
+                m.vertices.push(epaint::Vertex { pos: q, uv: uv.into(), color: Color32::WHITE });
+            }
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(0, 2, 3);
+            p.add(m);
+            if self.set.rulers {
+                self.rulers(ui, outer, rect, map);
+            }
+            return;
+        }
+        if d.repeat {
+            let q = map.quad([0.0, 0.0, w, h]).to_vec();
+            p.add(Shape::closed_line(q, Stroke::new(1.0, tk().accent.gamma_multiply(0.7))));
+        }
+        let map = map.moved(self.ui.fold);
+        self.overlays(ui, &p, rect, map, view);
         if self.set.rulers {
             self.rulers(ui, outer, rect, map);
         }
@@ -1386,28 +1463,10 @@ impl App {
 
     /// Verschieben und Zoomen mit Rad, Trackpad und Leertaste.
     fn navigate(&mut self, ui: &mut Ui, rect: Rect, resp: &Response) {
-        if !resp.contains_pointer() {
-            return;
-        }
-        let (scroll, zoom, at, alt) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.pointer.hover_pos(), i.modifiers.alt));
-        let ppp = ui.pixels_per_point();
-        let z = self.d().and_then(|d| d.view).map_or(1.0, |v| v.zoom);
-        if zoom != 1.0 {
-            self.zoom_to(z * zoom, at);
-        } else if alt && scroll.y != 0.0 {
-            self.zoom_to(z * (scroll.y / 160.0).exp(), at);
-        } else if scroll != Vec2::ZERO {
-            if let Some(v) = self.dm().and_then(|d| d.view.as_mut()) {
-                v.center[0] -= scroll.x * ppp / v.zoom;
-                v.center[1] -= scroll.y * ppp / v.zoom;
-            }
-        }
-        let _ = rect;
-        // Das Bild darf nicht ganz aus dem Fenster wandern.
-        if let Some(d) = self.dm() {
-            let (w, h) = (d.doc.width as f32, d.doc.height as f32);
+        if let (true, Some(d)) = (resp.contains_pointer(), self.dm()) {
+            let size = [d.doc.width as f32, d.doc.height as f32];
             if let Some(v) = &mut d.view {
-                v.center = [v.center[0].clamp(-w * 0.5, w * 1.5), v.center[1].clamp(-h * 0.5, h * 1.5)];
+                v.navigate(ui, rect, size);
             }
         }
     }
@@ -1429,7 +1488,23 @@ impl App {
         let free = self.dialog.is_none();
         let over = resp.contains_pointer() && free;
         let Some(pos) = pos else { return };
-        let p = map.doc(pos);
+        let mut p = map.doc(pos);
+        let mut map = map;
+        // Zwischen den Mausaktionen folgt der Nullpunkt der Kachel unter dem Zeiger.
+        if let Some(d) = self.d().filter(|_| matches!(self.act, Act::None)) {
+            let new = if d.repeat && self.xf.is_none() && self.crop.is_none() {
+                let q = [self.ui.fold[0] + p[0], self.ui.fold[1] + p[1]];
+                let (w, h) = (d.doc.width as f32, d.doc.height as f32);
+                [(q[0] / w).floor() * w, (q[1] / h).floor() * h]
+            } else {
+                [0.0; 2]
+            };
+            if new != self.ui.fold {
+                map = map.moved([new[0] - self.ui.fold[0], new[1] - self.ui.fold[1]]);
+                self.ui.fold = new;
+                p = map.doc(pos);
+            }
+        }
         if down && !free && resp.contains_pointer() {
             self.pick_range(p);
         }
@@ -1444,6 +1519,12 @@ impl App {
             if middle || (space && !typing) || self.tool == Tool::Hand {
                 if let Some(v) = self.d().and_then(|d| d.view) {
                     self.act = Act::Pan(v, pos);
+                }
+            } else if self.tool == Tool::RotateView {
+                if dbl {
+                    self.view_cmd(crate::more::Extra::TurnReset);
+                } else if let Some(v) = self.d().and_then(|d| d.view) {
+                    self.act = Act::Turn(v, pos);
                 }
             } else {
                 self.press(p, pos, m, map, dbl, pressure(&ctx));
@@ -1473,7 +1554,7 @@ impl App {
         use CursorIcon as C;
         let icon = if matches!(self.act, Act::Pan(..)) {
             C::Grabbing
-        } else if space || self.tool == Tool::Hand {
+        } else if space || matches!(self.tool, Tool::Hand | Tool::RotateView) {
             C::Grab
         } else if let Some(x) = &self.xf {
             match Self::xf_handle(x, map, pos) {
@@ -1556,7 +1637,7 @@ impl App {
             }
         }
         // Strg/Cmd leiht sich das Verschieben-Werkzeug aus.
-        if m.command && !matches!(self.tool, Tool::Move | Tool::Hand | Tool::Zoom | Tool::Pen | Tool::PathSelect | Tool::Crop | Tool::PerspCrop | Tool::Slice | Tool::Artboard | Tool::Note | Tool::Count | Tool::Text) && matches!(self.act, Act::None) {
+        if m.command && !matches!(self.tool, Tool::Move | Tool::Hand | Tool::RotateView | Tool::Zoom | Tool::Pen | Tool::PathSelect | Tool::Crop | Tool::PerspCrop | Tool::Slice | Tool::Artboard | Tool::Note | Tool::Count | Tool::Sampler | Tool::Text) && matches!(self.act, Act::None) {
             self.start_move(p, Modifiers { command: false, ..m });
             return;
         }
@@ -1695,9 +1776,23 @@ impl App {
         match &mut self.act {
             Act::None | Act::Poly { .. } => {}
             Act::Pan(v, from) => {
-                let (v, d) = (*v, pos - *from);
+                let (mut v, d) = (*v, pos - *from);
+                v.pan(d * ppp);
                 if let Some(doc) = self.dm() {
-                    doc.view = Some(View { center: [v.center[0] - d.x * ppp / v.zoom, v.center[1] - d.y * ppp / v.zoom], ..v });
+                    doc.view = Some(v);
+                }
+            }
+            Act::Turn(v, from) => {
+                let (v, from) = (*v, *from);
+                let Some(r) = self.ui.canvas else { return };
+                let c = r.center();
+                let by = (pos - c).angle() - (from - c).angle();
+                let mut a = v.angle + by;
+                if m.shift {
+                    a = (a / 15f32.to_radians()).round() * 15f32.to_radians();
+                }
+                if let Some(doc) = self.dm() {
+                    doc.view = Some(View { angle: crate::views::tidy(a), ..v });
                 }
             }
             Act::ZoomDrag { from, zoom, moved, .. } => {
@@ -2096,7 +2191,7 @@ impl App {
 
     // ---- Einblendungen ----
 
-    fn overlays(&mut self, ui: &Ui, p: &Painter, rect: Rect, img: Rect, map: Map, view: View) {
+    fn overlays(&mut self, ui: &Ui, p: &Painter, rect: Rect, map: Map, view: View) {
         let k = tk();
         let ctx = ui.ctx();
         let line = |a: Pos2, b: Pos2| {
@@ -2120,29 +2215,38 @@ impl App {
         };
 
         // Raster und Hilfslinien
-        let vis = img.intersect(rect);
-        if self.set.pixel_grid && view.zoom >= 8.0 {
-            let c = Color32::from_rgba_unmultiplied(128, 128, 128, 70);
-            let (a, b) = (map.doc(vis.min), map.doc(vis.max));
-            for x in a[0].ceil() as i32..=b[0] as i32 {
-                p.vline(map.scr([x as f32, 0.0]).x, vis.y_range(), Stroke::new(1.0, c));
+        let Some([dw, dh]) = self.d().map(|d| [d.shown().width as f32, d.shown().height as f32]) else { return };
+        let seen = map.seen_f(rect);
+        let vis = [seen[0].max(0.0), seen[1].max(0.0), seen[2].min(dw), seen[3].min(dh)];
+        let on = vis[2] > vis[0] && vis[3] > vis[1];
+        let across = |r: [f32; 4], s: Stroke, x: Option<f32>, y: Option<f32>| {
+            if let Some(x) = x {
+                p.line_segment([map.scr([x, r[1]]), map.scr([x, r[3]])], s);
             }
-            for y in a[1].ceil() as i32..=b[1] as i32 {
-                p.hline(vis.x_range(), map.scr([0.0, y as f32]).y, Stroke::new(1.0, c));
+            if let Some(y) = y {
+                p.line_segment([map.scr([r[0], y]), map.scr([r[2], y])], s);
+            }
+        };
+        if self.set.pixel_grid && view.zoom >= 8.0 && on {
+            let c = Color32::from_rgba_unmultiplied(128, 128, 128, 70);
+            for x in vis[0].ceil() as i32..=vis[2] as i32 {
+                across(vis, Stroke::new(1.0, c), Some(x as f32), None);
+            }
+            for y in vis[1].ceil() as i32..=vis[3] as i32 {
+                across(vis, Stroke::new(1.0, c), None, Some(y as f32));
             }
         }
-        if self.set.grid && vis.is_positive() {
+        if self.set.grid && on {
             let mut g = self.set.grid_size as f32;
             while g * map.s < 7.0 {
                 g *= 2.0;
             }
             let c = Color32::from_rgba_unmultiplied(120, 150, 210, 90);
-            let (a, b) = (map.doc(vis.min), map.doc(vis.max));
-            for i in (a[0] / g).ceil() as i32..=(b[0] / g) as i32 {
-                p.vline(map.scr([i as f32 * g, 0.0]).x, vis.y_range(), Stroke::new(1.0, c));
+            for i in (vis[0] / g).ceil() as i32..=(vis[2] / g) as i32 {
+                across(vis, Stroke::new(1.0, c), Some(i as f32 * g), None);
             }
-            for i in (a[1] / g).ceil() as i32..=(b[1] / g) as i32 {
-                p.hline(vis.x_range(), map.scr([0.0, i as f32 * g]).y, Stroke::new(1.0, c));
+            for i in (vis[1] / g).ceil() as i32..=(vis[3] / g) as i32 {
+                across(vis, Stroke::new(1.0, c), None, Some(i as f32 * g));
             }
         }
         let paths = self.pane_shown(crate::dock::Pane::Paths);
@@ -2151,10 +2255,10 @@ impl App {
         if self.set.guides {
             let c = Stroke::new(1.0, Color32::from_rgb(0x22, 0xd3, 0xee));
             for g in &d.doc.guides_v {
-                p.vline(map.scr([*g, 0.0]).x, rect.y_range(), c);
+                across(seen, c, Some(*g), None);
             }
             for g in &d.doc.guides_h {
-                p.hline(rect.x_range(), map.scr([0.0, *g]).y, c);
+                across(seen, c, None, Some(*g));
             }
         }
 
@@ -2225,10 +2329,10 @@ impl App {
         match &self.act {
             Act::Marquee { from, to, held, .. } => {
                 let r = self.marquee_rect(*from, *to, m, *held);
-                let sr = Rect::from_min_max(map.scr([r[0], r[1]]), map.scr([r[2], r[3]]));
                 if self.tool == Tool::MarqueeEllipse {
-                    p.add(epaint::EllipseShape::stroke(sr.center(), sr.size() / 2.0, Stroke::new(2.5, Color32::from_black_alpha(110))));
-                    p.add(epaint::EllipseShape::stroke(sr.center(), sr.size() / 2.0, Stroke::new(1.0, Color32::WHITE)));
+                    let c = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+                    let v: Vec<P> = (0..96).map(|i| (i as f32 * std::f32::consts::TAU / 96.0).sin_cos()).map(|(s, k)| [c[0] + k * (r[2] - r[0]) / 2.0, c[1] + s * (r[3] - r[1]) / 2.0]).collect();
+                    poly(&v, true);
                 } else {
                     poly(&[[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]], true);
                 }
@@ -2269,10 +2373,10 @@ impl App {
             Act::Move(mv) if mv.moved => {
                 let c = Stroke::new(1.0, Color32::from_rgb(0xf0, 0x50, 0x9a));
                 if let Some(x) = mv.snap.0 {
-                    p.vline(map.scr([x, 0.0]).x, rect.y_range(), c);
+                    across(seen, c, Some(x), None);
                 }
                 if let Some(y) = mv.snap.1 {
-                    p.hline(rect.x_range(), map.scr([0.0, y]).y, c);
+                    across(seen, c, None, Some(y));
                 }
                 let q = map.doc(cursor);
                 label(cursor, format!("{:+.0}, {:+.0} px", q[0] - mv.from[0], q[1] - mv.from[1]));
@@ -2286,27 +2390,27 @@ impl App {
             knob(map.scr(b));
         }
         if let Some(c) = self.crop.as_ref().filter(|_| self.tool == Tool::Crop) {
-            let r = Rect::from_min_max(map.scr([c.rect[0], c.rect[1]]), map.scr([c.rect[2], c.rect[3]]));
             let shade = Color32::from_black_alpha(150);
-            for part in [
-                Rect::from_min_max(rect.min, pos2(rect.max.x, r.min.y)),
-                Rect::from_min_max(pos2(rect.min.x, r.max.y), rect.max),
-                Rect::from_min_max(pos2(rect.min.x, r.min.y), pos2(r.min.x, r.max.y)),
-                Rect::from_min_max(pos2(r.max.x, r.min.y), pos2(rect.max.x, r.max.y)),
-            ] {
-                if part.is_positive() {
-                    p.rect_filled(part, 0.0, shade);
+            let [x0, y0, x1, y1] = c.rect;
+            let mut m = Mesh::default();
+            for part in [[seen[0], seen[1], seen[2], y0], [seen[0], y1, seen[2], seen[3]], [seen[0], y0, x0, y1], [x1, y0, seen[2], y1]] {
+                if part[2] > part[0] && part[3] > part[1] {
+                    let i = m.vertices.len() as u32;
+                    map.quad(part).iter().for_each(|q| m.colored_vertex(*q, shade));
+                    m.add_triangle(i, i + 1, i + 2);
+                    m.add_triangle(i, i + 2, i + 3);
                 }
             }
+            p.add(m);
             for i in 1..3 {
                 let f = i as f32 / 3.0;
-                let c = Stroke::new(1.0, Color32::from_white_alpha(70));
-                p.vline(r.min.x + r.width() * f, r.y_range(), c);
-                p.hline(r.x_range(), r.min.y + r.height() * f, c);
+                across(c.rect, Stroke::new(1.0, Color32::from_white_alpha(70)), Some(x0 + (x1 - x0) * f), Some(y0 + (y1 - y0) * f));
             }
-            p.rect_stroke(r, 0.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Middle);
-            for q in [r.left_top(), r.center_top(), r.right_top(), r.right_center(), r.right_bottom(), r.center_bottom(), r.left_bottom(), r.left_center()] {
-                knob(q);
+            let q = map.quad(c.rect);
+            p.add(Shape::closed_line(q.to_vec(), Stroke::new(1.5, Color32::WHITE)));
+            for i in 0..4 {
+                knob(q[i]);
+                knob(q[i] + (q[(i + 1) % 4] - q[i]) * 0.5);
             }
             if matches!(self.act, Act::CropDrag { .. }) {
                 label(cursor, format!("{:.0} × {:.0} px", c.rect[2] - c.rect[0], c.rect[3] - c.rect[1]));
@@ -2337,7 +2441,7 @@ impl App {
                 Symmetry::Both => vec![0.0, 0.25, 0.5, 0.75],
                 Symmetry::Radial(n) | Symmetry::Mandala(n) => (0..n).map(|i| i as f32 / n as f32).collect(),
             };
-            let clip = p.with_clip_rect(Rect::from_two_pos(map.scr([0.0, 0.0]), map.scr([w, h])).intersect(p.clip_rect()));
+            let clip = p.with_clip_rect(Rect::from_points(&map.quad([0.0, 0.0, w, h])).intersect(p.clip_rect()));
             for a in axes {
                 let (s, q) = (a * std::f32::consts::TAU).sin_cos();
                 clip.line_segment([map.scr(c), map.scr([c[0] + s * far, c[1] - q * far])], Stroke::new(1.0, k.accent.gamma_multiply(0.6)));
@@ -2351,7 +2455,7 @@ impl App {
             let b = self.opt.brush(self.tool);
             let r = b.size / 2.0 * map.s;
             if r >= 2.5 {
-                let mut e = epaint::EllipseShape::stroke(cursor, vec2(r, r * b.roundness.max(0.05)), Stroke::new(1.0, Color32::from_black_alpha(170))).with_angle(b.angle.to_radians());
+                let mut e = epaint::EllipseShape::stroke(cursor, vec2(r, r * b.roundness.max(0.05)), Stroke::new(1.0, Color32::from_black_alpha(170))).with_angle(map.angle(b.angle.to_radians()));
                 p.add(e);
                 e.radius -= Vec2::splat(1.0);
                 e.stroke = Stroke::new(1.0, Color32::from_white_alpha(220));
@@ -2396,11 +2500,14 @@ impl App {
         }
         let font = FontId::proportional(9.5);
         let c = Stroke::new(1.0, k.border2);
-        let (a, b) = (map.doc(rect.min), map.doc(rect.max));
+        let v = map.seen_f(rect);
+        let (a, b) = ([v[0], v[1]], [v[2], v[3]]);
         let minor = step / 5.0;
         let cursor = self.ui.cursor.map(|q| map.scr(q));
         let pt = p.with_clip_rect(top.intersect(p.clip_rect()));
-        for i in (a[0] / minor).floor() as i64..=(b[0] / minor).ceil() as i64 {
+        // Schräg liegende Bilder haben keine Teilung, die zu den Linealen passt.
+        let ticks = |a: f32, b: f32| if map.turned { 0..0 } else { (a / minor).floor() as i64..(b / minor).ceil() as i64 + 1 };
+        for i in ticks(a[0], b[0]) {
             let v = i as f32 * minor;
             let x = map.scr([v, 0.0]).x;
             let big = i % 5 == 0;
@@ -2410,7 +2517,7 @@ impl App {
             }
         }
         let pl = p.with_clip_rect(left.intersect(p.clip_rect()));
-        for i in (a[1] / minor).floor() as i64..=(b[1] / minor).ceil() as i64 {
+        for i in ticks(a[1], b[1]) {
             let v = i as f32 * minor;
             let y = map.scr([0.0, v]).y;
             let big = i % 5 == 0;

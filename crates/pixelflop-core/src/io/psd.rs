@@ -268,7 +268,9 @@ pub fn decode(data: &[u8], name: &str) -> Result<Opened> {
         note(Note::DuotoneAsGray);
     }
     let n = r.u32()? as usize;
-    let res = resources(r.sub(n)?);
+    let raw = r.sub(n)?;
+    let info = crate::meta::from_resources(raw.d);
+    let res = resources(raw);
     let n = r.len(big)?;
     let mut lm = r.sub(n)?;
     let (mut layers, mut clear) = (vec![], false);
@@ -321,6 +323,7 @@ pub fn decode(data: &[u8], name: &str) -> Result<Opened> {
         layers.push(Layer::raster(name, p, 0, 0));
     }
     let mut doc = Document::from_layers(w, h, res.dpi.unwrap_or(72.0), layers);
+    doc.info = info;
     doc.depth = clean_depth(depth as u8);
     doc.color.mode = match mode {
         CMYK => Mode::Cmyk,
@@ -879,6 +882,9 @@ pub fn encode(doc: &Document, c: &Compositor, big: bool) -> Result<(Vec<u8>, Vec
     };
     let one = [&((doc.dpi * 65536.0) as u32).to_be_bytes()[..], &[0, 1, 0, 1]].concat();
     put(0x03ED, &[&one[..], &one[..]].concat());
+    for (id, b) in crate::meta::to_resources(&doc.info) {
+        put(id, &b);
+    }
     if matches!(doc.color.mode, Mode::Rgb | Mode::Cmyk) {
         put(0x040F, &if depth == 32 { color::linear_srgb() } else { doc.color.profile() }.icc);
     }

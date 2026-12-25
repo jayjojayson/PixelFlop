@@ -33,6 +33,9 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `text` / `shape` | Bearbeitbare Text- und Formebenen, die bei Bedarf gerastert werden, Text auf Pfaden und in Formen |
 | `figures` / `web` | Mitgelieferte Formen, Ebenen als CSS und SVG |
 | `smart` | Smartobjekte mit eigenen Ebenen, Verknüpfungen, Stapelmodi und Rahmen |
+| `anim` / `dataset` | Einzelbilder und bewegte Dateien, Variablen und Datensätze |
+| `palette` / `measure` / `meta` | Bitmap, Farbtabellen und Überfüllung; Messwerte; Datei-Informationen |
+| `scene` | Beleuchtung, Baum und Rahmen |
 | `io::presets` | Vorgabedateien anderer Programme und eigene Sammlungen |
 | `photo` / `io::raw` | RAW-Dateien lesen und entwickeln, Objektiv- und Weitwinkelkorrektur |
 | `stitch` | Aufnahmen ausrichten und überblenden, Panorama, HDR |
@@ -96,6 +99,9 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `solid` | Körper als geschlossenes Dreiecksnetz, jedes Dreieck kennt seine Fläche |
 | `refs` | Findet Flächen und Kanten wieder, wenn sich frühere Schritte ändern |
 | `model` / `expr` | Schritte, Zeitleiste, Rückgängig, Parameter und Formeln mit Einheiten |
+| `asm` | Bauteile, Kopien, Gelenke, Kontakte und Bewegungsstudie |
+| `skin` / `trace` | Texturen und Oberflächen, gerendertes Bild mit Licht und Umgebung, Krümmung und Zugänglichkeit |
+| `extra` | Auswahlhilfen, verknüpfte Dateien, Verlauf und Vergleich |
 | `inspect` | Messen, Gewicht, Überschneidungen, Druckprüfung |
 | `step` | STEP lesen und schreiben |
 | `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pixelflop3d`; Zeichnen der Ansicht |

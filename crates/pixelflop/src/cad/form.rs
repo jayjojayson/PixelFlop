@@ -159,7 +159,7 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
             PointDef::Meet(..) => vec![(Part::Axis, t("Achse oder Kante", "Axis or edge"), Want::Axis), (Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
         },
         Kind::Axis { .. } => vec![(Part::Axis, t("Kante oder runde Fläche", "Edge or round face"), Want::Axis)],
-        Kind::Sketch { .. } | Kind::Mesh { .. } => vec![],
+        Kind::Sketch { .. } | Kind::Mesh { .. } | Kind::Link { .. } => vec![],
     };
     if op_of(k).is_some_and(|o| *o != Op::New) {
         v.push((Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body));
@@ -463,7 +463,7 @@ pub fn put(k: &mut Kind, part: Part, p: &Pick, at: V3, st: &State) {
                 *r = n.clone();
             }
         }
-        Pick::Curve(..) => {}
+        Pick::Curve(..) | Pick::Comp(_) | Pick::Joint(_) | Pick::View(_) | Pick::Set(_) => {}
     }
 }
 pub fn clear(k: &mut Kind, part: Part) {
@@ -803,6 +803,9 @@ impl App {
     /// Beginnt einen neuen Schritt und füllt ihn mit der aktuellen Auswahl.
     pub fn form_new(&mut self, c: CadCmd) {
         let Some(d) = self.mm() else { return };
+        // Schritte arbeiten in der Lage, in der gezeichnet wurde.
+        d.ground();
+        d.film_close();
         let st = d.design.state();
         let Some(mut kind) = fresh(c, &st) else { return };
         let sel = std::mem::take(&mut d.sel);

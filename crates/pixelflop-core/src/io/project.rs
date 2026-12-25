@@ -20,7 +20,7 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 
 pub const MAGIC: &[u8] = b"PIXELFLOP";
-pub const VERSION: u8 = 5;
+pub const VERSION: u8 = 6;
 /// So tief dürfen Smartobjekte ineinander stecken.
 const NESTED: u32 = 24;
 
@@ -173,6 +173,7 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>> {
     }
     let new = profile.is_some() || d.depth != 8 || d.color.is_cmyk() || packed.iter().any(|b| b.0.deep || b.0.ink);
     let newest = needs_v4(&d) || packed.iter().any(|b| b.0.float || b.0.lab);
+    let brandnew = needs_v6(&d);
     let latest = d.all_layers().iter().any(|l| needs_v5(l));
     let header = Header {
         app: env!("CARGO_PKG_VERSION").into(),
@@ -184,13 +185,17 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(&header).map_err(|_| Error::Damaged("JSON"))?;
     let mut out = Vec::with_capacity(json.len() + 32 + packed.iter().map(|b| b.1.len()).sum::<usize>());
     out.extend_from_slice(MAGIC);
-    out.push(if latest { 5 } else if newest { 4 } else if new { 3 } else { 2 });
+    out.push(if brandnew { 6 } else if latest { 5 } else if newest { 4 } else if new { 3 } else { 2 });
     out.extend_from_slice(&(json.len() as u32).to_le_bytes());
     out.extend_from_slice(&json);
     packed.iter().for_each(|b| out.extend_from_slice(&b.1));
     Ok(out)
 }
 
+/// Enthält das Dokument etwas, das Fassungen vor 0.2.7 stillschweigend verlieren würden?
+fn needs_v6(d: &Document) -> bool {
+    d.color.table.is_some() || d.timeline.is_some() || !d.variables.is_empty() || !d.info.is_empty() || !(d.samplers.is_empty() && d.measured.is_empty() && d.scale.is_none())
+}
 /// Enthält die Ebene etwas, das Fassungen vor 0.2.5 nicht kennen?
 fn needs_v5(l: &Layer) -> bool {
     let tile = |f: &FillSpec| matches!(f, FillSpec::Tile { .. });

@@ -202,6 +202,13 @@ impl App {
             return;
         }
         if d.doc.color.mode == to {
+            // Aus Bitmap oder Farbtabelle zurück: Die Pixel stimmen schon, nur die Bindung an die Tabelle fällt.
+            if d.doc.color.table.is_some() {
+                self.edit(&c.name(), |d, _| {
+                    d.free_colors();
+                    true
+                });
+            }
             return;
         }
         if to != Mode::Multichannel {

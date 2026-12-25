@@ -1,6 +1,7 @@
 //! Befehle des 3D-Bereichs mit Namen, Symbol und Taste, dazu Menü und Werkzeugleiste.
 
 use super::Mode;
+use super::world::Probe;
 use crate::app::App;
 use crate::commands::{Cmd, keys_text, menu_item};
 use crate::icons::{self, Icon};
@@ -17,25 +18,31 @@ pub enum Group {
     Modify,
     /// Maschinenteile, Verbindungen und Kunststoffteile.
     Kit,
+    /// Bauteile, Gelenke und Bewegung.
+    Asm,
     Repeat,
     Build,
     Check,
     Insert,
     Output,
     View,
+    /// Auswahlhilfen, auch während ein Schritt offen ist.
+    Pick,
     /// Nur beim Skizzieren.
     Draw,
     Change,
     Rule,
 }
 impl Group {
-    pub const MENUS: [Group; 10] = [Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::View];
+    pub const MENUS: [Group; 12] = [Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::Pick, Group::View];
     pub fn name(self) -> &'static str {
         match self {
             Group::Sketch => t("Skizze", "Sketch"),
             Group::Create => t("Erstellen", "Create"),
             Group::Modify => t("Ändern", "Modify"),
             Group::Kit => t("Bauteile", "Parts"),
+            Group::Asm => t("Baugruppe", "Assembly"),
+            Group::Pick => t("Auswahl", "Select"),
             Group::Repeat => t("Muster", "Pattern"),
             Group::Build => t("Konstruktion", "Construct"),
             Group::Check => t("Prüfen", "Inspect"),
@@ -135,10 +142,26 @@ cads! {
     AxisPlanes Build CadAxisCut "" false "Achse aus zwei Ebenen" "Axis From Two Planes" "Wo sich zwei Ebenen schneiden" "Where two planes meet";
     Point Build CadPoint "" false "Konstruktionspunkt" "Construction Point" "Fester Punkt für Ebenen, Achsen und Muster" "Fixed point for planes and axes";
     Params Build CadParams "" false "Parameter" "Parameters" "Benannte Maße, die sich in jedem Feld verwenden lassen" "Named dimensions usable in every field";
+    Variants Build CadVariants "" false "Varianten" "Variants" "Tabelle mit mehreren Ausführungen desselben Modells" "Table with several versions of the same model";
+    Component Asm CadComp "" false "Bauteil bilden" "Create Component" "Gewählte Körper zu einem beweglichen Bauteil zusammenfassen" "Group the selected bodies into one movable component";
+    CompCopy Asm Duplicate "" false "Bauteil kopieren" "Copy Component" "Die Kopie folgt jeder Änderung am Vorbild" "The copy follows every change to the original";
+    Joint Asm CadJoint "J" false "Gelenk" "Joint" "Zwei Bauteile verbinden: starr, drehend, schiebend oder als Kugel" "Connect two components: rigid, revolute, sliding or ball";
+    Contact Asm CadContact "" false "Kontakt" "Contact" "Zwei Bauteile festlegen, die sich nicht durchdringen dürfen" "Choose two components that must not pass through each other";
+    Study Asm CadStudy "" false "Bewegungsstudie" "Motion Study" "Gelenke über die Zeit bewegen und als Animation ausgeben" "Move joints over time and export the animation";
+    Explode Asm CadExplode "" false "Explosionsansicht" "Exploded View" "Teile auseinanderziehen, ohne das Modell zu ändern" "Pull the parts apart without changing the model";
+    PartList Asm CadList "" false "Stückliste" "Parts List" "Teile mit Anzahl, Werkstoff und Gewicht" "Parts with quantity, material and weight";
     Measure Check Ruler "I" true "Messen" "Measure" "Abstände, Winkel, Längen und Flächen" "Distances, angles, lengths and areas";
     Section Check CadSection "" false "Schnitt" "Section View" "Körper aufgeschnitten zeigen" "Show bodies cut open";
     PrintCheck Check CadPrinter "" true "Druckprüfung" "Print Check" "Überhänge, Wandstärke und Bauraum prüfen" "Check overhangs, wall thickness and build volume";
     Clash Check CadClash "" false "Überschneidungen" "Interference" "Körper finden, die ineinander stecken" "Find bodies that overlap";
+    Mass Check CadMass "" false "Schwerpunkt" "Center of Mass" "Schwerpunkt aller sichtbaren Körper im Bild zeigen" "Show the center of mass of all visible bodies";
+    Bend Check CadBend "" false "Krümmung" "Curvature" "Wölbungen farbig zeigen, enge Radien am kräftigsten" "Show curvature in color, tight radii strongest";
+    Zebra Check CadZebra "" false "Zebrastreifen" "Zebra Stripes" "Gespiegelte Streifen machen Knicke und Dellen sichtbar" "Reflected stripes reveal kinks and dents";
+    Reach Check CadReach "" false "Zugänglichkeit" "Tool Access" "Zeigt, welche Flächen ein Werkzeug erreicht" "Shows which faces a tool can reach";
+    Compare Check CadCompare "" false "Vergleichen" "Compare" "Unterschiede zu einem anderen Stand oder einer Datei zeigen" "Show differences to another version or file";
+    History Check CadHistory "" false "Verlauf der Datei" "File History" "Frühere Stände ansehen und zurückholen" "Look at earlier versions and bring them back";
+    Link Insert Link "" false "Verknüpfte Datei" "Linked File" "Ein anderes Modell einfügen, das seiner Datei folgt" "Insert another model that follows its file";
+    Relink Insert Update "" false "Verknüpfungen aktualisieren" "Update Links" "Verknüpfte Dateien neu einlesen" "Read linked files again";
     ImportMesh Insert CadMesh "" true "STEP, STL, 3MF oder OBJ" "STEP, STL, 3MF or OBJ" "Fertige Körper aus einer Datei einlesen" "Read finished bodies from a file";
     ImportLines Insert Curve "" false "SVG oder DXF als Skizze" "SVG or DXF as Sketch" "Linien einer Zeichnung übernehmen" "Take over the lines of a drawing";
     Canvas Insert Image "" false "Bildvorlage" "Reference Image" "Ein Bild zum Nachzeichnen auf eine Ebene legen" "Put an image on a plane to trace it";
@@ -149,6 +172,7 @@ cads! {
     ExportObj Output CadMesh "" false "OBJ" "OBJ" "Netz für andere 3D-Programme" "Mesh for other 3D programs";
     ExportPly Output CadMesh "" false "PLY mit Farben" "PLY with Colors" "Netz mit den Farben der Körper" "Mesh with the colors of the bodies";
     ExportSketch Output Curve "" false "Skizze als DXF oder SVG" "Sketch as DXF or SVG" "Für Laser, Fräse oder Plotter" "For laser cutters, mills or plotters";
+    Render Output CadRender "" true "Rendern" "Render" "Bild mit Licht, Schatten und Spiegelungen berechnen" "Calculate an image with light, shadows and reflections";
     ToImage Output Image "" true "Ansicht als Bild" "View as Image" "Die Ansicht in der Bildbearbeitung öffnen" "Open the view in the image editor";
     Play View StepPlay "" true "Aufbau abspielen" "Play Construction" "Zeigt, wie das Modell Schritt für Schritt entsteht" "Shows how the model is built step by step";
     Fit View CadFit "" true "Alles zeigen" "Show All" "Ansicht passend zoomen" "Zoom to fit";
@@ -157,6 +181,11 @@ cads! {
     Front View CadTop "" true "Von vorn" "From the Front" "Auf die Vorderseite schauen" "Look at the front";
     Side View CadTop "" true "Von rechts" "From the Right" "Auf die rechte Seite schauen" "Look at the right side";
     LookAt View Eye "" false "Auf Fläche schauen" "Look at Face" "Senkrecht auf die gewählte Fläche" "Straight at the selected face";
+    SaveView View CadViews "" false "Ansicht merken" "Save View" "Blick, Schnitt und Sichtbarkeit unter einem Namen festhalten" "Keep camera, section and visibility under a name";
+    Quad View CadQuad "" false "Vier Ansichten" "Four Views" "Schräg, von oben, von vorn und von rechts nebeneinander" "Angled, top, front and right side by side";
+    Alike Pick CadAlike "" true "Gleiche wählen" "Select Similar" "Alle Kanten oder Flächen gleicher Art und Größe" "All edges or faces of the same kind and size";
+    Chain Pick CadChain "" true "Kantenzug wählen" "Select Edge Chain" "Alle Kanten, die ohne Knick anschließen" "All edges that continue without a kink";
+    KeepSet Pick CadSet "" false "Auswahl merken" "Save Selection" "Auswahl unter einem Namen festhalten" "Keep the selection under a name";
     Persp View CadPersp "" false "Perspektive" "Perspective" "Perspektivisch oder parallel darstellen" "Perspective or parallel projection";
     Edges View CadEdges "" false "Kanten zeigen" "Show Edges" "Körperkanten nachzeichnen" "Draw the edges of bodies";
     Wire View CadMesh "" false "Drahtgitter" "Wireframe" "Nur Kanten, ohne Flächen" "Edges only, no faces";
@@ -218,7 +247,7 @@ impl Group {
         match self {
             Group::Sketch | Group::Draw | Group::Output => icons::GREEN,
             Group::Build | Group::Check | Group::Kit => icons::ORANGE,
-            Group::Insert | Group::Rule => icons::VIOLET,
+            Group::Insert | Group::Rule | Group::Asm | Group::Pick => icons::VIOLET,
             Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View => icons::BLUE,
         }
     }
@@ -246,6 +275,11 @@ impl CadCmd {
     pub fn shortcut(self) -> Option<Key> {
         Key::from_name(self.key()).filter(|_| !self.key().is_empty())
     }
+    /// Fenster und Ansichten, die am Modell nichts bauen.
+    pub fn shows(self) -> bool {
+        use CadCmd::*;
+        matches!(self, Variants | Mass | Bend | Zebra | Reach | Compare | History | Render | SaveView | Quad)
+    }
     pub fn draws(self) -> bool {
         matches!(self.group(), Group::Draw | Group::Change | Group::Rule)
     }
@@ -262,7 +296,7 @@ impl CadCmd {
 const MAIN: &[CadCmd] = {
     use CadCmd::*;
     &[
-        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, Gear, PatRect, PlaneOffset, Params, Measure, Section, PrintCheck, ImportMesh, ExportStl, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
+        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, ImportMesh, ExportStl, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
         DrawPolygon, DrawSlot, DrawText, Dim, Trim, Offset, Round, Aux, RuleFlat, RuleSame, RuleParallel, RulePerp, RuleTangent, RuleEqual,
     ]
 };
@@ -283,6 +317,15 @@ impl App {
             CadCmd::Measure => matches!(d.mode, Mode::Measure(_)),
             CadCmd::Play => d.play.is_some(),
             CadCmd::Sketch => matches!(d.mode, Mode::Place),
+            CadCmd::Joint => matches!(d.mode, Mode::Join(_)),
+            CadCmd::Study => d.film.is_some(),
+            CadCmd::Explode => d.apart,
+            CadCmd::Mass => d.mass,
+            CadCmd::Zebra => d.zebra,
+            CadCmd::Bend => d.probe.as_ref().is_some_and(|p| p.what == Probe::Bend),
+            CadCmd::Reach => d.probe.as_ref().is_some_and(|p| matches!(p.what, Probe::Reach(..))),
+            CadCmd::Compare => d.diff.is_some(),
+            CadCmd::Quad => d.quad.is_some(),
             c if c.draws() => match &d.mode {
                 Mode::Sketch(s) => s.tool == c,
                 _ => false,
@@ -294,7 +337,7 @@ impl App {
     /// Leiste unter dem Menü: Gruppen mit den wichtigsten Befehlen und einem Aufklappmenü für den Rest.
     pub fn cad_ribbon(&mut self, ui: &mut Ui) {
         let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
-        let groups: &[Group] = if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
+        let groups: &[Group] = if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
         let mut go = None;
         let k = tk();
         if sketching {

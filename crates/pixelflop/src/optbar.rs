@@ -199,6 +199,18 @@ impl App {
                     self.start_crop();
                 }
             }
+            Tool::Sampler => {
+                ui.label(RichText::new(t("Aufnahmebereich", "Sample Size")).color(k.muted).size(11.5));
+                choice(ui, "sample", &mut self.opt.sample, &[(1, t("1 Pixel", "Point")), (3, "3 × 3"), (5, "5 × 5"), (11, "11 × 11"), (31, "31 × 31")], 90.0);
+                let n = self.d().map_or(0, |d| d.doc.samplers.len());
+                if ui.add_enabled(n > 0, Button::new(t("Alle löschen", "Delete All"))).clicked() {
+                    self.edit(t("Farbaufnehmer entfernen", "Remove Color Sampler"), |d, _| {
+                        d.samplers.clear();
+                        true
+                    });
+                }
+                hint(ui, tool.tip());
+            }
             Tool::Eyedropper => {
                 ui.label(RichText::new(t("Aufnahmebereich", "Sample Size")).color(k.muted).size(11.5));
                 choice(ui, "sample", &mut self.opt.sample, &[(1, t("1 Pixel", "Point")), (3, "3 × 3"), (5, "5 × 5"), (11, "11 × 11"), (31, "31 × 31")], 90.0);
@@ -206,8 +218,14 @@ impl App {
             Tool::Ruler => {
                 if let Some((a, b)) = self.ruler {
                     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                    let ang = -dy.atan2(dx).to_degrees();
-                    ui.label(format!("{}: {:.1} px   {}: {:.1}°   B: {:.0}   H: {:.0}", t("Länge", "Length"), dx.hypot(dy), t("Winkel", "Angle"), ang, dx.abs(), dy.abs()));
+                    let ang = (-dy).atan2(dx).to_degrees() + 0.0;
+                    let (f, unit) = self.d().and_then(|d| d.doc.scale.as_ref()).map_or((1.0, "px".into()), |s| (s.per_px(), s.unit.clone()));
+                    ui.label(format!("{}: {:.1} {unit}   {}: {:.1}°   {}: {:.1} × {:.1}", t("Länge", "Length"), dx.hypot(dy) * f, t("Winkel", "Angle"), ang, t("B × H", "W × H"), dx.abs() * f, dy.abs() * f));
+                    for c in [Extra::Measure, Extra::SetScale] {
+                        if ui.button(c.name()).clicked() {
+                            self.run(Cmd::X(c));
+                        }
+                    }
                     if dx.hypot(dy) > 2.0 && ui.button(t("Bild gerade ausrichten", "Straighten Image")).clicked() {
                         // Auf die nächste Achse drehen.
                         let a = (ang + 45.0).rem_euclid(90.0) - 45.0;
@@ -228,10 +246,21 @@ impl App {
             Tool::Pen | Tool::PenFree | Tool::PathSelect => self.path_options(ui),
             Tool::Text => self.text_options(ui),
             x if x.is_shape() => self.shape_options(ui, x),
-            Tool::Hand | Tool::Zoom => {
+            Tool::Hand | Tool::RotateView | Tool::Zoom => {
                 for c in [Cmd::Fit, Cmd::Zoom100, Cmd::Zoom200] {
                     if ui.button(c.name()).clicked() {
                         self.run(c);
+                    }
+                }
+                let mut a = self.d().and_then(|d| d.view).map_or(0.0, |v| v.angle.to_degrees());
+                if num(ui, t("Winkel", "Angle"), &mut a, -180.0..=180.0, "°", 1) {
+                    if let Some(v) = self.dm().and_then(|d| d.view.as_mut()) {
+                        v.angle = crate::views::tidy(a.to_radians());
+                    }
+                }
+                for x in [crate::more::Extra::MirrorView, crate::more::Extra::TurnReset] {
+                    if ui.button(x.name()).clicked() {
+                        self.run(Cmd::X(x));
                     }
                 }
             }
@@ -399,6 +428,13 @@ impl App {
                 ui.checkbox(&mut self.opt.bg_contiguous, t("Benachbart", "Contiguous"));
                 ui.checkbox(&mut self.opt.bg_protect, t("Vordergrundfarbe schützen", "Protect Foreground Color"));
             }
+            Tool::ArtHistory => {
+                use pixelflop_core::paint::ArtStyle as A;
+                let list = [(A::Short, t("Kurz", "Short")), (A::Medium, t("Mittel", "Medium")), (A::Long, t("Lang", "Long")), (A::Dab, t("Tupfer", "Dab")), (A::Curl, t("Locken", "Curls")), (A::LongCurl, t("Lange Locken", "Long Curls"))];
+                choice(ui, "art-style", &mut self.opt.art.style, &list, 110.0);
+                num(ui, t("Bereich", "Area"), &mut self.opt.art.area, 0.0..=500.0, "px", 0);
+                pct(ui, t("Toleranz", "Tolerance"), &mut self.opt.art.tolerance);
+            }
             _ => {}
         }
         let b = self.opt.brush_mut(x);
@@ -544,6 +580,9 @@ impl App {
         let total: usize = list.iter().map(|c| c.points.len()).sum();
         ui.label(RichText::new(format!("{}: {}   {}: {total}", t("Anzahl", "Count"), list[i].points.len(), t("Gesamt", "Total"))).font(semibold(12.5)));
         vline(ui);
+        if ui.button(Extra::Measure.name()).on_hover_text(t("Alle Zählungen ins Messprotokoll", "All counts into the measurement log")).clicked() {
+            self.run(Cmd::X(Extra::Measure));
+        }
         if ui.button(t("Neue Zählung", "New Count")).clicked() {
             self.edit(t("Neue Zählung", "New Count"), |d, _| {
                 d.tallies.push(crate::extras::new_tally(d.tallies.len()));

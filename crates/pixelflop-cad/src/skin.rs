@@ -1,0 +1,174 @@
+//! Aussehen von Körpern: Glanz, Metall, Durchsicht und Texturen, dazu einzeln eingefärbte Flächen.
+
+use crate::math::*;
+use crate::model::{Blob, Look, Model};
+use crate::refs::FaceRef;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grain {
+    #[default]
+    Wood,
+    Brushed,
+    Carbon,
+    Fabric,
+    Concrete,
+    Marble,
+    Checker,
+    /// Schichten eines gedruckten Teils.
+    Layers,
+    /// Eigenes Bild des Modells.
+    Image(u32),
+}
+impl Grain {
+    pub const ALL: [Grain; 8] = [Grain::Wood, Grain::Brushed, Grain::Carbon, Grain::Fabric, Grain::Concrete, Grain::Marble, Grain::Checker, Grain::Layers];
+    pub fn name(self, de: bool) -> &'static str {
+        let (d, e) = match self {
+            Grain::Wood => ("Holz", "Wood"),
+            Grain::Brushed => ("Gebürstet", "Brushed"),
+            Grain::Carbon => ("Kohlefaser", "Carbon fiber"),
+            Grain::Fabric => ("Stoff", "Fabric"),
+            Grain::Concrete => ("Beton", "Concrete"),
+            Grain::Marble => ("Marmor", "Marble"),
+            Grain::Checker => ("Schachbrett", "Checkerboard"),
+            Grain::Layers => ("Druckschichten", "Print layers"),
+            Grain::Image(_) => ("Eigenes Bild", "Custom image"),
+        };
+        if de { d } else { e }
+    }
+}
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Skin {
+    pub grain: Grain,
+    /// Kantenlänge einer Kachel in Millimetern.
+    pub size: f64,
+}
+/// Einzelne Fläche mit eigener Farbe.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Paint {
+    pub face: FaceRef,
+    pub color: [u8; 3],
+}
+
+/// Wie eine Oberfläche Licht zurückwirft.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Finish {
+    /// 0 matt, 1 spiegelnd.
+    pub gloss: f32,
+    pub metal: bool,
+    /// 0 deckend, 1 wie Glas.
+    pub clear: f32,
+}
+impl Finish {
+    pub fn of(l: Option<&Look>) -> Finish {
+        let m = l.map_or(0, |l| l.material);
+        let metal = (8..=12).contains(&m);
+        let usual = match m {
+            _ if metal => 0.68,
+            7 => 0.85,
+            4 | 13 => 0.2,
+            _ => 0.42,
+        };
+        Finish { gloss: l.and_then(|l| l.gloss).unwrap_or(usual), metal: l.and_then(|l| l.metal).unwrap_or(metal), clear: l.map_or(0.0, |l| l.clear) }
+    }
+}
+
+/// Kachelbares Bild, das von allen drei Seiten auf den Körper fällt.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tex {
+    pub w: usize,
+    pub h: usize,
+    pub px: Arc<Vec<[u8; 4]>>,
+    pub size: f64,
+}
+/// Gleitendes Rauschen, das sich nach `n` Feldern wiederholt.
+fn noise(x: f32, y: f32, nx: i32, ny: i32, seed: u32) -> f32 {
+    let (fx, fy) = (x.floor(), y.floor());
+    let (u, v) = (x - fx, y - fy);
+    let s = |t: f32| t * t * (3.0 - 2.0 * t);
+    let at = |i: i32, j: i32| {
+        let mut h = (i.rem_euclid(nx) as u32).wrapping_mul(374_761_393).wrapping_add((j.rem_euclid(ny) as u32).wrapping_mul(668_265_263)).wrapping_add(seed.wrapping_mul(2_246_822_519));
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
+    };
+    let (i, j) = (fx as i32, fy as i32);
+    let (a, b) = (at(i, j) + (at(i + 1, j) - at(i, j)) * s(u), at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * s(u));
+    a + (b - a) * s(v)
+}
+const SIDE: usize = 256;
+impl Tex {
+    /// Muster in der Farbe des Körpers oder ein eigenes Bild.
+    pub fn new(skin: &Skin, base: [u8; 3], m: &Model) -> Option<Tex> {
+        let size = skin.size.max(0.1);
+        if let Grain::Image(b) = skin.grain {
+            let Some(Blob::Image(w, h, px)) = m.blobs.get(&b) else { return None };
+            // Durchsichtige Stellen zeigen die Farbe des Körpers.
+            let px = px.chunks_exact(4).map(|p| { let a = p[3] as u32; let c: [u8; 3] = std::array::from_fn(|i| ((p[i] as u32 * a + base[i] as u32 * (255 - a)) / 255) as u8); [c[0], c[1], c[2], 255] }).collect();
+            return Some(Tex { w: *w, h: *h, px: Arc::new(px), size });
+        }
+        let n = SIDE as f32;
+        let layered = |x: f32, y: f32, f: i32, seed: u32| (0..4).map(|o| { let k = f << o; noise(x / n * k as f32, y / n * k as f32, k, k, seed + o as u32) / (1 << o) as f32 }).sum::<f32>() / 1.875;
+        let tone = |x: usize, y: usize| -> f32 {
+            let (xf, yf) = (x as f32, y as f32);
+            match skin.grain {
+                Grain::Wood => {
+                    let warp = noise(xf / n * 3.0, yf / n * 2.0, 3, 2, 1) * 5.0 + noise(xf / n * 8.0, yf / n * 2.0, 8, 2, 2);
+                    let ring = ((yf / n * 9.0 + warp).fract() * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                    0.68 + 0.26 * ring + 0.12 * (noise(xf / n * 6.0, yf / n * 128.0, 6, 128, 3) - 0.5)
+                }
+                Grain::Brushed => 0.86 + 0.2 * (noise(xf / n * 4.0, yf, 4, SIDE as i32, 4) - 0.5) + 0.1 * (noise(xf / n * 16.0, yf, 16, SIDE as i32, 5) - 0.5),
+                Grain::Carbon => {
+                    // Köper 2/2: Jede Faser läuft über zwei und unter zwei.
+                    let (c, r) = (x / 32, y / 32);
+                    let over = (c + r) % 4 < 2;
+                    let u = if over { yf % 32.0 } else { xf % 32.0 } / 32.0 - 0.5;
+                    (0.42 + if over { 0.42 } else { 0.14 }) * (1.0 - 1.6 * u * u)
+                }
+                Grain::Fabric => {
+                    let over = (x / 8 + y / 8).is_multiple_of(2);
+                    let u = if over { yf % 8.0 } else { xf % 8.0 } / 8.0 - 0.44;
+                    (if over { 0.98 } else { 0.84 }) - 1.1 * u * u + 0.1 * (noise(xf / 4.0, yf / 4.0, 64, 64, 6) - 0.5)
+                }
+                Grain::Concrete => {
+                    let pore = noise(xf / 5.0, yf / 5.0, 51, 51, 9);
+                    0.7 + 0.34 * layered(xf, yf, 4, 7) - if pore > 0.86 { 0.3 * (pore - 0.86) / 0.14 } else { 0.0 }
+                }
+                Grain::Marble => {
+                    let v = ((xf / n * 2.0 + yf / n * 2.0 + layered(xf, yf, 4, 11) * 2.4).fract() * 2.0 - 1.0).abs();
+                    1.0 - 0.5 * (1.0 - (v * 5.0).min(1.0)).powi(2) - 0.1 * layered(xf, yf, 8, 15)
+                }
+                Grain::Checker => if (x / 128 + y / 128).is_multiple_of(2) { 1.0 } else { 0.45 },
+                Grain::Layers => 0.8 + 0.2 * ((yf / 32.0).fract() * std::f32::consts::PI).sin(),
+                Grain::Image(_) => 1.0,
+            }
+        };
+        let px = (0..SIDE * SIDE).map(|i| { let k = tone(i % SIDE, i / SIDE); let c = base.map(|c| (c as f32 * k).clamp(0.0, 255.0) as u8); [c[0], c[1], c[2], 255] }).collect();
+        Some(Tex { w: SIDE, h: SIDE, px: Arc::new(px), size })
+    }
+    fn pick(&self, u: f64, v: f64) -> [f32; 3] {
+        let (x, y) = ((u.rem_euclid(1.0) * self.w as f64) as f32 - 0.5, ((1.0 - v.rem_euclid(1.0)) * self.h as f64) as f32 - 0.5);
+        let (i, j) = (x.floor(), y.floor());
+        let (a, b) = (x - i, y - j);
+        let at = |i: f32, j: f32| self.px[(j as i64).rem_euclid(self.h as i64) as usize * self.w + (i as i64).rem_euclid(self.w as i64) as usize];
+        let (p, q, r, s) = (at(i, j), at(i + 1.0, j), at(i, j + 1.0), at(i + 1.0, j + 1.0));
+        std::array::from_fn(|k| ((p[k] as f32 * (1.0 - a) + q[k] as f32 * a) * (1.0 - b) + (r[k] as f32 * (1.0 - a) + s[k] as f32 * a) * b) / 255.0)
+    }
+    /// Farbe an einem Punkt des Körpers mit seiner Normale, 0 bis 1.
+    pub fn color(&self, p: V3, n: V3) -> [f32; 3] {
+        // Die drei Seiten blenden an Kanten ineinander über.
+        let w = n.map(|v| v.abs().powi(6));
+        let s = w[0] + w[1] + w[2];
+        let q = mul(p, 1.0 / self.size);
+        let mut c = [0.0f32; 3];
+        for (k, uv) in [[q[1], q[2]], [q[0], q[2]], [q[0], q[1]]].into_iter().enumerate() {
+            let g = (w[k] / s.max(1e-12)) as f32;
+            if g > 0.004 {
+                let t = self.pick(uv[0], uv[1]);
+                (0..3).for_each(|i| c[i] += t[i] * g);
+            }
+        }
+        c
+    }
+}

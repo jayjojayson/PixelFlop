@@ -10,7 +10,7 @@ struct View {
     clip: vec4f,  // Schnittebene: Richtung und Höhe
     cap: vec4f,   // w: 1 mit Schnitt
     size: vec4f,  // Bildgröße, Anteil der nahen Grenze, Tiefe von zwei Bildpunkten
-    lines: vec4f, // Bezugspunkt der Linien
+    lines: vec4f, // Bezugspunkt der Linien, w: 1 mit Zebrastreifen
 }
 @group(0) @binding(0) var<uniform> v: View;
 @group(1) @binding(0) var<storage, read> colors: array<u32>;
@@ -30,6 +30,9 @@ struct Solid {
     @location(2) color: vec3f,
     @location(3) @interpolate(flat) face: u32,
     @location(4) @interpolate(flat) tri: u32,
+    @location(5) own: vec3f, // Lage im Körper, bezogen auf seine Mitte
+    @location(6) @interpolate(flat) tex: u32,
+    @location(7) @interpolate(flat) gloss: f32,
 }
 @vertex
 fn solid(@builtin(vertex_index) i: u32, @location(0) p: vec3f, @location(1) n: vec4f, @location(2) face: u32, @location(3) off: vec4f, @location(4) color: vec4f, @location(5) info: vec4u) -> Solid {
@@ -41,10 +44,51 @@ fn solid(@builtin(vertex_index) i: u32, @location(0) p: vec3f, @location(1) n: v
     // Nummer 0 heißt: ohne eigene Farbe.
     o.face = select(0u, face + 1u, info.y > 0u);
     o.tri = select(0u, info.y + info.x + i / 3u + 1u, info.z > 0u);
+    o.own = p;
+    o.tex = info.w;
+    o.gloss = color.a;
     return o;
+}
+fn part(i: u32) -> f32 {
+    return bitcast<f32>(colors[i]);
+}
+/// Weicher Farbwert aus einer Stufe der Textur, die sich an den Rändern wiederholt.
+fn texel(at: u32, w: u32, h: u32, uv: vec2f) -> vec3f {
+    let p = vec2f(fract(uv.x), 1.0 - fract(uv.y)) * vec2f(f32(w), f32(h)) - 0.5;
+    let f = floor(p);
+    let k = p - f;
+    let a = vec2u((vec2i(f) + vec2i(i32(w), i32(h))) % vec2i(i32(w), i32(h)));
+    let b = (a + 1u) % vec2u(w, h);
+    let c = unpack4x8unorm(colors[at + a.y * w + a.x]).rgb;
+    let d = unpack4x8unorm(colors[at + a.y * w + b.x]).rgb;
+    let e = unpack4x8unorm(colors[at + b.y * w + a.x]).rgb;
+    let g = unpack4x8unorm(colors[at + b.y * w + b.x]).rgb;
+    return mix(mix(c, d, k.x), mix(e, g, k.x), k.y);
+}
+/// Textur von drei Seiten. Kopf: Breite, Höhe, Stufen, Kachelgröße, Drehung in Spalten, Mitte.
+fn skin(t: u32, own: vec3f, n: vec3f, step: f32) -> vec3f {
+    var w = colors[t];
+    var h = colors[t + 1u];
+    let turn = mat3x3f(part(t + 4u), part(t + 5u), part(t + 6u), part(t + 7u), part(t + 8u), part(t + 9u), part(t + 10u), part(t + 11u), part(t + 12u));
+    let q = (turn * own + vec3f(part(t + 13u), part(t + 14u), part(t + 15u))) / part(t + 3u);
+    let level = min(u32(max(log2(step / part(t + 3u) * f32(w)), 0.0)), colors[t + 2u] - 1u);
+    var at = t + 16u;
+    for (var i = 0u; i < level; i++) {
+        at += w * h;
+        w = max(w / 2u, 1u);
+        h = max(h / 2u, 1u);
+    }
+    let g = pow(abs(turn * n), vec3f(6.0));
+    let k = g / max(g.x + g.y + g.z, 1e-12);
+    return texel(at, w, h, q.yz) * k.x + texel(at, w, h, q.xz) * k.y + texel(at, w, h, q.xy) * k.z;
 }
 fn shade(i: Solid) -> vec4f {
     var c = i.color;
+    let n = normalize(i.normal);
+    let step = length(max(abs(dpdx(i.own)), abs(dpdy(i.own))));
+    if i.tex > 0u {
+        c = skin(i.tex - 1u, i.own, n, step);
+    }
     if i.tri > 0u {
         let p = unpack4x8unorm(colors[i.tri - 1u]);
         if p.a > 0.0 {
@@ -55,10 +99,13 @@ fn shade(i: Solid) -> vec4f {
         let p = unpack4x8unorm(colors[i.face - 1u]);
         c = mix(c, p.rgb, p.a);
     }
-    let n = normalize(i.normal);
+    if v.lines.w > 0.5 {
+        let r = 2.0 * dot(n, v.back.xyz) * n - v.back.xyz;
+        c = vec3f(clamp(sin(asin(clamp(r.z + 0.25 * r.x, -1.0, 1.0)) * 14.0) * 6.0 + 0.5, 0.0, 1.0) * 0.92 + 0.04);
+    }
     let key = max(dot(n, v.light.xyz), 0.0);
     let k = 0.26 + 0.14 * (0.5 + 0.5 * n.z) + 0.16 * max(dot(n, v.back.xyz), 0.0) + 0.52 * key;
-    return vec4f(c * k + pow(max(dot(n, v.half.xyz), 0.0), 48.0) * 0.16, 1.0);
+    return vec4f(c * k + pow(max(dot(n, v.half.xyz), 0.0), 4.0 + 250.0 * i.gloss * i.gloss) * 0.38 * i.gloss, 1.0);
 }
 @fragment
 fn whole(i: Solid) -> @location(0) vec4f {

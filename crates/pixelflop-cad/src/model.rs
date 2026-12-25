@@ -547,10 +547,17 @@ pub enum Kind {
         targets: Vec<BodyId>,
     },
     Point { def: PointDef },
+    /// Körper aus einer anderen Datei; der letzte Inhalt liegt im Modell.
+    Link {
+        file: String,
+        #[serde(default)]
+        stamp: u64,
+        blobs: Vec<u32>,
+    },
 }
 impl Kind {
     /// Kennung, deutscher und englischer Name.
-    pub const NAMES: [(&'static str, &'static str, &'static str); 52] = [
+    pub const NAMES: [(&'static str, &'static str, &'static str); 53] = [
         ("sketch", "Skizze", "Sketch"),
         ("extrude", "Extrusion", "Extrusion"),
         ("revolve", "Drehkörper", "Revolved body"),
@@ -603,6 +610,7 @@ impl Kind {
         ("pattern_points", "Muster auf Punkten", "Pattern on points"),
         ("grid", "Gitter", "Grid"),
         ("point", "Punkt", "Point"),
+        ("link", "Verknüpfte Datei", "Linked file"),
     ];
     pub fn index(&self) -> usize {
         match self {
@@ -658,6 +666,7 @@ impl Kind {
             Kind::PatternPoints { .. } => 49,
             Kind::Grid { .. } => 50,
             Kind::Point { .. } => 51,
+            Kind::Link { .. } => 52,
         }
     }
 }
@@ -678,7 +687,7 @@ pub struct Step {
 }
 
 /// Aussehen und Werkstoff eines Körpers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     pub body: BodyId,
     #[serde(default)]
@@ -689,6 +698,15 @@ pub struct Look {
     pub material: usize,
     #[serde(default)]
     pub hidden: bool,
+    /// Glanz, Metall und Durchsicht; ohne Angabe entscheidet der Werkstoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gloss: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metal: Option<bool>,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub clear: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<crate::skin::Skin>,
 }
 /// Werkstoffe mit Dichte in g/cm³ (deutsch, englisch).
 pub const MATERIALS: [(&str, &str, f64); 14] = [
@@ -737,13 +755,42 @@ pub struct Model {
     #[serde(default)]
     pub upto: Option<usize>,
     pub next: u32,
+    /// Bauteile, Gelenke und Bewegung.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub asm: crate::asm::Asm,
+    /// Einzeln eingefärbte Flächen.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub paints: Vec<crate::skin::Paint>,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub variants: Vec<crate::extra::Variant>,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub sets: Vec<crate::extra::Set>,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub views: Vec<crate::extra::Saved>,
     #[serde(skip)]
     pub blobs: BTreeMap<u32, Blob>,
+}
+fn plain<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 impl Model {
     pub fn id(&mut self) -> u32 {
         self.next += 1;
         self.next
+    }
+    /// Netze und Bilder, die noch gebraucht werden.
+    pub fn used_blobs(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self
+            .steps
+            .iter()
+            .flat_map(|s| match &s.kind {
+                Kind::Mesh { blob } | Kind::Relief { blob, .. } | Kind::Canvas { blob, .. } => vec![*blob],
+                Kind::Link { blobs, .. } => blobs.clone(),
+                _ => vec![],
+            })
+            .collect();
+        v.extend(self.looks.iter().filter_map(|l| if let Some(crate::skin::Skin { grain: crate::skin::Grain::Image(b), .. }) = l.skin { Some(b) } else { None }));
+        v
     }
     pub fn step(&self, id: u32) -> Option<&Step> {
         self.steps.iter().find(|s| s.id == id)
@@ -766,7 +813,7 @@ impl Model {
     }
     pub fn look_mut(&mut self, b: BodyId) -> &mut Look {
         let i = self.looks.iter().position(|l| l.body == b).unwrap_or_else(|| {
-            self.looks.push(Look { body: b, name: String::new(), color: None, material: 0, hidden: false });
+            self.looks.push(Look { body: b, ..Default::default() });
             self.looks.len() - 1
         });
         &mut self.looks[i]
@@ -1525,6 +1572,13 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             st.bodies.push(Body { id: BodyId(id, 0), solid: s.clone() });
             Ok(())
         }
+        Kind::Link { blobs, .. } => {
+            for (i, b) in blobs.iter().enumerate() {
+                let Some(Blob::Mesh(s)) = m.blobs.get(b) else { return Err(Error::Damaged) };
+                st.bodies.push(Body { id: BodyId(id, i as u32), solid: s.clone() });
+            }
+            Ok(())
+        }
         Kind::Relief { blob, on, width, base, height, invert } => {
             let Some(Blob::Image(w, h, px)) = m.blobs.get(blob) else { return Err(Error::Damaged) };
             let f = st.plane(on)?;
@@ -2187,6 +2241,7 @@ impl Design {
         }
         let Some(mut m) = expr::renamed(&self.model, &from, to) else { return false };
         m.params[i].name = to.into();
+        m.rename_column(&from, to);
         m.blobs = self.model.blobs.clone();
         self.edit(label, |x| *x = m);
         true
@@ -2435,7 +2490,7 @@ pub fn uses(k: &Kind) -> Vec<u32> {
         },
         Kind::Axis { def } => axis(def, &mut v),
         Kind::Relief { on, .. } | Kind::Canvas { on, .. } => plane(on, &mut v),
-        Kind::Mesh { .. } => {}
+        Kind::Mesh { .. } | Kind::Link { .. } => {}
     }
     v.retain(|i| *i != 0);
     v.sort_unstable();

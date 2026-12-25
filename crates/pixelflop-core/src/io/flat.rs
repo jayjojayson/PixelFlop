@@ -248,7 +248,38 @@ fn decode_with(data: &[u8], ext: &str, tiff: &mut Option<super::tiff::Read>) -> 
     Ok(Raster { pixels: pixels.ok_or(Error::Damaged("Bilddaten"))?, mode, profile: profile.filter(|p| p.mode == mode) })
 }
 
+/// Farbtabelle einer Datei mit indizierten Farben.
+fn table_of(data: &[u8]) -> Option<crate::palette::Table> {
+    let colors: Vec<[u8; 3]> = if data.starts_with(b"\x89PNG") {
+        let d = png::Decoder::new(Cursor::new(data)).read_info().ok()?;
+        let i = d.info();
+        if i.color_type != png::ColorType::Indexed {
+            return None;
+        }
+        // Halb durchsichtige Farben lassen sich in einer Tabelle nicht halten.
+        let t = i.trns.as_deref().unwrap_or(&[]);
+        if t.iter().any(|a| !matches!(a, 0 | 255)) {
+            return None;
+        }
+        i.palette.as_deref()?.chunks_exact(3).enumerate().filter(|(i, _)| t.get(*i) != Some(&0)).map(|(_, c)| [c[0], c[1], c[2]]).collect()
+    } else if data.starts_with(b"GIF8") {
+        let mut o = gif::DecodeOptions::new();
+        o.set_color_output(gif::ColorOutput::Indexed);
+        let mut d = o.read_info(Cursor::new(data)).ok()?;
+        let f = d.read_next_frame().ok()??;
+        let (own, clear) = (f.palette.clone(), f.transparent);
+        let p = own.or_else(|| d.global_palette().map(<[u8]>::to_vec))?;
+        p.chunks_exact(3).enumerate().filter(|(i, _)| clear != Some(*i as u8)).map(|(_, c)| [c[0], c[1], c[2]]).collect()
+    } else {
+        return None;
+    };
+    (!colors.is_empty()).then_some(crate::palette::Table { colors, bitmap: false })
+}
 pub fn open(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
+    if let Some(mut doc) = crate::anim::decode(data) {
+        doc.info = crate::meta::read(data);
+        return Ok(Opened { doc, notes: vec![] });
+    }
     let mut t = None;
     let r = decode_with(data, ext, &mut t)?;
     let dpi = read_dpi(data).or(t.as_ref().and_then(|t| t.dpi)).unwrap_or(72.0);
@@ -269,6 +300,10 @@ pub fn open(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
     doc.depth = depth;
     doc.color.mode = r.mode;
     doc.color.profile = r.profile;
+    doc.info = crate::meta::read(data);
+    if doc.color.mode == Mode::Rgb && doc.layers.len() == 1 {
+        doc.color.table = table_of(data).filter(|t| t.fits(&doc.layers[0].pixels));
+    }
     Ok(Opened { doc, notes })
 }
 
@@ -319,11 +354,13 @@ pub struct ExportOptions {
     pub srgb: bool,
     /// Farbprofil in die Datei schreiben.
     pub embed: bool,
+    /// Titel, Urheber und Aufnahmedaten für die Datei.
+    pub info: crate::meta::FileInfo,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        Self { format: Format::Png, quality: 90, transparency: true, matte: [255; 4], dpi: 72.0, depth: 32, srgb: false, embed: true }
+        Self { format: Format::Png, quality: 90, transparency: true, matte: [255; 4], dpi: 72.0, depth: 32, srgb: false, embed: true, info: Default::default() }
     }
 }
 
@@ -387,7 +424,61 @@ pub fn encode_layered(doc: &Document, comp: &crate::compose::Compositor) -> Resu
 }
 
 pub fn encode(p: &PixelBuf, setup: &ColorSetup, o: &ExportOptions) -> Result<Vec<u8>> {
+    encode_raw(p, setup, o).map(|b| crate::meta::write(b, &o.info))
+}
+/// Kleine Dateien für Bilder mit Farbtabelle. `None`, wenn das Bild andere Farben enthält.
+fn indexed(px: &PixelBuf, t: &crate::palette::Table, o: &ExportOptions) -> Option<Vec<u8>> {
+    let opaque = px.data.chunks_exact(4).all(|c| c[3] == 255);
+    if !t.fits(px) || t.colors.len() + usize::from(!opaque) > 256 {
+        return None;
+    }
+    let clear = t.colors.len() as u8;
+    let idx = t.index(px, clear);
+    let mut pal: Vec<u8> = t.colors.iter().flatten().copied().collect();
+    if !opaque {
+        pal.extend([0; 3]);
+    }
+    let mut out = Vec::new();
+    if o.format == Format::Gif {
+        let mut e = gif::Encoder::new(&mut out, u16::try_from(px.w).ok()?, u16::try_from(px.h).ok()?, &pal).ok()?;
+        let f = gif::Frame { width: px.w as u16, height: px.h as u16, transparent: (!opaque).then_some(clear), buffer: idx.into(), ..Default::default() };
+        e.write_frame(&f).ok()?;
+        drop(e);
+        return Some(out);
+    }
+    let bits: usize = match pal.len() / 3 {
+        0..=2 => 1,
+        3..=4 => 2,
+        5..=16 => 4,
+        _ => 8,
+    };
+    let rows: Vec<u8> = idx
+        .chunks(px.w as usize)
+        .flat_map(|r| r.chunks(8 / bits).map(move |c| c.iter().enumerate().fold(0u8, |a, (i, v)| a | v << (8 - bits * (i + 1)))))
+        .collect();
+    let mut e = png::Encoder::new(&mut out, px.w, px.h);
+    e.set_color(png::ColorType::Indexed);
+    e.set_depth(match bits {
+        1 => png::BitDepth::One,
+        2 => png::BitDepth::Two,
+        4 => png::BitDepth::Four,
+        _ => png::BitDepth::Eight,
+    });
+    e.set_palette(pal);
+    if !opaque {
+        e.set_trns((0..=clear).map(|i| if i == clear { 0 } else { 255 }).collect::<Vec<u8>>());
+    }
+    let mut w = e.write_header().ok()?;
+    w.write_image_data(&rows).ok()?;
+    w.finish().ok()?;
+    set_png_dpi(&mut out, o.dpi);
+    Some(out)
+}
+fn encode_raw(p: &PixelBuf, setup: &ColorSetup, o: &ExportOptions) -> Result<Vec<u8>> {
     let (px, profile) = prepare(p, setup, o);
+    if let Some(b) = setup.table.as_ref().filter(|_| matches!(o.format, Format::Png | Format::Gif)).and_then(|t| indexed(&px, t, o)) {
+        return Ok(b);
+    }
     let gray = as_gray(setup, o.format);
     let icc = (o.embed && o.format.has_profile() && !gray && px.fl.is_none()).then(|| profile.icc.clone()).filter(|i| !i.is_empty());
     let opaque = px.data.chunks_exact(4).all(|c| c[3] == 255);

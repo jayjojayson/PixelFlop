@@ -6,23 +6,29 @@ use crate::files::file_name;
 use crate::lang::{de, msg, t};
 use crate::mcp::{Out, read};
 use crate::remote::Res;
+use pixelflop_cad::asm::{Follow, Spot, Way};
 use pixelflop_cad::expr::{Num, Param, Vars, valid_name};
+use pixelflop_cad::extra::Variant;
 use pixelflop_cad::io as cad_io;
 use pixelflop_cad::math::{Bounds, V2, V3, add2, dist, dist2, mul2};
 use pixelflop_cad::model::{Kind, MATERIALS};
 use pixelflop_cad::refs::{BodyId, PlaneRef};
 use pixelflop_cad::region::RegionRef;
 use pixelflop_cad::sketch::{At, Flow, Gauge, Id, ORIGIN, Rule, Shape, Sketch};
+use pixelflop_cad::skin::{Grain, Skin};
 use pixelflop_cad::solid::Surf;
+use pixelflop_cad::trace::{Env, Shot};
 use pixelflop_cad::view::Camera;
 use pixelflop_cad::{Error, inspect};
-use pixelflop_core::io::write_atomic;
+use pixelflop_core::buffer::PixelBuf;
+use pixelflop_core::io::{flat, write_atomic};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const NAMES: [&str; 15] = [
+pub const NAMES: [&str; 22] = [
     "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "check_model", "to_relief", "undo_model", "save_model", "close_model",
+    "set_component", "add_joint", "set_joint", "parts_list", "set_variant", "render_model", "save_animation",
 ];
 
 #[derive(Deserialize, Default)]
@@ -53,6 +59,52 @@ struct Args {
     width: Option<Num>,
     height: Option<Num>,
     base: Option<Num>,
+    gloss: Option<f32>,
+    metal: Option<bool>,
+    transparency: Option<f32>,
+    texture: Option<Option<Grain>>,
+    texture_size: Option<f64>,
+    component: Option<u32>,
+    bodies: Vec<BodyId>,
+    copy_of: Option<u32>,
+    fixed: Option<bool>,
+    position: Option<[Num; 3]>,
+    rotation: Option<[Num; 3]>,
+    way: Option<Way>,
+    moving: Value,
+    against: Value,
+    keep: Option<bool>,
+    joint: Option<u32>,
+    values: Value,
+    min: Option<Vec<Option<Num>>>,
+    max: Option<Vec<Option<Num>>>,
+    follow: Option<u32>,
+    ratio: Option<Num>,
+    #[serde(rename = "use")]
+    pick: bool,
+    environment: Option<Env>,
+    quality: Option<u32>,
+    pixels: Option<[usize; 2]>,
+    transparent: bool,
+    keys: Vec<Frame>,
+    seconds: Option<f64>,
+    swing: bool,
+    fps: Option<u32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    joint: u32,
+    time: f64,
+    values: Vec<f64>,
+}
+/// Stelle an einem Körper: eine Fläche oder Kante, benannt durch einen Punkt darauf.
+fn spot(d: &super::CadDoc, v: &Value) -> Res<(BodyId, Spot)> {
+    let b = v.get("body").ok_or("The spot needs a body and a face or an edge.")?;
+    let (what, at) = ["face", "edge"].iter().find_map(|k| v.get(*k).map(|x| (*k, x))).ok_or("The spot needs a face or an edge, given as a point [x, y, z] on it.")?;
+    let s: Spot = read(json!({what: {"body": b, "at": at}}))?;
+    s.frame(&d.design.state()).map_err(say)?;
+    Ok((read(b.clone())?, s))
 }
 
 fn say(e: Error) -> String {
@@ -82,7 +134,7 @@ fn feature(mut v: Value) -> Res<Kind> {
         }
     }
     let kind = o.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
-    if matches!(kind.as_str(), "sketch" | "mesh" | "relief" | "canvas") {
+    if matches!(kind.as_str(), "sketch" | "mesh" | "relief" | "canvas" | "link") {
         return Err(format!("{kind} cannot be added this way. Use add_sketch, open_model or to_relief."));
     }
     if !Kind::NAMES.iter().any(|n| n.0 == kind) {
@@ -420,17 +472,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             let mut c = Camera { persp: false, ..d.cam };
             match a.view.as_deref() {
                 None | Some("current") => c = d.cam,
-                Some(v) => c.look(match v {
-                    "front" => [0.0, -1.0, 0.0],
-                    "back" => [0.0, 1.0, 0.0],
-                    "left" => [-1.0, 0.0, 0.0],
-                    "right" => [1.0, 0.0, 0.0],
-                    "top" => [0.0, 0.0, 1.0],
-                    "bottom" => [0.0, 0.0, -1.0],
-                    "iso_back" => [-1.0, 1.0, 0.8],
-                    "iso" => [1.0, -1.0, 0.8],
-                    v => return Err(format!("Unknown view {v}")),
-                }),
+                Some(v) => c.look(side(v)?),
             }
             if matches!(a.view.as_deref(), Some("top" | "bottom")) {
                 c.yaw = 0.0;
@@ -529,6 +571,15 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                 l.color = c.map(|c| [c[0], c[1], c[2]]).or(l.color);
                 l.material = m.unwrap_or(l.material);
                 l.hidden = a.visible.map_or(l.hidden, |v| !v);
+                l.gloss = a.gloss.map(|v| v.clamp(0.0, 1.0)).or(l.gloss);
+                l.metal = a.metal.or(l.metal);
+                l.clear = a.transparency.map_or(l.clear, |v| v.clamp(0.0, 1.0));
+                if let Some(g) = a.texture {
+                    l.skin = g.map(|grain| Skin { grain, size: 40.0 });
+                }
+                if let (Some(s), Some(v)) = (&mut l.skin, a.texture_size) {
+                    s.size = v.clamp(0.5, 2000.0);
+                }
             });
         }
         "check_model" => {
@@ -549,19 +600,153 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             let clash: Vec<Value> = super::clashes(d).into_iter().map(|(a, b, v)| json!({"bodies": [a, b], "volume": r1(v)})).collect();
             return Ok(Out::Json(json!({"model": d.uid, "bodies": v, "overlaps": clash, "printer": {"room": limits.room, "overhang_angle": limits.angle, "thinnest_printable_wall": limits.wall}})));
         }
+        "set_component" => {
+            let id = match (a.component, a.copy_of) {
+                (Some(c), _) => c,
+                (None, Some(c)) => d.copy_comp(c).ok_or_else(|| format!("There is no component {c}. See describe_model."))?,
+                (None, None) => {
+                    let st = d.design.state();
+                    a.bodies.iter().try_for_each(|b| st.body(*b).map(|_| ())).map_err(say)?;
+                    d.add_comp(a.bodies).ok_or("Give bodies for a new component, copy_of for a copy, or component to change one.")?
+                }
+            };
+            if d.design.model.asm.comp(id).is_none() {
+                return Err(format!("There is no component {id}. See describe_model."));
+            }
+            d.design.tweak(t("Bauteil", "Component"), |m| {
+                if a.delete {
+                    return m.asm.remove(id);
+                }
+                let Some(c) = m.asm.comp_mut(id) else { return };
+                c.name = a.name.unwrap_or_else(|| c.name.clone());
+                c.fixed = a.fixed.unwrap_or(c.fixed);
+                c.hidden = a.visible.map_or(c.hidden, |v| !v);
+                c.shift = a.position.unwrap_or_else(|| c.shift.clone());
+                c.turn = a.rotation.unwrap_or_else(|| c.turn.clone());
+            });
+            d.design.settle();
+        }
+        "add_joint" => {
+            let (b, f) = (spot(d, &a.moving)?, spot(d, &a.against)?);
+            let id = d.add_joint(a.way.unwrap_or(Way::Turn), a.keep.unwrap_or(false), b, f).map_err(say)?;
+            if let (Some(n), Some(j)) = (a.name, d.design.model.asm.joint_mut(id)) {
+                j.name = n;
+            }
+        }
+        "set_joint" => {
+            let id = a.joint.ok_or("Missing argument: joint")?;
+            let way = d.design.model.asm.joint(id).ok_or_else(|| format!("There is no joint {id}. See describe_model."))?.way;
+            if a.follow.is_some_and(|f| f == id || d.design.model.asm.joint(f).is_none()) {
+                return Err("follow must be the number of another joint.".into());
+            }
+            let v: Option<Vec<Num>> = if a.values.is_null() { None } else { Some(read(a.values)?) };
+            let n = way.free().len();
+            if v.as_ref().is_some_and(|v| v.len() > n) {
+                return Err(format!("This joint has {n} values."));
+            }
+            d.design.edit(t("Gelenk", "Joint"), |m| {
+                if a.delete {
+                    return m.asm.remove_joint(id);
+                }
+                let Some(j) = m.asm.joint_mut(id) else { return };
+                j.name = a.name.unwrap_or_else(|| j.name.clone());
+                j.off = a.suppress.unwrap_or(j.off);
+                v.into_iter().flatten().enumerate().for_each(|(i, v)| j.value[i] = v);
+                for (to, l) in [(&mut j.min, a.min), (&mut j.max, a.max)] {
+                    l.into_iter().flatten().take(n).enumerate().for_each(|(i, v)| to[i] = v);
+                }
+                if let Some(f) = a.follow {
+                    j.follow = Some(Follow { joint: f, ratio: a.ratio.unwrap_or_else(|| 1.0.into()) });
+                }
+            });
+        }
+        "parts_list" => {
+            let v: Vec<Value> = super::assembly::parts_list(d).into_iter().map(|l| json!({"name": l.name, "quantity": l.count, "material": l.material, "grams_each": r1(l.weight), "size": r3(l.size)})).collect();
+            return Ok(Out::Json(json!({"model": d.uid, "parts": v})));
+        }
+        "set_variant" => {
+            let n = a.name.ok_or("Missing argument: name")?;
+            let v: std::collections::BTreeMap<String, Num> = if a.values.is_null() { Default::default() } else { read(a.values)? };
+            if let Some(p) = v.keys().find(|k| !d.design.model.params.iter().any(|p| p.name == **k)) {
+                return Err(format!("There is no parameter {p}. Create it with set_parameter first."));
+            }
+            d.design.edit(t("Varianten", "Variants"), |m| {
+                let i = m.variants.iter().position(|x| x.name == n);
+                if a.delete {
+                    return if let Some(i) = i { _ = m.variants.remove(i) };
+                }
+                let i = i.unwrap_or_else(|| {
+                    m.variants.push(Variant { name: n.clone(), values: Default::default() });
+                    m.variants.len() - 1
+                });
+                m.variants[i].values.extend(v);
+                if a.pick {
+                    m.use_variant(i);
+                }
+            });
+        }
+        "render_model" => {
+            let mut c = Camera { persp: true, ..d.cam };
+            if let Some(v) = a.view.as_deref().filter(|v| *v != "current") {
+                c.look(side(v)?);
+            }
+            let [w, h] = a.pixels.unwrap_or([1024, 768]).map(|v| v.clamp(64, 4096));
+            d.pose();
+            c.fit(&d.extent(), w as f64 / h as f64);
+            let shot = Shot { w, h, rays: a.quality.unwrap_or(48).clamp(1, 1000) as _, env: a.environment.unwrap_or_default(), transparent: a.transparent, ..Default::default() };
+            let b = pixelflop_cad::trace::render(&d.render_parts(), &c, &shot, &|_| true).and_then(|p| PixelBuf::from_raw(w as u32, h as u32, p)).ok_or("The model could not be rendered.")?;
+            let o = flat::ExportOptions { format: flat::Format::Png, ..Default::default() };
+            let b = flat::encode(&b, &Default::default(), &o).map_err(|e| msg(e.message(de())).to_string())?;
+            if a.path.as_os_str().is_empty() {
+                return Ok(Out::Image(b));
+            }
+            let p = target(a.path, a.overwrite)?;
+            write_atomic(&p, &b).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
+            return Ok(Out::Json(json!({"saved": p.display().to_string(), "bytes": b.len()})));
+        }
+        "save_animation" => {
+            let p = target(a.path, a.overwrite)?;
+            let format = match pixelflop_core::io::extension(&p).as_str() {
+                "gif" => flat::Format::Gif,
+                "webp" => flat::Format::WebP,
+                "png" => flat::Format::Png,
+                _ => return Err("Animations can be saved as gif, webp or png.".into()),
+            };
+            if let Some(k) = a.keys.iter().find(|k| d.design.model.asm.joint(k.joint).is_none()) {
+                return Err(format!("There is no joint {}. See describe_model.", k.joint));
+            }
+            if !a.keys.is_empty() {
+                let end = a.keys.iter().map(|k| k.time).fold(0.2, f64::max);
+                d.design.edit(t("Bewegungsstudie", "Motion Study"), |m| {
+                    let s = &mut m.asm.study;
+                    s.keys.clear();
+                    (s.len, s.swing) = (a.seconds.unwrap_or(end).clamp(0.2, 120.0), a.swing);
+                    for k in a.keys {
+                        s.set(k.joint, k.time, std::array::from_fn(|i| k.values.get(i).copied().unwrap_or(0.0)));
+                    }
+                });
+                d.touch();
+            }
+            if d.design.model.asm.study.keys.is_empty() {
+                return Err("Give keys: [{\"joint\": number, \"time\": seconds, \"values\": [value]}].".into());
+            }
+            let mut o = super::assembly::FilmAsk { format, size: a.pixels.unwrap_or([640, 480]).map(|v| v.clamp(64, 1920)), fps: a.fps.unwrap_or(15).clamp(2, 50), ..Default::default() };
+            o.opt.transparency = a.transparent;
+            let mut x = d.twin();
+            if let Some(v) = a.view.as_deref().filter(|v| *v != "current") {
+                x.cam.look(side(v)?);
+            }
+            x.cam.fit(&x.extent(), o.size[0] as f64 / o.size[1] as f64 / 1.3);
+            super::assembly::film_write(x, &o, &p, "").map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
+            return Ok(Out::Json(json!({"saved": p.display().to_string()})));
+        }
         "undo_model" => {
             for _ in 0..a.steps.unwrap_or(1).min(200) {
                 d.design.undo();
             }
         }
         "save_model" => {
-            let p = std::path::absolute(&a.path).unwrap_or(a.path);
-            if !a.overwrite && p.exists() {
-                return Err(format!("{} {}", t("Die Datei gibt es schon:", "The file already exists:"), p.display()));
-            }
-            if let Some(d) = p.parent().filter(|d| !d.is_dir()) {
-                return Err(format!("{} {}", t("Den Ordner gibt es nicht:", "The folder does not exist:"), d.display()));
-            }
+            let p = target(a.path, a.overwrite)?;
             let b = encode(d, &pixelflop_core::io::extension(&p), a.body.as_slice())?;
             write_atomic(&p, &b).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
             return Ok(Out::Json(json!({"saved": p.display().to_string(), "bytes": b.len()})));
@@ -577,6 +762,31 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
     describe(app, false).map(Out::Json)
 }
 
+/// Blickrichtung zu einem Namen.
+fn side(v: &str) -> Res<V3> {
+    Ok(match v {
+        "front" => [0.0, -1.0, 0.0],
+        "back" => [0.0, 1.0, 0.0],
+        "left" => [-1.0, 0.0, 0.0],
+        "right" => [1.0, 0.0, 0.0],
+        "top" => [0.0, 0.0, 1.0],
+        "bottom" => [0.0, 0.0, -1.0],
+        "iso_back" => [-1.0, 1.0, 0.8],
+        "iso" => [1.0, -1.0, 0.8],
+        v => return Err(format!("Unknown view {v}")),
+    })
+}
+/// Prüft, ob an eine Stelle geschrieben werden darf.
+fn target(p: PathBuf, over: bool) -> Res<PathBuf> {
+    let p = std::path::absolute(&p).unwrap_or(p);
+    if !over && p.exists() {
+        return Err(format!("{} {}", t("Die Datei gibt es schon:", "The file already exists:"), p.display()));
+    }
+    if let Some(d) = p.parent().filter(|d| !d.is_dir()) {
+        return Err(format!("{} {}", t("Den Ordner gibt es nicht:", "The folder does not exist:"), d.display()));
+    }
+    Ok(p)
+}
 /// Ist das der Name einer 3D-Datei, die sich öffnen lässt?
 pub fn is_model(p: &Path) -> bool {
     let e = pixelflop_core::io::extension(p);
@@ -697,7 +907,28 @@ pub fn describe(app: &App, details: bool) -> Res<Value> {
         })
         .collect();
     let b: Bounds = st.bounds();
+    let a = &g.model.asm;
+    let fault = |id: u32| d.world.pose.errors.get(&id).map(|e| say(e.clone()));
+    let comps: Vec<Value> = a
+        .comps
+        .iter()
+        .map(|c| {
+            let m = d.world.pose.maps.get(&c.id).copied().unwrap_or(pixelflop_cad::math::Map::ONE);
+            json!({"component": c.id, "name": d.comp_name(c.id), "bodies": a.members(c.id), "copy_of": c.of, "fixed": c.fixed, "visible": !c.hidden, "position": c.shift, "rotation": c.turn, "moved_by": r3(m.t), "error": fault(c.id)})
+        })
+        .collect();
+    let joints: Vec<Value> = a
+        .joints
+        .iter()
+        .map(|j| {
+            let n = j.way.free().len();
+            let now = d.world.pose.values.get(&j.id).copied().unwrap_or_default();
+            json!({"joint": j.id, "name": d.joint_name(j.id), "type": j.way, "against": j.a, "moving": j.b, "values": &now.map(r1)[..n], "units": j.way.free().iter().map(|a| if *a { "degrees" } else { "mm" }).collect::<Vec<_>>(), "min": &j.min[..n], "max": &j.max[..n], "follows": j.follow, "suppressed": j.off, "error": fault(j.id)})
+        })
+        .collect();
+    let variants: Vec<Value> = g.model.variants.iter().enumerate().map(|(i, v)| json!({"name": v.name, "values": v.values, "current": g.model.variant() == Some(i)})).collect();
     Ok(json!({
+        "components": comps, "joints": joints, "variants": variants,
         "model": d.uid, "name": d.title, "units": "mm", "size": if b.is_empty() { Value::Null } else { json!(r3(b.size())) }, "parameters": params, "steps": steps, "bodies": bodies,
         "unsaved_changes": d.dirty(), "can_undo": g.can_undo().is_some(),
     }))
@@ -728,7 +959,7 @@ mod tests {
         }
         // Zu jedem Schritt, der sich so anlegen lässt, gibt es ein Beispiel.
         for (tag, ..) in Kind::NAMES {
-            assert!(matches!(tag, "sketch" | "mesh" | "relief" | "canvas") || list.as_array().unwrap().iter().any(|f| f["type"] == tag), "{tag}");
+            assert!(matches!(tag, "sketch" | "mesh" | "relief" | "canvas" | "link") || list.as_array().unwrap().iter().any(|f| f["type"] == tag), "{tag}");
         }
         let v = Vars([("height".into(), 5.0), ("depth".into(), 20.0)].into());
         for s in shapes().as_array().unwrap() {

@@ -1,13 +1,16 @@
 //! Der 3D-Bereich: Modelle neben den Bildern, mit eigener Ansicht, Skizzen, Arbeitsschritten und Zeitleiste.
 
+pub mod assembly;
 pub mod card;
 pub mod cmd;
 pub mod form;
+pub mod looks;
 pub mod panels;
 pub mod sketch;
 pub mod slicer;
 pub mod tools;
 pub mod view;
+pub mod world;
 
 use crate::app::App;
 use crate::commands::Cmd;
@@ -44,6 +47,11 @@ pub enum Pick {
     /// Ecke eines Körpers, Punkt einer Skizze oder der Ursprung.
     Point(PointRef),
     Step(u32),
+    Comp(u32),
+    Joint(u32),
+    /// Gespeicherte Ansicht und Auswahlsatz, nach ihrer Stelle in der Liste.
+    View(usize),
+    Set(usize),
 }
 
 #[derive(Default)]
@@ -55,6 +63,8 @@ pub enum Mode {
     Sketch(Box<sketch::SketchEdit>),
     Form(Box<form::Form>),
     Measure(Vec<(Pick, V3)>),
+    /// Gelenk zwischen zwei Bauteilen setzen.
+    Join(Box<assembly::Joining>),
 }
 
 /// Schnittansicht: Achse (0 bis 2), Lage und Seite.
@@ -108,15 +118,39 @@ pub struct CadDoc {
     pub play: Option<Play>,
     pub check: Option<Check>,
     pub clash: Vec<(BodyId, BodyId, f64)>,
-    pub key: Option<view::Shown>,
-    pub tex: Option<TextureHandle>,
+    pub key: [Option<view::Shown>; 4],
+    pub tex: [Option<TextureHandle>; 4],
+    /// Zählt Änderungen, die nur die Ansicht betreffen.
+    pub flux: u64,
+    pub world: world::World,
+    /// Stellungen, die gerade gezeigt werden statt der gespeicherten, und das Gelenk, das in Schleifen führt.
+    pub set: pixelflop_cad::asm::Values,
+    pub lead: Option<u32>,
+    pub film: Option<world::Film>,
+    /// Explosionsansicht, 0 bis 1.
+    pub spread: f64,
+    pub apart: bool,
+    pub quad: Option<world::Quad>,
+    pub zebra: bool,
+    /// Schwerpunkt im Bild.
+    pub mass: bool,
+    /// Nummern der Stückliste im Bild.
+    pub numbers: bool,
+    pub probe: Option<world::Probed>,
+    pub diff: Option<world::Diff>,
+    pub skins: world::Skins,
+    /// Frühere Stände aus der Datei.
+    pub past: Vec<pixelflop_cad::extra::Version>,
     /// Vorlagenbilder als Texturen, nach Nummer.
     pub images: std::collections::HashMap<u32, TextureHandle>,
 }
 impl CadDoc {
     pub fn new(model: Model, title: String, path: Option<PathBuf>) -> Self {
+        Self::with(Design::new(model), title, path)
+    }
+    pub fn with(design: Design, title: String, path: Option<PathBuf>) -> Self {
+        let model = design.model.clone();
         let empty = model.steps.is_empty();
-        let design = Design::new(model.clone());
         let mut d = Self {
             uid: pixelflop_core::document::new_id(),
             title,
@@ -139,10 +173,26 @@ impl CadDoc {
             play: None,
             check: None,
             clash: vec![],
-            key: None,
-            tex: None,
+            key: Default::default(),
+            tex: Default::default(),
+            flux: 0,
+            world: Default::default(),
+            set: Default::default(),
+            lead: None,
+            film: None,
+            spread: 0.0,
+            apart: false,
+            quad: None,
+            zebra: false,
+            mass: false,
+            numbers: false,
+            probe: None,
+            diff: None,
+            skins: Default::default(),
+            past: vec![],
             images: Default::default(),
         };
+        d.pose();
         d.cam.fit(&d.bounds(), 1.4);
         d
     }
@@ -155,7 +205,13 @@ impl CadDoc {
         self.play = None;
         self.dirty = *self.settled() != self.saved;
         self.clash.clear();
-        let st = self.design.state();
+        (self.probe, self.diff) = (None, None);
+        if let Some(f) = &mut self.film {
+            (f.run, f.since) = (None, None);
+            self.set = self.design.model.asm.study.at(f.t);
+        }
+        self.pose();
+        let st = self.here();
         if self.guide && !st.bodies.is_empty() {
             (self.guide, self.origin) = (false, false);
         }
@@ -169,6 +225,10 @@ impl CadDoc {
             Pick::Curve(s, c) => st.sketches.get(s).is_some_and(|s| s.sketch.curves.contains_key(c)),
             Pick::Plane(PlaneRef::Made(i)) => st.planes.contains_key(i),
             Pick::Step(i) => self.design.model.step(*i).is_some(),
+            Pick::Comp(i) => self.design.model.asm.comp(*i).is_some(),
+            Pick::Joint(i) => self.design.model.asm.joint(*i).is_some(),
+            Pick::View(i) => *i < self.design.model.views.len(),
+            Pick::Set(i) => *i < self.design.model.sets.len(),
             _ => true,
         };
         self.sel.retain(|p| ok(&p.0));
@@ -218,7 +278,7 @@ impl CadDoc {
     }
     /// Alles Sichtbare: Körper, Skizzen und Vorlagen.
     pub fn bounds(&self) -> Bounds {
-        let st = self.design.state();
+        let st = self.here();
         let mut b = Bounds::default();
         st.bodies.iter().filter(|x| !self.hidden(x.id)).for_each(|x| b.join(&x.solid.bounds()));
         for (id, s) in &st.sketches {
@@ -237,7 +297,7 @@ impl CadDoc {
     pub fn shown(&self) -> Arc<pixelflop_cad::model::State> {
         match self.play.and_then(|p| self.design.model.steps.get(p.at)) {
             Some(s) => self.design.before(s.id),
-            None => self.design.state(),
+            None => self.here(),
         }
     }
     /// Ist ein Schritt eingeblendet? Beim Abspielen gilt das auch für den, der gerade dazugekommen ist.
@@ -266,19 +326,6 @@ impl CadDoc {
             ctx.request_repaint();
         }
     }
-    pub fn hidden(&self, b: BodyId) -> bool {
-        self.design.model.look(b).is_some_and(|l| l.hidden)
-    }
-    pub fn color(&self, b: BodyId) -> [u8; 3] {
-        self.design.model.look(b).and_then(|l| l.color).unwrap_or(COLOR)
-    }
-    pub fn body_name(&self, b: BodyId) -> String {
-        if let Some(l) = self.design.model.look(b).filter(|l| !l.name.is_empty()) {
-            return l.name.clone();
-        }
-        let i = self.design.state().bodies.iter().position(|x| x.id == b).unwrap_or(0);
-        format!("{} {}", t("Körper", "Body"), i + 1)
-    }
     pub fn step_name(&self, s: &Step) -> String {
         if !s.name.is_empty() {
             return s.name.clone();
@@ -287,7 +334,6 @@ impl CadDoc {
         let n = self.design.model.steps.iter().take_while(|x| x.id != s.id).filter(|x| x.kind.index() == s.kind.index()).count();
         format!("{} {}", form::kind_name(&s.kind), n + 1)
     }
-    /// Gewählte Körper, auch über ihre Flächen und Kanten.
     /// Ändert die Parameter, auch während eine Skizze oder ein Schritt offen ist. `f` läuft dann ein zweites Mal für den Stand davor.
     pub fn edit_params(&mut self, label: &str, f: impl Fn(&mut Model)) {
         let old = match &mut self.mode {
@@ -336,32 +382,22 @@ impl CadDoc {
         self.edit_params(t("Parameter umbenennen", "Rename parameter"), |m| {
             if let Some(mut n) = renamed(&*m, &from, to) {
                 n.params[i].name = to.into();
+                n.rename_column(&from, to);
                 n.blobs = m.blobs.clone();
                 *m = n;
             }
         });
         true
     }
-    pub fn picked_bodies(&self) -> Vec<BodyId> {
-        let mut v: Vec<BodyId> = self
-            .sel
-            .iter()
-            .filter_map(|p| match p.0 {
-                Pick::Body(b) | Pick::Face(b, _) | Pick::Edge(b, _) => Some(b),
-                _ => None,
-            })
-            .collect();
-        v.sort();
-        v.dedup();
-        v
-    }
+    /// Sichtbare oder angegebene Körper an ihrem Platz, ohne Explosionsansicht.
     pub fn parts(&self, only: &[BodyId]) -> Vec<cad_io::Part> {
-        cad_io::parts(&self.design.model, &self.design.state(), only, &|b| self.body_name(b), &|b| self.color(b))
+        let st = if self.flat() { self.design.state() } else { self.world.state.clone() };
+        st.bodies.iter().filter(|b| if only.is_empty() { !self.hidden(b.id) } else { only.contains(&b.id) }).map(|b| cad_io::Part { name: self.body_name(b.id), solid: b.solid.clone(), color: self.color(b.id) }).collect()
     }
     /// Bild der Ansicht in fester Größe, ohne Hilfslinien.
     pub fn picture(&self, w: usize, h: usize, cam: &Camera) -> Picture {
         let k = crate::theme::Tokens::of(crate::theme::Theme::Light);
-        let s = view::scene(self, &self.design.state(), &k, false);
+        let s = view::scene(self, &self.here(), &k, false);
         pixelflop_cad::view::render(&s, cam, w, h, 3)
     }
     pub fn thumb(&self) -> Option<Vec<u8>> {
@@ -398,6 +434,10 @@ pub struct Cad {
     /// Umbenennen im Browser: was, Text, eben erst begonnen.
     pub rename: Option<(Pick, String, bool)>,
     pub search: String,
+    /// Einstellungen des letzten gerenderten Bildes.
+    pub shot: pixelflop_cad::trace::Shot,
+    /// Zuletzt gesehener Stand verknüpfter Dateien.
+    pub seen: std::collections::HashMap<PathBuf, Option<crate::smart::Stamp>>,
     /// Gefundene Druckprogramme.
     pub slicers: Option<Vec<PathBuf>>,
 }
@@ -448,12 +488,16 @@ impl App {
         }
         let p = p.clone();
         self.spawn(&format!("{} {}", t("Öffne", "Opening"), file_name(&p)), move || {
-            let r = std::fs::read(&p).map_err(|e| Error::File(e.to_string())).and_then(|b| if ext == cad_io::EXT { cad_io::load(&b).map(|m| (m, false)) } else { mesh_model(&b, &ext) });
+            let r = std::fs::read(&p).map_err(|e| Error::File(e.to_string())).and_then(|b| if ext == cad_io::EXT { cad_io::load_all(&b).map(|m| (m.0, m.1, false)) } else { mesh_model(&b, &ext).map(|m| (m.0, vec![], m.1)) });
             Box::new(move |a: &mut App| match r {
-                Ok((m, fixed)) => {
+                Ok((m, past, fixed)) => {
                     let own = ext == cad_io::EXT;
                     let title = if own { file_name(&p) } else { stem_any(&p) };
                     a.cad_add(m, title, own.then(|| p.clone()));
+                    if let Some(d) = a.mm() {
+                        d.past = past;
+                    }
+                    a.cad_links(false);
                     if fixed {
                         a.toast(mended(&ext));
                     }
@@ -485,10 +529,14 @@ impl App {
     pub fn cad_save_to(&mut self, i: usize, path: PathBuf) -> bool {
         let Some(d) = self.cad.docs.get_mut(i) else { return false };
         let thumb = d.thumb();
-        match cad_io::save(&d.to_save(), thumb).and_then(|b| write_atomic(&path, &b).map_err(|e| Error::File(e.message(de())))) {
+        let m = d.to_save();
+        let mut past = d.past.clone();
+        pixelflop_cad::extra::remember(&mut past, &m, crate::update::now(), String::new());
+        match cad_io::save_all(&m, thumb, &past).and_then(|b| write_atomic(&path, &b).map_err(|e| Error::File(e.message(de())))) {
             Ok(()) => {
                 // Eine offene Skizze ist in der Datei, zählt hier aber erst nach dem Abschließen.
                 d.mark_saved();
+                d.past = past;
                 d.title = file_name(&path);
                 d.path = Some(path.clone());
                 let uid = d.uid;
@@ -596,6 +644,11 @@ impl App {
             self.cad_delete_steps(&steps);
             return;
         }
+        if self.asm_delete() {
+            return;
+        }
+        let Some(d) = self.mm() else { return };
+        d.ground();
         let bodies = d.picked_bodies();
         if !bodies.is_empty() {
             match d.design.add(form::kind_name(&Kind::Remove { bodies: vec![] }), Kind::Remove { bodies }) {
@@ -643,6 +696,11 @@ impl App {
         if c.group() != cmd::Group::View {
             d.play = None;
         }
+        // Auswahlhilfen gelten auch mitten in einem Schritt, der Kanten oder Flächen sammelt.
+        if c.group() == cmd::Group::Pick {
+            self.cad_similar(c);
+            return;
+        }
         if c.draws() {
             if matches!(d.mode, Mode::Sketch(_)) {
                 self.sketch_cmd(c);
@@ -657,8 +715,8 @@ impl App {
                     self.form_end(ok);
                 }
                 Mode::Sketch(_) => self.sketch_done(true),
-                Mode::Measure(_) | Mode::Place => {
-                    let same = matches!((&d.mode, c), (Mode::Measure(_), CadCmd::Measure) | (Mode::Place, CadCmd::Sketch));
+                Mode::Measure(_) | Mode::Place | Mode::Join(_) => {
+                    let same = matches!((&d.mode, c), (Mode::Measure(_), CadCmd::Measure) | (Mode::Place, CadCmd::Sketch) | (Mode::Join(_), CadCmd::Joint));
                     d.mode = Mode::Idle;
                     d.rev += 1;
                     if same {
@@ -669,7 +727,10 @@ impl App {
             }
         }
         let Some(d) = self.mm() else { return };
-        let st = d.design.state();
+        if c == CadCmd::Sketch {
+            d.ground();
+        }
+        let st = if c == CadCmd::LookAt { d.here() } else { d.design.state() };
         let look = |d: &mut CadDoc, f: &Frame| {
             let mut g = d.goal.unwrap_or(d.cam);
             g.face(f);
@@ -717,8 +778,10 @@ impl App {
                     self.cad_check();
                 }
             }
-            CadCmd::Orient => self.cad_orient(),
-            CadCmd::SplitFit => self.cad_split_fit(),
+            CadCmd::Orient | CadCmd::SplitFit => {
+                d.ground();
+                if c == CadCmd::Orient { self.cad_orient() } else { self.cad_split_fit() }
+            }
             CadCmd::Send => self.cad_send(),
             CadCmd::Clash => {
                 let v = clashes(d);
@@ -776,6 +839,8 @@ impl App {
             CadCmd::Edges => (d.edges, d.rev) = (!d.edges, d.rev + 1),
             CadCmd::Wire => (d.wire, d.rev) = (!d.wire, d.rev + 1),
             CadCmd::Origin => (d.origin, d.guide, d.rev) = (!d.origin, false, d.rev + 1),
+            c if matches!(c.group(), cmd::Group::Asm) || matches!(c, CadCmd::Link | CadCmd::Relink) => self.asm_run(c),
+            c if c.shows() => self.looks_run(c),
             c => self.form_new(c),
         }
     }
@@ -784,8 +849,7 @@ impl App {
         let limits = self.set.print3d;
         let Some(d) = self.mm() else { return };
         let list = d
-            .design
-            .state()
+            .here()
             .bodies
             .iter()
             .filter(|b| !d.hidden(b.id))
@@ -905,11 +969,11 @@ impl App {
     // ---- Sicherungen ----
 
     pub fn cad_autosave(&mut self) {
-        let due: Vec<_> = self.cad.docs.iter().filter(|d| d.dirty() && (d.autosaved != d.rev || matches!(&d.mode, Mode::Sketch(s) if s.changed()))).map(|d| (d.uid, d.rev, d.to_save(), Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() })).collect();
-        for (uid, rev, m, b) in due {
+        let due: Vec<_> = self.cad.docs.iter().filter(|d| d.dirty() && (d.autosaved != d.rev || matches!(&d.mode, Mode::Sketch(s) if s.changed()))).map(|d| (d.uid, d.rev, d.to_save(), d.past.clone(), Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() })).collect();
+        for (uid, rev, m, past, b) in due {
             let Some([file, info]) = self.session.files3d(uid) else { return };
             self.spawn(t("Sichere", "Backing up"), move || {
-                let r = backup(&m, &b, &file, &info);
+                let r = backup(&m, &past, &b, &file, &info);
                 Box::new(move |a: &mut App| {
                     match (r, a.cad.docs.iter_mut().find(|d| d.uid == uid)) {
                         (Ok(()), Some(d)) => d.autosaved = rev,
@@ -922,8 +986,8 @@ impl App {
         }
     }
 }
-pub fn backup(m: &Model, b: &Backup, file: &std::path::Path, info: &std::path::Path) -> io::Result<()> {
-    let data = cad_io::save(m, None).map_err(|e| io::Error::Io(std::io::Error::other(e.message(de()))))?;
+pub fn backup(m: &Model, past: &[pixelflop_cad::extra::Version], b: &Backup, file: &std::path::Path, info: &std::path::Path) -> io::Result<()> {
+    let data = cad_io::save_all(m, None, past).map_err(|e| io::Error::Io(std::io::Error::other(e.message(de()))))?;
     write_atomic(file, &data)?;
     write_atomic(info, &serde_json::to_vec(b).unwrap_or_default())
 }
@@ -944,7 +1008,7 @@ pub fn cad_stem(title: &str) -> String {
     title.strip_suffix(&format!(".{}", cad_io::EXT)).map_or_else(|| stem(title), Into::into)
 }
 pub fn clashes(d: &CadDoc) -> Vec<(BodyId, BodyId, f64)> {
-    let st = d.design.state();
+    let st = d.world.state.clone();
     let l: Vec<_> = st.bodies.iter().filter(|b| !d.hidden(b.id)).collect();
     let mut v = vec![];
     for i in 0..l.len() {

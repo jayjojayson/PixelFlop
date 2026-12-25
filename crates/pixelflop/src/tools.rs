@@ -5,7 +5,7 @@ use crate::lang::t;
 use pixelflop_core::adjust::GradientStop;
 use pixelflop_core::document::{GradientKind, StrokePos};
 use pixelflop_core::io::flat::Format;
-use pixelflop_core::paint::{Brush, Liquify, Sampling, Symmetry, Tone};
+use pixelflop_core::paint::{Art, Brush, Liquify, Sampling, Symmetry, Tone};
 use pixelflop_core::selection::Combine;
 use pixelflop_core::shape::BoolOp;
 use std::collections::HashMap;
@@ -43,6 +43,7 @@ tools! {
     PerspCrop, PerspCrop, "C", "Perspektivisch freistellen", "Perspective Crop", "Rahmen ziehen, Ecken auf das schräge Motiv setzen, Eingabe entzerrt", "Drag a frame, put the corners on the slanted subject, Enter straightens it";
     Slice, Slice, "C", "Slice", "Slice", "Ziehen legt einen Bereich für den Export an, Rücktaste löscht ihn", "Drag to create an export area, Backspace deletes it";
     Eyedropper, Eyedropper, "I", "Pipette", "Eyedropper", "Klick setzt die Vordergrundfarbe, Alt die Hintergrundfarbe", "Click sets foreground, Alt sets background";
+    Sampler, Sampler, "I", "Farbaufnehmer", "Color Sampler", "Klick setzt eine Messstelle, Ziehen verschiebt sie, Alt-Klick entfernt sie; die Werte stehen im Paneel Info", "Click sets a sample point, drag moves it, Alt-click removes it; values appear in the Info panel";
     Ruler, Ruler, "I", "Lineal", "Ruler", "Strecke ziehen; Werte stehen in der Optionsleiste", "Drag a line; values appear in the options bar";
     Note, Note, "I", "Notiz", "Note", "Klick setzt eine Notiz, Ziehen verschiebt sie", "Click to add a note, drag to move it";
     Count, Count, "I", "Zählung", "Count", "Klick zählt eine Stelle, Alt-Klick entfernt sie", "Click counts a spot, Alt-click removes it";
@@ -59,6 +60,7 @@ tools! {
     Stamp, Stamp, "S", "Kopierstempel", "Clone Stamp", "Alt-Klick setzt die Quelle, dann malen", "Alt-click sets the source, then paint";
     PatternStamp, PatternStamp, "S", "Musterstempel", "Pattern Stamp", "Malt mit dem Muster aus der Optionsleiste", "Paints with the pattern from the options bar";
     HistoryBrush, HistoryBrush, "Y", "Protokollpinsel", "History Brush", "Malt den im Protokoll markierten Stand zurück", "Paints back the state marked in the history";
+    ArtHistory, ArtHistory, "Y", "Kunstprotokollpinsel", "Art History Brush", "Malt den im Protokoll markierten Stand mit gemalten Strichen zurück", "Paints the state marked in the history with painterly strokes";
     Eraser, Eraser, "E", "Radiergummi", "Eraser", "Löscht Pixel bis zur Transparenz", "Erases to transparency";
     EraserBg, EraserBg, "E", "Hintergrund-Radiergummi", "Background Eraser", "Löscht die Farbe unter der Pinselmitte", "Erases the color under the brush center";
     EraserMagic, EraserMagic, "E", "Magischer Radiergummi", "Magic Eraser", "Klick löscht ähnliche Farben", "Click erases similar colors";
@@ -86,6 +88,7 @@ tools! {
     ShapeBubble, Bubble, "U", "Sprechblase", "Speech Bubble", "Umschalt hält die Proportion", "Shift keeps proportions";
     ShapeOwn, ShapeOwn, "U", "Eigene Form", "Custom Shape", "Form im Paneel „Formen“ wählen, Umschalt hält die Proportion", "Pick a shape in the Shapes panel, Shift keeps proportions";
     Hand, Hand, "H", "Hand", "Hand", "Ziehen verschiebt die Ansicht, auch mit gedrückter Leertaste", "Drag to pan, also with Space held";
+    RotateView, RotateView, "R", "Ansicht drehen", "Rotate View", "Ziehen dreht die Ansicht, Umschalt rastet auf 15°, Doppelklick stellt sie gerade; das Bild bleibt unverändert", "Drag to rotate the view, Shift snaps to 15°, double-click resets it; the image stays unchanged";
     Zoom, Zoom, "Z", "Zoom", "Zoom", "Klick vergrößert, Alt verkleinert, Ziehen zoomt stufenlos", "Click zooms in, Alt zooms out, drag for continuous zoom";
 }
 
@@ -97,11 +100,11 @@ pub const GROUPS: &[&[Tool]] = {
         &[Lasso, LassoPoly, LassoMagnet],
         &[QuickSelect, ObjectSelect, Wand],
         &[Crop, PerspCrop, Slice],
-        &[Eyedropper, Ruler, Note, Count],
+        &[Eyedropper, Sampler, Ruler, Note, Count],
         &[SpotHeal, Heal, Patch, ContentMove, RedEye],
         &[Brush, Pencil, ColorReplace, Mixer, Correct],
         &[Stamp, PatternStamp],
-        &[HistoryBrush],
+        &[HistoryBrush, ArtHistory],
         &[Eraser, EraserBg, EraserMagic],
         &[Gradient, Bucket],
         &[Blur, Sharpen, Smudge, Liquify],
@@ -110,7 +113,7 @@ pub const GROUPS: &[&[Tool]] = {
         &[Text],
         &[PathSelect],
         &[ShapeRect, ShapeEllipse, ShapeTriangle, ShapePolygon, ShapeStar, ShapeLine, ShapeArrow, ShapeHeart, ShapeBubble, ShapeOwn],
-        &[Hand],
+        &[Hand, RotateView],
         &[Zoom],
     ]
 };
@@ -120,7 +123,7 @@ pub const BREAKS: &[usize] = &[0, 3, 5, 13, 17];
 impl Tool {
     pub fn paints(self) -> bool {
         use Tool::*;
-        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Correct | Stamp | PatternStamp | HistoryBrush | Eraser | EraserBg | Blur | Sharpen | Smudge | Liquify | Dodge | Burn | Sponge)
+        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Correct | Stamp | PatternStamp | HistoryBrush | ArtHistory | Eraser | EraserBg | Blur | Sharpen | Smudge | Liquify | Dodge | Burn | Sponge)
     }
     /// Werkzeuge, die Deckung sammeln, können symmetrisch malen.
     pub fn mirrors(self) -> bool {
@@ -226,6 +229,8 @@ pub struct ToolOpts {
     /// Drehung in Grad und Größe der Kopie gegenüber ihrer Quelle.
     pub clone_turn: f32,
     pub clone_scale: f32,
+    /// Kunstprotokollpinsel: Strichart, Bereich und Toleranz.
+    pub art: Art,
 }
 
 fn png() -> Format {
@@ -248,6 +253,7 @@ impl Default for ToolOpts {
         brushes.insert(Tool::EraserBg, b(60.0, 1.0, 1.0, 1.0));
         brushes.insert(Tool::SpotHeal, b(30.0, 0.8, 1.0, 1.0));
         brushes.insert(Tool::HistoryBrush, b(50.0, 0.4, 1.0, 1.0));
+        brushes.insert(Tool::ArtHistory, b(12.0, 0.6, 0.9, 1.0));
         for t in [Tool::Blur, Tool::Sharpen, Tool::Smudge] {
             brushes.insert(t, b(50.0, 0.3, 0.5, 1.0));
         }
@@ -311,6 +317,7 @@ impl Default for ToolOpts {
             in_plane: false,
             clone_turn: 0.0,
             clone_scale: 1.0,
+            art: Art::default(),
         }
     }
 }
@@ -333,6 +340,7 @@ pub struct PaintSet {
     pub correct: usize,
     pub clone_turn: f32,
     pub clone_scale: f32,
+    pub art: Art,
 }
 impl Default for PaintSet {
     fn default() -> Self {
@@ -356,6 +364,7 @@ impl ToolOpts {
             symmetry: self.symmetry,
             correct: self.correct,
             clone_turn: self.clone_turn,
+            art: self.art,
             clone_scale: self.clone_scale,
         }
     }

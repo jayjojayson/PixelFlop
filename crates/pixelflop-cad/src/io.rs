@@ -1,6 +1,7 @@
 //! Lesen und Schreiben: STL, OBJ und 3MF für den Druck, STEP für andere CAD-Programme, SVG und DXF für Skizzen, dazu das eigene Format.
 
 use crate::Error;
+use crate::extra::Version;
 use crate::math::*;
 use crate::model::{Blob, Kind, Model, State};
 use crate::region::from_lines;
@@ -568,18 +569,29 @@ struct Head {
     version: u32,
     model: Model,
 }
-const VERSION: u32 = 1;
+/// 2: verknüpfte Dateien.
+const VERSION: u32 = 2;
 
 pub fn save(m: &Model, thumb: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
+    save_all(m, thumb, &[])
+}
+/// Sichert ein Modell mit seinen früheren Ständen.
+pub fn save_all(m: &Model, thumb: Option<Vec<u8>>, past: &[Version]) -> Result<Vec<u8>, Error> {
     let bad = |e: &dyn std::fmt::Display| Error::File(e.to_string());
-    let head = Head { format: "PixelFlop 3D".into(), version: VERSION, model: m.clone() };
+    let head = Head { format: "PixelFlop 3D".into(), version: if m.steps.iter().any(|s| matches!(s.kind, crate::model::Kind::Link { .. })) { VERSION } else { 1 }, model: m.clone() };
     let mut files = vec![("mimetype".to_string(), b"application/x-pixelflop-3d".to_vec(), false), ("model.json".into(), serde_json::to_vec_pretty(&head).map_err(|e| bad(&e))?, true)];
     if let Some(t) = thumb {
         files.push(("preview.png".into(), t, false));
     }
     // Nur was noch gebraucht wird.
-    let text = |k: u32| m.steps.iter().any(|s| matches!(&s.kind, crate::model::Kind::Mesh { blob } | crate::model::Kind::Relief { blob, .. } | crate::model::Kind::Canvas { blob, .. } if *blob == k));
-    for (k, b) in m.blobs.iter().filter(|b| text(*b.0)) {
+    let mut blobs = std::collections::BTreeMap::new();
+    for m in past.iter().map(|v| &v.model).chain([m]) {
+        blobs.extend(m.used_blobs().into_iter().filter_map(|k| Some((k, m.blobs.get(&k)?))));
+    }
+    for (i, v) in past.iter().enumerate() {
+        files.push((format!("history/{i:03}.json"), serde_json::to_vec(v).map_err(|e| bad(&e))?, true));
+    }
+    for (k, b) in blobs {
         match b {
             Blob::Mesh(s) => {
                 let faces = serde_json::to_vec(&s.faces).map_err(|e| bad(&e))?;
@@ -601,6 +613,10 @@ pub fn save(m: &Model, thumb: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
     zip::write(&files).map_err(|e| Error::File(e.message(false)))
 }
 pub fn load(data: &[u8]) -> Result<Model, Error> {
+    load_all(data).map(|m| m.0)
+}
+/// Liest ein Modell mit seinen früheren Ständen.
+pub fn load_all(data: &[u8]) -> Result<(Model, Vec<Version>), Error> {
     let z = zip::Archive::open(data).map_err(|_| Error::Damaged)?;
     let json = z.get("model.json").ok_or(Error::Damaged)?;
     let v: serde_json::Value = serde_json::from_slice(&json).map_err(|_| Error::Damaged)?;
@@ -629,7 +645,12 @@ pub fn load(data: &[u8]) -> Result<Model, Error> {
         };
         m.blobs.insert(id, blob);
     }
-    Ok(m)
+    let mut names: Vec<String> = z.names().filter(|n| n.starts_with("history/")).map(String::from).collect();
+    names.sort();
+    // Ein unlesbarer alter Stand darf das Modell selbst nicht sperren.
+    let mut past: Vec<Version> = names.iter().filter_map(|n| serde_json::from_slice(&z.get(n)?).ok()).collect();
+    past.iter_mut().for_each(|v| v.model.blobs = m.blobs.clone());
+    Ok((m, past))
 }
 fn mesh(d: &[u8], faces: Vec<Face>) -> Option<Solid> {
     let word = |i: usize| d.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));

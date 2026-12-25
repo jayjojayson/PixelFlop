@@ -1,5 +1,6 @@
 //! Dateiformate.
 
+pub mod exr;
 pub mod flat;
 pub mod kra;
 pub mod ora;
@@ -164,6 +165,9 @@ pub fn open_bytes(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
             Some(kra::MIME | b"application/x-kra") => kra::decode(&z, name),
             _ => Err(Error::Unsupported("ZIP".into())),
         };
+    }
+    if let Some(o) = data.starts_with(exr::MAGIC).then(|| exr::decode(data)).flatten() {
+        return o;
     }
     if ext == "svg" || data.starts_with(b"<svg") || data.starts_with(b"<?xml") {
         return Ok(Opened { doc: flat::open_svg(data, name)?, notes: vec![] });

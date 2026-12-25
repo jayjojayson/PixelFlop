@@ -1,24 +1,30 @@
 //! Bildkern von PixelFlop. Kennt weder Fenster noch Oberfläche.
 
 pub mod adjust;
+pub mod anim;
 pub mod blend;
 pub mod buffer;
 pub mod color;
 pub mod calc;
 pub mod carve;
 pub mod compose;
+pub mod dataset;
 pub mod document;
 pub mod figures;
 pub mod filters;
 pub mod gallery;
 pub mod history;
 pub mod io;
+pub mod measure;
 pub mod mesh;
+pub mod meta;
 pub mod ops;
 pub mod paint;
+pub mod palette;
 pub mod photo;
 pub mod scans;
 pub mod segment;
+pub mod scene;
 pub mod selection;
 pub mod shape;
 pub mod smart;

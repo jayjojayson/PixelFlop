@@ -28,7 +28,7 @@ pub fn toggle(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> bool {
 }
 
 /// Textfeld, das seinen Inhalt erst beim Verlassen oder mit der Eingabetaste meldet.
-fn commit(ui: &mut Ui, id: Id, cur: &str, width: f32, name: &str, bad: bool) -> Option<String> {
+pub fn commit(ui: &mut Ui, id: Id, cur: &str, width: f32, name: &str, bad: bool) -> Option<String> {
     let mut s = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| cur.to_string());
     let mut e = TextEdit::singleline(&mut s).id(id.with("edit")).desired_width(width).margin(Margin::symmetric(6, 4));
     if bad {
@@ -118,6 +118,7 @@ fn kind_cmd(k: &Kind) -> CadCmd {
         Kind::Mesh { .. } => CadCmd::ImportMesh,
         Kind::Relief { .. } => CadCmd::Relief,
         Kind::Canvas { .. } => CadCmd::Canvas,
+        Kind::Link { .. } => CadCmd::Link,
     }
 }
 /// Womit ein Schritt im Browser und in der Ansicht vertreten ist.
@@ -151,6 +152,7 @@ enum Act {
     To(usize),
     Del(u32),
     Cmd(CadCmd),
+    Drop(Pick),
     Order(u32, usize),
 }
 
@@ -160,7 +162,12 @@ impl App {
         let Some(d) = self.mm() else { return };
         let st = d.design.state();
         match &mut d.mode {
-            Mode::Form(_) => _ = super::view::feed(d, p),
+            Mode::Form(_) => {
+                if let Pick::Set(i) = p {
+                    return self.use_set(i);
+                }
+                _ = super::view::feed(d, p)
+            }
             Mode::Place => {
                 if let Some(Pick::Plane(p)) = form::adapt(&p, Want::Plane, &st) {
                     self.sketch_new(p);
@@ -175,8 +182,16 @@ impl App {
                     d.rev += 1;
                 }
             }
-            Mode::Sketch(_) => {}
+            Mode::Sketch(_) | Mode::Join(_) => {}
             Mode::Idle => {
+                if let (Pick::View(i), false) = (&p, add) {
+                    d.view_to(*i);
+                }
+                if let (Pick::Set(i), false) = (&p, add) {
+                    let i = *i;
+                    self.use_set(i);
+                    return;
+                }
                 if let Some(i) = d.sel.iter().position(|s| s.0 == p).filter(|_| add) {
                     d.sel.remove(i);
                 } else {
@@ -203,14 +218,28 @@ impl App {
         match a {
             Act::Open(p) => match p {
                 Pick::Sketch(i) | Pick::Step(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) => self.form_edit(i),
+                Pick::Joint(_) => self.cad_do(Act::Pick(p, false)),
                 p => self.cad_do(Act::Rename(p)),
             },
             Act::Seen(p) => {
                 match p {
                     Pick::Body(b) => {
                         let h = !d.hidden(b);
-                        d.design.edit(t("Sichtbarkeit", "Visibility"), |m| m.look_mut(b).hidden = h);
+                        d.design.edit(t("Sichtbarkeit", "Visibility"), |m| {
+                            let b = m.asm.source(b);
+                            m.look_mut(b).hidden = h;
+                        });
                     }
+                    Pick::Comp(c) => d.design.edit(t("Sichtbarkeit", "Visibility"), |m| {
+                        if let Some(c) = m.asm.comp_mut(c) {
+                            c.hidden = !c.hidden;
+                        }
+                    }),
+                    Pick::Joint(j) => d.design.edit(t("Gelenk aussetzen", "Suppress joint"), |m| {
+                        if let Some(j) = m.asm.joint_mut(j) {
+                            j.off = !j.off;
+                        }
+                    }),
                     Pick::Sketch(i) | Pick::Step(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) => d.design.edit(t("Sichtbarkeit", "Visibility"), |m| {
                         if let Some(s) = m.step_mut(i) {
                             s.hidden = !s.hidden;
@@ -223,6 +252,10 @@ impl App {
             Act::Rename(p) => {
                 let n = match &p {
                     Pick::Body(b) => d.body_name(*b),
+                    Pick::Comp(c) => d.comp_name(*c),
+                    Pick::Joint(j) => d.joint_name(*j),
+                    Pick::View(i) => d.design.model.views.get(*i).map_or_else(String::new, |v| v.name.clone()),
+                    Pick::Set(i) => d.design.model.sets.get(*i).map_or_else(String::new, |s| s.name.clone()),
                     Pick::Sketch(i) | Pick::Step(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) => d.design.model.step(*i).map_or_else(String::new, |s| d.step_name(s)),
                     _ => return,
                 };
@@ -231,7 +264,14 @@ impl App {
             Act::Named(p, n) => {
                 let n = n.trim().to_string();
                 d.design.edit(t("Umbenennen", "Rename"), |m| match p {
-                    Pick::Body(b) => m.look_mut(b).name = n,
+                    Pick::Body(b) => {
+                        let b = m.asm.source(b);
+                        m.look_mut(b).name = n;
+                    }
+                    Pick::Comp(c) => _ = m.asm.comp_mut(c).map(|c| c.name = n),
+                    Pick::Joint(j) => _ = m.asm.joint_mut(j).map(|j| j.name = n),
+                    Pick::View(i) => _ = m.views.get_mut(i).map(|v| v.name = n),
+                    Pick::Set(i) => _ = m.sets.get_mut(i).map(|s| s.name = n),
                     Pick::Sketch(i) | Pick::Step(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) => {
                         if let Some(s) = m.step_mut(i) {
                             s.name = n;
@@ -254,6 +294,10 @@ impl App {
                 d.touch();
             }
             Act::Del(i) => self.cad_delete_steps(&[i]),
+            Act::Drop(p) => {
+                d.sel = vec![(p, [0.0; 3])];
+                self.asm_delete();
+            }
             Act::Order(i, to) => {
                 let ok = d.design.reorder(t("Schritt verschoben", "Step moved"), i, to);
                 d.touch();
@@ -291,13 +335,23 @@ impl App {
             let end = d.design.model.upto.unwrap_or(usize::MAX);
             d.design.model.steps.iter().take(end).filter(|s| !s.off && want(&s.kind)).map(|s| Row { pick: step_pick(s.id, &s.kind), icon: kind_cmd(&s.kind), name: d.step_name(s), seen: Some(!s.hidden), dot: None, bad: d.design.error(s.id).is_some() }).collect()
         };
+        let asm = &d.design.model.asm;
+        let extra = |pick, icon, name, seen, bad| Row { pick, icon, name, seen, dot: None, bad };
+        let comps = asm.comps.iter().map(|c| extra(Pick::Comp(c.id), if c.of.is_some() { CadCmd::CompCopy } else { CadCmd::Component }, d.comp_name(c.id), Some(!c.hidden), d.world.pose.errors.contains_key(&c.id))).collect();
+        let joints = asm.joints.iter().map(|j| extra(Pick::Joint(j.id), CadCmd::Joint, d.joint_name(j.id), Some(!j.off), d.world.pose.errors.contains_key(&j.id))).collect();
+        let views = d.design.model.views.iter().enumerate().map(|(i, v)| extra(Pick::View(i), CadCmd::SaveView, v.name.clone(), None, false)).collect();
+        let sets = d.design.model.sets.iter().enumerate().map(|(i, s)| extra(Pick::Set(i), CadCmd::KeepSet, s.name.clone(), None, false)).collect();
         let bodies = st.bodies.iter().map(|b| Row { pick: Pick::Body(b.id), icon: CadCmd::Box, name: d.body_name(b.id), seen: Some(!d.hidden(b.id)), dot: Some(crate::widgets::rgb(d.color(b.id))), bad: false }).collect();
         let groups = [
             (t("Ursprung", "Origin"), root, true),
+            (t("Bauteile", "Components"), comps, false),
+            (t("Gelenke", "Joints"), joints, false),
             (t("Körper", "Bodies"), bodies, false),
             (t("Skizzen", "Sketches"), steps(|k| matches!(k, Kind::Sketch { .. })), false),
             (t("Hilfsgeometrie", "Construction"), steps(|k| matches!(k, Kind::Plane { .. } | Kind::Axis { .. } | Kind::Point { .. })), false),
             (t("Vorlagen", "References"), steps(|k| matches!(k, Kind::Canvas { .. })), false),
+            (t("Ansichten", "Views"), views, false),
+            (t("Auswahlsätze", "Selection Sets"), sets, false),
         ];
         let q = search.to_lowercase();
         ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
@@ -403,10 +457,25 @@ impl App {
             if base {
                 return;
             }
-            if !matches!(p, Pick::Body(_)) {
+            let own = matches!(p, Pick::Comp(_) | Pick::Joint(_) | Pick::View(_) | Pick::Set(_));
+            if !own && !matches!(p, Pick::Body(_)) {
                 item(ui, t("Bearbeiten", "Edit"), Act::Open(p.clone()));
             }
             item(ui, t("Umbenennen", "Rename"), Act::Rename(p.clone()));
+            if own {
+                if let Pick::Comp(_) = p {
+                    if ui.button(CadCmd::CompCopy.name()).clicked() {
+                        acts.push(Act::Pick(p.clone(), false));
+                        acts.push(Act::Cmd(CadCmd::CompCopy));
+                        ui.close();
+                    }
+                }
+                if ui.button(if matches!(p, Pick::Comp(_)) { t("Bauteil auflösen", "Dissolve Component") } else { t("Löschen", "Delete") }).clicked() {
+                    acts.push(Act::Drop(p.clone()));
+                    ui.close();
+                }
+                return;
+            }
             item(ui, if row.seen == Some(false) { t("Einblenden", "Show") } else { t("Ausblenden", "Hide") }, Act::Seen(p.clone()));
             if let Pick::Body(_) = p {
                 for c in [CadCmd::Move, CadCmd::ExportStl, CadCmd::Remove] {
@@ -577,6 +646,7 @@ impl App {
                     self.sketch_new(p);
                 }
             }
+            Mode::Join(_) => self.join_ui(ui),
             _ => {}
         }
     }
@@ -617,7 +687,18 @@ impl App {
             }
             return;
         }
-        let st = d.design.state();
+        if d.film.is_some() {
+            self.film_ui(ui);
+            return;
+        }
+        let part = d.sel.iter().find_map(|s| if let Pick::Comp(_) | Pick::Joint(_) = s.0 { Some(s.0.clone()) } else { None });
+        match part {
+            Some(Pick::Comp(c)) => return self.comp_ui(ui, c),
+            Some(Pick::Joint(j)) => return self.joint_ui(ui, j),
+            _ => {}
+        }
+        let Some(d) = self.mm() else { return };
+        let st = d.here();
         let bodies: Vec<BodyId> = d.sel.iter().filter_map(|s| if let Pick::Body(b) = s.0 { Some(b) } else { None }).collect();
         let other: Vec<Pick> = d.sel.iter().map(|s| s.0.clone()).filter(|p| matches!(p, Pick::Face(..) | Pick::Edge(..))).collect();
         if bodies.is_empty() && other.is_empty() {
@@ -641,7 +722,7 @@ impl App {
                 for x in &seen {
                     let v = x.solid.mass().volume;
                     vol += v;
-                    g += grams(v, d.design.model.look(x.id).map_or(0, |l| l.material));
+                    g += grams(v, d.look(x.id).map_or(0, |l| l.material));
                 }
                 fact(ui, t("Körper", "Bodies"), &seen.len().to_string());
                 fact(ui, t("Größe", "Size"), &format!("{} × {} × {} mm", num(s[0]), num(s[1]), num(s[2])));
@@ -659,17 +740,20 @@ impl App {
             section(ui, &t("{} Körper gewählt", "{} bodies selected").replace("{}", &bodies.len().to_string()));
         }
         if let Some(b) = bodies.first().copied() {
-            let (mut col, mut mat) = (d.color(b), d.design.model.look(b).map_or(0, |l| l.material));
+            let (mut col, mut mat) = (d.color(b), d.look(b).map_or(0, |l| l.material));
+            // Farbe und Werkstoff einer Kopie sind die ihres Vorbilds.
+            let own: Vec<BodyId> = bodies.iter().map(|b| d.design.model.asm.source(*b)).collect();
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(RichText::new(t("Farbe", "Color")).color(k.muted));
                 if color3_button(ui, &mut col, t("Farbe", "Color")) {
-                    let l = bodies.clone();
+                    let l = own.clone();
                     d.design.tweak(t("Farbe", "Color"), |m| l.iter().for_each(|b| m.look_mut(*b).color = Some(col)));
                     d.touch();
                 }
                 for c in [COLOR, [235, 236, 240], [52, 56, 66], [224, 74, 74], [246, 153, 63], [250, 204, 21], [62, 180, 110], [79, 140, 255], [168, 85, 247]] {
-                    if crate::widgets::swatch(ui, crate::widgets::rgb(c), Vec2::splat(15.0), &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])).clicked() {
-                        d.design.edit(t("Farbe", "Color"), |m| bodies.iter().for_each(|b| m.look_mut(*b).color = Some(c)));
+                    if crate::widgets::swatch(ui, crate::widgets::rgb(c), Vec2::splat(13.0), &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])).clicked() {
+                        d.design.edit(t("Farbe", "Color"), |m| own.iter().for_each(|b| m.look_mut(*b).color = Some(c)));
                         d.touch();
                     }
                 }
@@ -678,10 +762,14 @@ impl App {
                 ui.label(RichText::new(t("Werkstoff", "Material")).color(k.muted));
                 let list: Vec<(usize, &str)> = MATERIALS.iter().enumerate().map(|(i, m)| (i, loc(if de() { m.0 } else { m.1 }))).collect();
                 if choice(ui, "cad-material", &mut mat, &list, 130.0) {
-                    d.design.edit(t("Werkstoff", "Material"), |m| bodies.iter().for_each(|b| m.look_mut(*b).material = mat));
+                    d.design.edit(t("Werkstoff", "Material"), |m| own.iter().for_each(|b| m.look_mut(*b).material = mat));
                     d.touch();
                 }
             });
+            if !self.set.simple {
+                self.finish_ui(ui, &bodies);
+            }
+            let Some(d) = self.mm() else { return };
             for b in &bodies {
                 if bodies.len() > 1 {
                     section(ui, &d.body_name(*b));
@@ -689,16 +777,21 @@ impl App {
                 view::facts(d, &Pick::Body(*b)).iter().for_each(|(n, v)| fact(ui, n, v));
             }
         }
+        let Some(d) = self.mm() else { return };
         for p in &other {
             section(ui, if matches!(p, Pick::Face(..)) { t("Fläche", "Face") } else { t("Kante", "Edge") });
             view::facts(d, p).iter().for_each(|(n, v)| fact(ui, n, v));
         }
+        if other.iter().any(|p| matches!(p, Pick::Face(..))) && !self.set.simple {
+            self.paint_ui(ui);
+        }
+        let Some(d) = self.mm() else { return };
         // Naheliegende nächste Schritte zur Auswahl
         let next: &[CadCmd] = match d.sel.first().map(|s| &s.0) {
             Some(Pick::Face(..)) => &[CadCmd::Sketch, CadCmd::PushPull, CadCmd::Hole, CadCmd::Part, CadCmd::Shell, CadCmd::DeleteFace, CadCmd::LayFlat],
-            Some(Pick::Edge(..)) => &[CadCmd::Fillet, CadCmd::Chamfer],
+            Some(Pick::Edge(..)) => &[CadCmd::Fillet, CadCmd::Chamfer, CadCmd::Chain, CadCmd::Alike],
             Some(Pick::Region(..) | Pick::Sketch(_)) => &[CadCmd::Extrude, CadCmd::Revolve, CadCmd::EditSketch],
-            Some(Pick::Body(_)) => &[CadCmd::Move, CadCmd::Combine, CadCmd::Orient, CadCmd::ExportStl, CadCmd::Send],
+            Some(Pick::Body(_)) => &[CadCmd::Move, CadCmd::Combine, CadCmd::Component, CadCmd::Orient, CadCmd::ExportStl, CadCmd::Send],
             Some(Pick::Plane(_)) => &[CadCmd::Sketch],
             _ => &[],
         };
@@ -715,6 +808,9 @@ impl App {
         let checked = d.check.is_some();
         if checked {
             self.check_ui(ui);
+        }
+        if self.probing() {
+            self.probe_ui(ui);
         }
         acts.into_iter().for_each(|a| self.cad_do(a));
     }
@@ -872,7 +968,7 @@ impl App {
         }
         let Some(d) = self.m() else { return };
         let sketching = matches!(d.mode, Mode::Sketch(_));
-        let task = matches!(d.mode, Mode::Form(_) | Mode::Place | Mode::Sketch(_));
+        let task = matches!(d.mode, Mode::Form(_) | Mode::Place | Mode::Sketch(_) | Mode::Join(_));
         let low = r.max.y - GAP;
         self.card(ui, r, Side::Left, r.min.y + GAP, low, t("Browser", "Browser"), busy || sketching, |a, ui| a.cad_browser(ui));
         let top = r.min.y + 128.0;
@@ -979,7 +1075,7 @@ impl App {
     /// Text der Statusleiste.
     pub fn cad_status(&self) -> Option<String> {
         let d = self.m()?;
-        let st = d.design.state();
+        let st = d.here();
         let tris: usize = st.bodies.iter().map(|b| b.solid.tris.len()).sum();
         Some(t("{a} Körper · {b} Schritte · {c} Dreiecke · mm", "{a} bodies · {b} steps · {c} triangles · mm").replace("{a}", &st.bodies.len().to_string()).replace("{b}", &d.design.model.steps.len().to_string()).replace("{c}", &tris.to_string()))
     }
@@ -1013,7 +1109,7 @@ fn inset(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     Frame::new().inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 4 }).show(ui, f);
 }
 /// Runde Taste zum Abspielen und Anhalten, deutlich anders als die Tasten für einzelne Schritte.
-fn play_button(ui: &mut Ui, playing: bool) -> bool {
+pub fn play_button(ui: &mut Ui, playing: bool) -> bool {
     let k = tk();
     let (r, x) = ui.allocate_exact_size(vec2(34.0, 30.0), Sense::click());
     let name = if playing { t("Anhalten", "Stop") } else { CadCmd::Play.name() };

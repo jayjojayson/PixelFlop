@@ -159,6 +159,14 @@ filters! {
     "flare", "Blendenflecke", "Lens Flare", Render, [p("Helligkeit", "Brightness", 10.0, 300.0, 100.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 30.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 30.0, "%")];
     "vignette", "Vignette", "Vignette", Render, [p("Stärke", "Amount", -100.0, 100.0, -50.0, "%"), p("Mittelpunkt", "Midpoint", 0.0, 100.0, 50.0, "%")];
     "spotlight", "Beleuchtung", "Lighting", Render, [p("Intensität", "Intensity", 0.0, 200.0, 100.0, "%"), p("Umgebung", "Ambient", 0.0, 100.0, 25.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Mitte Y", "Center Y", 0.0, 100.0, 40.0, "%"), p("Größe", "Size", 1.0, 150.0, 60.0, "%")];
+    "lightspot", "Beleuchtung: Strahler", "Lighting: Spotlight", Render, [p("Intensität", "Intensity", 0.0, 300.0, 130.0, "%"), p("Umgebung", "Ambient", 0.0, 100.0, 20.0, "%"), p("Lichtfarbe", "Warmth", -100.0, 100.0, 20.0, "%"), p("Relief", "Relief", 0.0, 100.0, 25.0, "%"), p("Glanz", "Gloss", 0.0, 100.0, 15.0, "%"), p("Mitte X", "Center X", -20.0, 120.0, 10.0, "%"), p("Mitte Y", "Center Y", -20.0, 120.0, 0.0, "%"), p("Reichweite", "Range", 5.0, 200.0, 110.0, "%"), p("Winkel", "Angle", -180.0, 180.0, -45.0, "°"), p("Öffnung", "Cone", 2.0, 90.0, 32.0, "°")];
+    "lightpoint", "Beleuchtung: Punktlicht", "Lighting: Point Light", Render, [p("Intensität", "Intensity", 0.0, 300.0, 130.0, "%"), p("Umgebung", "Ambient", 0.0, 100.0, 20.0, "%"), p("Lichtfarbe", "Warmth", -100.0, 100.0, 20.0, "%"), p("Relief", "Relief", 0.0, 100.0, 25.0, "%"), p("Glanz", "Gloss", 0.0, 100.0, 15.0, "%"), p("Mitte X", "Center X", -20.0, 120.0, 40.0, "%"), p("Mitte Y", "Center Y", -20.0, 120.0, 35.0, "%"), p("Reichweite", "Range", 5.0, 200.0, 60.0, "%")];
+    "lightsun", "Beleuchtung: Sonnenlicht", "Lighting: Sunlight", Render, [p("Intensität", "Intensity", 0.0, 300.0, 85.0, "%"), p("Umgebung", "Ambient", 0.0, 100.0, 20.0, "%"), p("Lichtfarbe", "Warmth", -100.0, 100.0, 20.0, "%"), p("Relief", "Relief", 0.0, 100.0, 25.0, "%"), p("Glanz", "Gloss", 0.0, 100.0, 15.0, "%"), p("Richtung", "Direction", -180.0, 180.0, 135.0, "°"), p("Höhe", "Elevation", 2.0, 90.0, 40.0, "°")];
+    "relight", "Neu beleuchten", "Relight", Render, [p("Stärke", "Amount", 0.0, 200.0, 80.0, "%"), p("Richtung", "Direction", -180.0, 180.0, 160.0, "°"), p("Höhe", "Elevation", 5.0, 90.0, 35.0, "°"), p("Lichtfarbe", "Warmth", -100.0, 100.0, 35.0, "%"), p("Altes Licht ausgleichen", "Even Out Old Light", 0.0, 100.0, 25.0, "%"), p("Schatten", "Shadows", 0.0, 100.0, 50.0, "%"), p("Details", "Details", 0.0, 100.0, 40.0, "%")];
+    "tree", "Baum", "Tree", Render, [p("Höhe", "Height", 5.0, 150.0, 85.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Fuß", "Base", 0.0, 120.0, 98.0, "%"), p("Stamm", "Trunk", 0.5, 15.0, 4.0, "%"), p("Verzweigung", "Branching", 2.0, 8.0, 6.0, ""), p("Blätter", "Leaves", 0.0, 200.0, 100.0, "%"), p("Blattgröße", "Leaf Size", 2.0, 60.0, 14.0, ""), p("Herbst", "Autumn", 0.0, 100.0, 0.0, "%"), p("Zufall", "Seed", 0.0, 999.0, 1.0, ""), p("Nadelbaum", "Conifer", 0.0, 1.0, 0.0, "bool")];
+    "ornament", "Verzierter Rahmen", "Ornamental Frame", Render, [p("Breite", "Width", 1.0, 40.0, 10.0, "%"), p("Muster", "Pattern", 1.0, 6.0, 3.0, ""), p("Glanz", "Gloss", 0.0, 100.0, 40.0, "%")];
+    "bevelmat", "Passepartout", "Mat Board", Render, [p("Breite", "Width", 1.0, 40.0, 12.0, "%"), p("Schnittkante", "Bevel", 0.1, 5.0, 0.6, "%"), p("Schatten", "Shadow", 0.0, 100.0, 45.0, "%")];
+    "deckle", "Büttenrand", "Deckle Edge", Render, [p("Breite", "Width", 0.5, 25.0, 4.0, "%"), p("Rauheit", "Roughness", 0.0, 100.0, 60.0, "%"), p("Weichheit", "Softness", 0.0, 100.0, 15.0, "%"), p("Zufall", "Seed", 0.0, 999.0, 1.0, ""), p("Durchsichtig", "Transparent", 0.0, 1.0, 0.0, "bool")];
     "flame", "Flamme", "Flame", Render, [p("Höhe", "Height", 5.0, 100.0, 75.0, "%"), p("Breite", "Width", 5.0, 100.0, 40.0, "%"), p("Mitte X", "Center X", 0.0, 100.0, 50.0, "%"), p("Zufall", "Seed", 0.0, 999.0, 1.0, "")];
     "pictureframe", "Bilderrahmen", "Picture Frame", Render, [p("Breite", "Width", 1.0, 40.0, 8.0, "%"), p("Holzmaserung", "Wood Grain", 0.0, 1.0, 1.0, "bool")];
 
@@ -620,7 +628,7 @@ pub fn apply(id: &str, b: &PixelBuf, v: &[f32], fg: impl Into<Tint>, bg: impl In
         return o;
     }
     let Some(k) = &b.k else { return apply_plane(id, b, v, fg.px, bg.px) };
-    let whole = matches!(id, "emboss" | "highpass" | "glowedges" | "sepia") || id == "halftone" && v.get(1).is_some_and(|m| *m >= 0.5) || crate::gallery::own(id) && !crate::gallery::keeps_inks(id);
+    let whole = matches!(id, "emboss" | "highpass" | "glowedges" | "sepia") || id == "halftone" && v.get(1).is_some_and(|m| *m >= 0.5) || crate::scene::OWN.contains(&id) || crate::gallery::own(id) && !crate::gallery::keeps_inks(id);
     if whole {
         let folded = per_px(b, |x, y| {
             let (p, k) = (b.px(x, y), k.px(x, y)[0] / 255.0);
@@ -1068,6 +1076,7 @@ fn apply_plane(id: &str, b: &PixelBuf, v: &[f32], fg: Px, bg: Px) -> PixelBuf {
             let (dx, dy) = (g(0) as i32, g(1) as i32);
             per_px(b, |x, y| b.px((x - dx).rem_euclid(b.w as i32), (y - dy).rem_euclid(b.h as i32)))
         }
+        _ if crate::scene::OWN.contains(&id) => crate::scene::apply(id, b, &g, fg, bg),
         _ => crate::gallery::apply(id, b, &g, fg, bg),
     }
 }

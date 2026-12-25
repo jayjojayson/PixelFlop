@@ -3,6 +3,42 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.7] – 2026-12-25
+
+### Neu: Bildbearbeitung
+- **Zeitleiste für bewegte Bilder:** Einzelbilder anlegen, verschieben, mit Übergängen füllen und abspielen. GIF, WebP und PNG mit Bewegung öffnen sich als Bildfolge und lassen sich wieder so ausgeben.
+- **Ansicht drehen und spiegeln**, ohne das Bild zu ändern. Mehrere Fenster nebeneinander, auch für dasselbe Bild, auf Wunsch mit gekoppelter Ansicht.
+- **Farbfehlsichtigkeit** prüfen: rotblind, grünblind, blaublind und farbenblind.
+- **Mustervorschau:** Das Bild wiederholt sich beim Malen nach allen Seiten.
+- **Messen:** bis zu zehn Farbaufnehmer, Messprotokoll mit Maßstab und Ausgabe als Tabelle, Gruppen beim Zählen.
+- **Bitmap und indizierte Farben** mit bearbeitbarer Farbtabelle. **Überfüllung** für den Druck in CMYK.
+- **Datei-Informationen:** Titel, Urheber, Stichwörter, Copyright und Aufnahmedaten lesen und schreiben. Kamera, Zeitpunkt und Ort lassen sich entfernen.
+- **Viele Bilder auf einmal:** Bildprozessor, Kontaktabzug und Einpassen auf eine Höchstgröße.
+- **Variablen und Datensätze:** Texte, Bilder und Sichtbarkeit aus einer Tabelle füllen und als Serie ausgeben.
+- **Aktionen** mit bedingten Schritten. Aus einer Aktion wird ein kleines Programm, auf das man Bilder zieht.
+- **Neue Filter:** Beleuchtung mit Punktlicht, Strahler und Sonne, neu beleuchten, Baum, verzierter Rahmen, Passepartout und Büttenrand.
+- **Kunstprotokollpinsel** malt einen früheren Stand mit gemalten Strichen nach.
+- **EXR** mit mehreren Teilen lesen und schreiben, **PDN** schreiben.
+- Neues Bild aus der Zwischenablage, Datei als Smartobjekt öffnen.
+
+### Neu: 3D-Zeichnen
+- **Baugruppen:** Körper zu Bauteilen mit eigenem Ursprung zusammenfassen. Kopien folgen dem Vorbild, verknüpfte Dateien laden sich nach jeder Änderung neu.
+- **Gelenke:** starr, drehend, schiebend, zylindrisch und als Kugel, mit Grenzen. Ein Gelenk kann ein anderes antreiben, etwa bei Zahnrädern.
+- **Bewegungsstudie** mit Kontakten, die auf Wunsch anhält, wenn Teile anstoßen. Ausgabe als bewegtes Bild oder als einzelne PNG.
+- **Explosionsansicht** und **Stückliste** mit Anzahl, Werkstoff und Gewicht.
+- **Varianten:** mehrere Ausführungen eines Teils in einer Tabelle, alle auf einmal exportieren.
+- **Oberflächen:** Glanz, Metall, Durchsicht, acht Texturen oder ein eigenes Bild, einzelne Flächen einfärben.
+- **Rendern** mit Licht, weichen Schatten, Spiegelungen und vier Umgebungen.
+- **Ansichten merken** und vier Ansichten nebeneinander.
+- **Auswählen:** gleiche Kanten und Flächen, ganzer Kantenzug, Auswahl unter einem Namen festhalten.
+- **Prüfen:** Krümmung, Zebrastreifen, Schwerpunkt im Bild und Zugänglichkeit für Werkzeuge.
+- **Vergleich** mit einem anderen Stand oder einer Datei und **Verlauf** mit früheren Ständen in der Projektdatei.
+- Sieben neue Werkzeuge für Assistent, MCP und Skripte: Bauteile, Gelenke, Stückliste, Varianten, Rendern und Animation.
+
+### Geändert
+- Der 3D-Bereich hat eigene Menüs für Baugruppe und Auswahl.
+- Projekte mit den neuen Funktionen brauchen zum Öffnen mindestens diese Version. Ältere Projekte öffnen sich wie bisher.
+
 ## [0.2.6] – 2026-12-25
 
 ### Neu: 3D-Zeichnen

@@ -161,7 +161,7 @@ pub fn run(code: &str, args: Vec<String>, p: Poster, stop: &Stop, say: impl Fn(S
     for (name, wants) in mcp::tool_names().filter(|t| !matches!(t.0, "view_image" | "view_model")) {
         // Werkzeuge, die ein Bild oder Modell ergeben, geben es zurück; die übrigen das, was sie berichten.
         let wants_doc = wants == Some("document");
-        let reports = matches!(name, "describe_image" | "describe_model" | "check_model");
+        let reports = matches!(name, "describe_image" | "describe_model" | "check_model" | "parts_list");
         let back = move |v: Value| {
             if reports {
                 from_json(&v)

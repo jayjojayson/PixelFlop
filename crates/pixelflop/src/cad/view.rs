@@ -2,6 +2,7 @@
 
 use super::cmd::{CadCmd, Group};
 use super::form::{self, Part, Want, adapt};
+use super::looks::{GONE, NEW};
 use super::{CadDoc, Mode, Pick, num};
 use crate::app::App;
 use crate::commands::Cmd;
@@ -11,7 +12,10 @@ use crate::theme::{Tokens, semibold, tk};
 use crate::widgets::icon_button;
 use eframe::egui::*;
 use pixelflop_cad::inspect::{self, Thing};
-use pixelflop_cad::math::{self, Bounds, Frame, V2, V3, dot, mad, sub};
+use pixelflop_cad::asm::{Apart, Spot};
+use pixelflop_cad::extra::Side;
+use pixelflop_cad::math::{self, Bounds, Frame, Map, V2, V3, dot, mad, sub};
+use pixelflop_cad::skin::Finish;
 use pixelflop_cad::model::{Blob, Kind, State};
 use pixelflop_cad::refs::{AxisRef, PlaneRef, PointRef, corners};
 use pixelflop_cad::solid::{Surf, ray_tri};
@@ -28,6 +32,7 @@ pub struct Shown {
     hover: Option<Pick>,
     sel: Vec<Pick>,
     look: Tokens,
+    flux: u64,
     section: Option<super::Section>,
     play: Option<usize>,
 }
@@ -72,24 +77,58 @@ fn rgba(c: Color32, a: f32) -> [f32; 4] {
 
 /// Baut aus dem Stand eines Modells, was zu zeichnen ist. Ohne `extras` nur die Körper.
 pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
-    let mut s = Scene { cap: rgb(BRAND_CAP), clip: d.section.filter(|_| extras).map(|s| s.plane()), wire: d.wire && extras, ..Default::default() };
+    let mut s = Scene { cap: rgb(BRAND_CAP), clip: d.section.filter(|_| extras).map(|s| s.plane()), wire: d.wire && extras, zebra: d.zebra && extras, ..Default::default() };
     let sketching = extras && matches!(d.mode, Mode::Sketch(_));
     let ink = if k.dark { Color32::from_rgb(12, 13, 16) } else { Color32::from_rgb(38, 42, 52) };
     let accent = rgb(k.accent);
+    if let Some(x) = d.diff.as_ref().filter(|_| extras && d.play.is_none()) {
+        for (side, solid) in &x.parts {
+            let (c, a) = match side {
+                Side::Both => (Color32::from_gray(if k.dark { 150 } else { 190 }), 0.5),
+                Side::New => (crate::widgets::rgb([NEW[0], NEW[1], NEW[2]]), 0.9),
+                Side::Gone => (crate::widgets::rgb([GONE[0], GONE[1], GONE[2]]), 0.9),
+            };
+            s.items.push(Item { ghost: *side == Side::Gone, ..Item::new(solid.clone(), rgb(c)) });
+            s.lines.extend(edge_lines(solid, rgba(ink, a), 1.1, true));
+        }
+        return s;
+    }
+    let painted = d.painted();
     for b in st.bodies.iter().filter(|b| !d.hidden(b.id)) {
         let mut color = d.color(b.id).map(|v| v as f32 / 255.0);
-        let mut tint = vec![];
+        let source = d.design.model.asm.source(b.id);
+        let look = d.look(b.id);
+        let finish = Finish::of(look);
+        let mut tint: Vec<(u32, [f32; 3], f32)> = painted.get(&source).map(|v| v.iter().filter(|p| (p.0 as usize) < b.solid.faces.len()).map(|(f, c)| (*f, *c, 1.0)).collect()).unwrap_or_default();
+        let tex = look.and_then(|l| l.skin.as_ref()).and_then(|x| d.tex(x, d.color(b.id))).map(|x| (x, if d.flat() { Map::ONE } else { d.map(b.id).back() }));
+        let owner = d.design.model.asm.owner(b.id);
+        let mut hot = 0.0f32;
         if extras {
             for (p, w) in d.sel.iter().map(|p| (&p.0, 0.6)).chain(d.hover.iter().map(|p| (&p.0, 0.28))) {
                 match p {
-                    Pick::Body(x) if *x == b.id => color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * w * 0.8),
-                    Pick::Face(x, f) if *x == b.id && (*f as usize) < b.solid.faces.len() => tint.push((*f, accent, w)),
+                    Pick::Body(x) if *x == b.id => {
+                        color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * w * 0.8);
+                        hot = hot.max(w * 0.8);
+                    }
+                    Pick::Comp(c) if owner == Some(*c) => {
+                        color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * w * 0.8);
+                        hot = hot.max(w * 0.8);
+                    }
+                    Pick::Face(x, f) if *x == b.id && (*f as usize) < b.solid.faces.len() => match tint.iter_mut().find(|t| t.0 == *f) {
+                        Some(t) => t.1 = std::array::from_fn(|i| t.1[i] + (accent[i] - t.1[i]) * w),
+                        None => tint.push((*f, accent, w)),
+                    },
                     _ => {}
                 }
             }
         }
         let paint = d.check.as_ref().filter(|c| extras && c.rev == d.rev && d.play.is_none()).and_then(|c| c.list.iter().find(|x| x.0 == b.id)).map(|x| x.2.clone());
-        s.items.push(Item { solid: b.solid.clone(), color, tint, paint, ghost: sketching });
+        let paint = paint.or_else(|| d.probe.as_ref().filter(|_| extras && d.play.is_none() && !sketching).and_then(|p| p.paint.get(&b.id)).filter(|p| p.len() == b.solid.tris.len()).cloned());
+        if tex.is_some() && hot > 0.0 {
+            // Über einer Textur trägt jede Fläche die Farbe der Auswahl.
+            tint.extend((0..b.solid.faces.len() as u32).filter(|f| !tint.iter().any(|t| t.0 == *f)).collect::<Vec<_>>().into_iter().map(|f| (f, accent, hot * 0.6)));
+        }
+        s.items.push(Item { solid: b.solid.clone(), color, tint, paint, ghost: sketching || extras && finish.clear > 0.35, tex, gloss: finish.gloss });
         if d.edges || d.wire || !extras {
             let c = if s.wire || sketching { rgba(k.muted, 0.8) } else { rgba(ink, 0.85) };
             s.lines.extend(edge_lines(&b.solid, c, if sketching { 1.0 } else { 1.25 }, true));
@@ -343,7 +382,7 @@ fn thing<'a>(p: &Pick, st: &'a State) -> Option<Thing<'a>> {
 }
 /// Zeilen mit den Maßen einer Auswahl.
 pub fn facts(d: &CadDoc, p: &Pick) -> Vec<(&'static str, String)> {
-    let st = d.design.state();
+    let st = d.here();
     let mut v = vec![];
     match p {
         Pick::Edge(b, e) => {
@@ -369,7 +408,7 @@ pub fn facts(d: &CadDoc, p: &Pick) -> Vec<(&'static str, String)> {
         Pick::Body(b) => {
             if let Ok(b) = st.body(*b) {
                 let (m, s) = (b.solid.mass(), b.solid.bounds().size());
-                let mat = d.design.model.look(b.id).map_or(0, |l| l.material);
+                let mat = d.look(b.id).map_or(0, |l| l.material);
                 v.push((t("Größe", "Size"), format!("{} × {} × {} mm", num(s[0]), num(s[1]), num(s[2]))));
                 v.push((t("Volumen", "Volume"), format!("{} cm³", num(m.volume / 1000.0))));
                 v.push((t("Oberfläche", "Surface"), format!("{} cm²", num(m.area / 100.0))));
@@ -383,7 +422,7 @@ pub fn facts(d: &CadDoc, p: &Pick) -> Vec<(&'static str, String)> {
 
 /// Abstand und Winkel zwischen zwei Auswahlen.
 pub fn between(d: &CadDoc, a: &Pick, b: &Pick) -> Vec<(&'static str, String)> {
-    let st = d.design.state();
+    let st = d.here();
     let (Some(x), Some(y)) = (thing(a, &st), thing(b, &st)) else { return vec![] };
     let g = inspect::gap(x, y);
     let mut v = vec![(t("Abstand", "Distance"), format!("{} mm", num(g.d)))];
@@ -408,21 +447,36 @@ enum Do {
     Sketch(PlaneRef),
     Edit(u32),
     Toast(&'static str),
+    Join(Pick, V3),
 }
 
 impl App {
     pub fn cad_view(&mut self, ui: &mut Ui) {
         let k = tk();
-        let r = ui.available_rect_before_wrap();
-        crate::layout::backdrop(ui.painter(), r);
+        let whole = ui.available_rect_before_wrap();
+        crate::layout::backdrop(ui.painter(), whole);
         let blocked = self.dialog.is_some();
-        let resp = ui.interact(r, Id::unique("cad-view"), if blocked { Sense::hover() } else { Sense::click_and_drag() });
-        self.ui.canvas = Some(r);
+        let resp = ui.interact(whole, Id::unique("cad-view"), if blocked { Sense::hover() } else { Sense::click_and_drag() });
         let simple = self.set.simple;
         let mut todo = vec![];
         self.form_apply();
         let still = k.still;
-        let free = self.free_rect(r);
+        let free = self.free_rect(whole);
+        // Mit vier Ansichten gilt die Maus der, über der sie steht; während eines Zugs bleibt es dieselbe.
+        let panes = self.m().filter(|d| d.quad.is_some()).map(|_| split(free));
+        let mouse = ui.input(|i| i.pointer.hover_pos().filter(|_| !i.pointer.any_down() && !i.pointer.any_released()));
+        if let (Some(p), Some(d)) = (&panes, self.mm()) {
+            if let (Some(q), Some(i)) = (&mut d.quad, mouse.and_then(|m| p.iter().position(|r| r.contains(m)))) {
+                if q.at != i && d.goal.is_none() {
+                    q.cams[q.at] = d.cam;
+                    d.cam = q.cams[i];
+                    q.at = i;
+                }
+            }
+        }
+        let at = self.m().and_then(|d| d.quad.as_ref()).map_or(0, |q| q.at);
+        let r = panes.map_or(whole, |p| p[at]);
+        self.ui.canvas = Some(r);
         let on_card = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| self.cad.cards.iter().any(|c| c.contains(p)));
         if self.m().is_none() {
             return;
@@ -432,13 +486,14 @@ impl App {
         let Some(d) = self.mm() else { return };
         let ctx = ui.ctx().clone();
         d.play_tick(ctx.input(|i| i.time), &ctx);
-        let playing = d.play.is_some();
+        d.film_tick(ctx.input(|i| i.time), &ctx);
+        let playing = d.play.is_some() || d.film.as_ref().is_some_and(|f| f.since.is_some());
         let shown = d.shown();
 
         // Kamera
         let (space, alt, shift, delta) = ui.input(|i| (i.key_down(Key::Space), i.modifiers.alt, i.modifiers.shift, i.pointer.delta()));
         let sketching = matches!(d.mode, Mode::Sketch(_));
-        let cube = Rect::from_min_size(pos2(r.max.x - 112.0, r.min.y + 12.0), Vec2::splat(100.0));
+        let cube = if panes.is_some() { Rect::from_min_size(pos2(r.max.x - 76.0, r.min.y + 8.0), Vec2::splat(68.0)) } else { Rect::from_min_size(pos2(r.max.x - 112.0, r.min.y + 12.0), Vec2::splat(100.0)) };
         let on_cube = resp.hover_pos().is_some_and(|p| cube.contains(p));
         let grabbed = matches!(&d.mode, Mode::Form(f) if f.grab.is_some());
         let eye = Eye { cam: d.cam, r };
@@ -490,7 +545,7 @@ impl App {
             Mode::Form(f) => d.design.before(f.id),
             _ => shown.clone(),
         };
-        let pointer = resp.hover_pos().filter(|_| !on_cube && !blocked && !moving && !playing && !on_card);
+        let pointer = resp.hover_pos().filter(|p| r.contains(*p) && d.diff.is_none()).filter(|_| !on_cube && !blocked && !moving && !playing && !on_card);
         if !sketching {
             let found = pointer.map(|p| hits(d, &base, &eye, p)).unwrap_or_default();
             let want = active_want(d);
@@ -498,6 +553,7 @@ impl App {
                 Mode::Form(_) => want.and_then(|w| found.into_iter().find(|h| adapt(&h.0, w, &base).is_some())),
                 Mode::Place => found.into_iter().find(|h| adapt(&h.0, Want::Plane, &base).is_some() && !matches!(h.0, Pick::Region(..))),
                 Mode::Measure(_) => found.into_iter().find(|h| measurable(&h.0)),
+                Mode::Join(_) => found.into_iter().find(|h| matches!(h.0, Pick::Face(..) | Pick::Edge(..))),
                 _ => found.into_iter().next(),
             };
             d.hover = pick.map(|(p, w)| match (&d.mode, p) {
@@ -540,11 +596,18 @@ impl App {
                 }
                 d.rev += 1;
             }
+            Mode::Join(_) if clicked => {
+                if let Some((p, w)) = hover {
+                    todo.push(Do::Join(p, w));
+                }
+            }
             Mode::Idle if double => {
                 if let Some((p, w)) = hover {
                     match p {
                         Pick::Sketch(s) | Pick::Curve(s, _) | Pick::Region(s, _) => todo.push(Do::Edit(s)),
+                        // Erst der Körper, noch einmal doppelt das ganze Bauteil.
                         Pick::Face(b, _) | Pick::Edge(b, _) => d.sel = vec![(Pick::Body(b), w)],
+                        Pick::Body(b) => d.sel = d.design.model.asm.owner(b).map(|c| (Pick::Comp(c), w)).into_iter().collect(),
                         Pick::Plane(PlaneRef::Made(i)) => todo.push(Do::Edit(i)),
                         _ => {}
                     }
@@ -593,7 +656,6 @@ impl App {
 
         // Bild
         let ppp = ctx.pixels_per_point() as f64;
-        let size = [(r.width() as f64 * ppp).round().max(1.0) as usize, (r.height() as f64 * ppp).round().max(1.0) as usize];
         let shades: Vec<Pick> = match &d.mode {
             _ if playing => vec![],
             Mode::Form(f) => form::slots(&f.kind).iter().flat_map(|s| form::held(&f.kind, s.0, &base)).collect(),
@@ -602,47 +664,63 @@ impl App {
         };
         let quick = card.as_ref().is_some_and(|c| c.alive()) && fast;
         let fine = if moving && !quick { 1 } else { 2 };
-        let key = Shown { cam: d.cam, size, fine, rev: d.rev, hover: d.hover.as_ref().map(|h| h.0.clone()), sel: shades.clone(), look: k, section: d.section, play: d.play.map(|p| p.at) };
+        // Die Ansicht, in der gearbeitet wird, kommt zuletzt und liegt oben.
+        let mut views: Vec<(usize, Rect, Camera)> = match (&d.quad, &panes) {
+            (Some(q), Some(p)) => (0..4).filter(|i| *i != at).map(|i| (i, p[i], q.cams[i])).collect(),
+            _ => vec![],
+        };
+        views.push((at, r, d.cam));
+        for (pane, r, cam) in views {
+        let size = [(r.width() as f64 * ppp).round().max(1.0) as usize, (r.height() as f64 * ppp).round().max(1.0) as usize];
+        let key = Shown { cam, size, fine, rev: d.rev, flux: d.flux, hover: d.hover.as_ref().map(|h| h.0.clone()), sel: shades.clone(), look: k, section: d.section, play: d.play.map(|p| p.at) };
         let mut image = None;
         if let Some(c) = card.as_mut().filter(|_| quick) {
             // Ohne Blick und Bildgröße: davon hängt nicht ab, was auf der Grafikkarte liegt.
             let still = Shown { cam: Camera::default(), size: [0; 2], ..key.clone() };
             let now = Some((d.uid, key.clone()));
-            image = if c.shown == now {
-                c.image()
+            image = if c.shown[pane] == now {
+                c.image(pane)
             } else {
                 let ready = c.holds(d.uid, &still) || c.load(d.uid, Some(still), &full(d, &shown, &base, &k, &shades)).is_some();
-                if ready { c.draw(&d.cam, size, &ground(d, &k)) } else { None }
+                if ready { c.draw(pane, &cam, size, &ground(d, &k)) } else { None }
             };
-            c.shown = now.filter(|_| image.is_some());
+            c.shown[pane] = now.filter(|_| image.is_some());
             if image.is_some() {
-                (d.tex, d.key) = (None, None);
+                (d.tex[pane], d.key[pane]) = (None, None);
             }
         }
         if image.is_none() {
-            if d.key.as_ref() != Some(&key) || d.tex.is_none() {
+            if d.key[pane].as_ref() != Some(&key) || d.tex[pane].is_none() {
                 let mut s = full(d, &shown, &base, &k, &shades);
                 s.lines.extend(ground(d, &k));
-                let p = render(&s, &d.cam, size[0], size[1], fine);
+                let p = render(&s, &cam, size[0], size[1], fine);
                 let img = ColorImage::from_rgba_premultiplied(size, &p.rgba);
-                match &mut d.tex {
+                match &mut d.tex[pane] {
                     Some(t) => t.set(img, TextureOptions::LINEAR),
-                    None => d.tex = Some(ctx.load_texture("cad", img, TextureOptions::LINEAR)),
+                    None => d.tex[pane] = Some(ctx.load_texture("cad", img, TextureOptions::LINEAR)),
                 }
-                d.key = Some(key);
+                d.key[pane] = Some(key);
             }
-            image = d.tex.as_ref().map(|t| t.id());
+            image = d.tex[pane].as_ref().map(|t| t.id());
+        }
+        let p = ui.painter().with_clip_rect(r);
+        let eye = Eye { cam, r };
+        canvases(d, &shown, &eye, &p, &ctx);
+        if let Some(t) = image {
+            p.image(t, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        overlays(d, &base, &eye, &p, &shades);
+        extras_ui(d, &eye, &p);
+        if panes.is_some() {
+            let on = pane == at;
+            p.rect_stroke(r, 0.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { k.accent } else { k.border2 }), StrokeKind::Inside);
+        }
         }
         if fine == 1 {
             // Nach der Bewegung noch einmal fein.
             ctx.request_repaint();
         }
         let p = ui.painter().with_clip_rect(r);
-        canvases(d, &shown, &eye, &p, &ctx);
-        if let Some(t) = image {
-            p.image(t, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        overlays(d, &base, &eye, &p, &shades);
         handles_ui(d, &base, &eye, &p, &resp, ui);
         if let Some(b) = cube_ui(&d.cam, cube, &p, resp.hover_pos(), clicked || resp.clicked_by(PointerButton::Primary)) {
             let mut g = d.cam;
@@ -664,6 +742,7 @@ impl App {
                 Do::Sketch(p) => self.sketch_new(p),
                 Do::Edit(i) => self.form_edit(i),
                 Do::Toast(s) => self.toast(s),
+                Do::Join(p, w) => self.join_pick(&(p, w)),
             }
         }
     }
@@ -695,6 +774,10 @@ impl App {
             Mode::Form(_) => active_want(d).map(|w| form::want_text(w).to_string()),
             Mode::Measure(_) => Some(t("Eine oder zwei Flächen, Kanten oder Körper anklicken", "Click one or two faces, edges or bodies").to_string()),
             Mode::Sketch(s) => Some(s.hint()),
+            Mode::Join(j) => Some(match j.first {
+                None => t("Stelle am beweglichen Teil anklicken", "Click the spot on the moving part").into(),
+                Some(_) => t("Gegenstück anklicken", "Click the counterpart").into(),
+            }),
             Mode::Idle if d.play.is_some() => d.marker().checked_sub(1).and_then(|i| d.design.model.steps.get(i)).map(|s| d.step_name(s)),
             Mode::Idle if d.design.model.steps.is_empty() => Some(t("Mit „Skizze erstellen“ beginnen oder einen Grundkörper setzen", "Start with “Create Sketch” or place a basic shape").to_string()),
             _ => None,
@@ -705,7 +788,7 @@ impl App {
             ui.painter().rect(b, k.rad(1.2), k.panel2.gamma_multiply(0.94), Stroke::new(1.0, k.border2), StrokeKind::Inside);
             ui.painter().galley(b.min + vec2(12.0, 6.0), g, k.text);
         }
-        let icons: Vec<CadCmd> = [CadCmd::Home, CadCmd::Fit, CadCmd::Top, CadCmd::LookAt, CadCmd::Persp, CadCmd::Edges, CadCmd::Wire, CadCmd::Origin, CadCmd::Section].into_iter().filter(|c| !simple || c.simple()).collect();
+        let icons: Vec<CadCmd> = [CadCmd::Home, CadCmd::Fit, CadCmd::Top, CadCmd::LookAt, CadCmd::Persp, CadCmd::Edges, CadCmd::Wire, CadCmd::Origin, CadCmd::Section, CadCmd::Explode, CadCmd::Quad].into_iter().filter(|c| !simple || c.simple()).collect();
         let w = icons.len() as f32 * 30.0 + 12.0;
         let b = Rect::from_center_size(pos2(r.center().x, r.max.y - 28.0), vec2(w, 36.0));
         let show = |ui: &mut Ui, b: Rect, f: &mut dyn FnMut(&mut Ui)| {
@@ -721,6 +804,8 @@ impl App {
             CadCmd::Wire => d.wire,
             CadCmd::Origin => d.origin,
             CadCmd::Section => d.section.is_some(),
+            CadCmd::Explode => d.apart,
+            CadCmd::Quad => d.quad.is_some(),
             _ => false,
         };
         show(ui, b, &mut |ui| {
@@ -752,6 +837,28 @@ impl App {
             });
             if d.section != Some(s) {
                 d.section = Some(s);
+            }
+        }
+        if d.apart {
+            let b = Rect::from_center_size(pos2(r.center().x, r.max.y - if d.section.is_some() { 112.0 } else { 70.0 }), vec2(360.0, 36.0));
+            let (mut way, mut v) = (d.design.model.asm.apart, d.spread);
+            show(ui, b, &mut |ui| {
+                for (a, n) in [(Apart::Center, t("Mitte", "Center")), (Apart::X, "X"), (Apart::Y, "Y"), (Apart::Z, "Z")] {
+                    if ui.selectable_label(way == a, n).clicked() {
+                        way = a;
+                    }
+                }
+                ui.spacing_mut().slider_width = 150.0;
+                let x = ui.add(Slider::new(&mut v, 0.0..=2.0).show_value(false));
+                x.widget_info(|| WidgetInfo::slider(true, v, t("Abstand der Teile", "Distance between parts")));
+            });
+            if way != d.design.model.asm.apart {
+                d.design.edit(t("Explosionsrichtung", "Explosion direction"), |m| m.asm.apart = way);
+                d.touch();
+            }
+            if v != d.spread {
+                d.spread = v;
+                d.pose();
             }
         }
     }
@@ -816,6 +923,9 @@ impl App {
             Mode::Idle => {
                 if !ok {
                     d.play = None;
+                    if d.diff.take().is_some() {
+                        d.rev += 1;
+                    }
                     d.sel.clear();
                 }
             }
@@ -829,12 +939,65 @@ impl App {
 fn context_list(d: &CadDoc) -> Vec<CadCmd> {
     use CadCmd::*;
     match d.sel.first().or(d.hover.as_ref()).map(|p| &p.0) {
-        Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, DeleteFace, SplitFace, Emboss, PlaneOffset, LayFlat, LookAt],
-        Some(Pick::Edge(..)) => vec![Fillet, Chamfer, CadCmd::Axis, Measure],
-        Some(Pick::Body(_)) => vec![Move, Combine, Shell, Mirror, PatRect, PatCirc, Scale, ExportStl, ExportStep, Remove],
+        Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, DeleteFace, SplitFace, Emboss, PlaneOffset, Alike, Joint, LayFlat, LookAt],
+        Some(Pick::Edge(..)) => vec![Fillet, Chamfer, Chain, Alike, Joint, CadCmd::Axis, Measure],
+        Some(Pick::Body(_)) => vec![Move, Combine, Shell, Mirror, PatRect, PatCirc, Scale, Component, CompCopy, ExportStl, ExportStep, Remove],
+        Some(Pick::Comp(_)) => vec![CompCopy, Contact, Joint, ExportStl, ExportStep],
         Some(Pick::Sketch(_) | Pick::Region(..) | Pick::Curve(..)) => vec![Extrude, Revolve, EditSketch, Hole, ExportSketch],
         Some(Pick::Plane(_)) => vec![Sketch, PlaneOffset, LookAt],
         _ => CadCmd::ALL.iter().copied().filter(|c| c.group() == Group::Sketch).chain([Box, Cylinder, Fit, Home]).collect(),
+    }
+}
+/// Vier gleich große Felder mit schmaler Fuge.
+fn split(r: Rect) -> [Rect; 4] {
+    let (c, g) = (r.center(), 2.0);
+    [
+        Rect::from_min_max(r.min, c - Vec2::splat(g)),
+        Rect::from_min_max(pos2(c.x + g, r.min.y), pos2(r.max.x, c.y - g)),
+        Rect::from_min_max(pos2(r.min.x, c.y + g), pos2(c.x - g, r.max.y)),
+        Rect::from_min_max(c + Vec2::splat(g), r.max),
+    ]
+}
+/// Gelenke, Schwerpunkt und Nummern der Stückliste.
+fn extras_ui(d: &CadDoc, eye: &Eye, p: &Painter) {
+    let k = tk();
+    if let Some((c, _)) = d.world.center.filter(|_| d.mass) {
+        if let Some(q) = eye.to(c) {
+            let r = 9.0;
+            p.circle(q, r, Color32::WHITE, Stroke::new(1.5, Color32::BLACK));
+            for a in [0.0f32, std::f32::consts::PI] {
+                let arc = (0..=8).map(|i| { let w = a + i as f32 / 8.0 * std::f32::consts::FRAC_PI_2; q + vec2(w.cos(), w.sin()) * r });
+                p.add(Shape::convex_polygon(std::iter::once(q).chain(arc).collect(), Color32::BLACK, Stroke::NONE));
+            }
+            tag(p, q - vec2(0.0, 22.0), t("Schwerpunkt", "Center of mass"));
+        }
+    }
+    if d.numbers && !d.flat() {
+        super::assembly::numbers_ui(d, eye, p);
+    }
+    let st = d.design.state();
+    let mark = |spot: &Spot, m: &Map, c: Color32| {
+        let Ok(f) = spot.frame(&st) else { return };
+        let (o, n) = (m.at(f.o), m.dir(f.n()));
+        let far = eye.px() * 34.0;
+        if let (Some(a), Some(b), Some(q)) = (eye.to(mad(o, n, -far)), eye.to(mad(o, n, far)), eye.to(o)) {
+            p.line_segment([a, b], Stroke::new(2.0, c));
+            p.circle(q, 5.0, k.panel2, Stroke::new(2.0, c));
+        }
+    };
+    let place = |c: u32| d.world.pose.maps.get(&c).copied().unwrap_or(Map::ONE);
+    if let Mode::Join(j) = &d.mode {
+        if let Some((b, s)) = &j.first {
+            mark(s, &d.map(*b), k.accent2);
+        }
+    } else if !d.flat() {
+        for (x, _) in &d.sel {
+            if let Pick::Joint(j) = x {
+                if let Some(j) = d.design.model.asm.joint(*j) {
+                    mark(&j.at, &place(j.a), BRAND_CAP);
+                }
+            }
+        }
     }
 }
 /// Zoomt so, dass der Punkt unter dem Zeiger stehen bleibt.

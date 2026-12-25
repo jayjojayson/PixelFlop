@@ -115,9 +115,11 @@ pub enum Layered {
     Ora,
     Kra,
     Xcf,
+    Pdn,
+    Exr,
 }
 impl Layered {
-    pub const ALL: [Layered; 6] = [Layered::Psd, Layered::Psb, Layered::Tiff, Layered::Ora, Layered::Kra, Layered::Xcf];
+    pub const ALL: [Layered; 8] = [Layered::Psd, Layered::Psb, Layered::Tiff, Layered::Ora, Layered::Kra, Layered::Xcf, Layered::Pdn, Layered::Exr];
     pub fn name(self) -> &'static str {
         match self {
             Layered::Psd => "PSD",
@@ -126,6 +128,8 @@ impl Layered {
             Layered::Ora => "OpenRaster",
             Layered::Kra => "Krita",
             Layered::Xcf => "XCF",
+            Layered::Pdn => "Paint.NET",
+            Layered::Exr => "OpenEXR",
         }
     }
     /// Übliche Endung zuerst.
@@ -137,6 +141,8 @@ impl Layered {
             Layered::Ora => &["ora"],
             Layered::Kra => &["kra"],
             Layered::Xcf => &["xcf"],
+            Layered::Pdn => &["pdn"],
+            Layered::Exr => &["exr"],
         }
     }
     pub fn title(self) -> String {
@@ -150,6 +156,8 @@ impl Layered {
             Layered::Ora => io::ora::encode(doc),
             Layered::Kra => io::kra::encode(doc),
             Layered::Xcf => io::xcf::encode(doc),
+            Layered::Pdn => io::pdn::encode(doc),
+            Layered::Exr => io::exr::encode(doc),
         }
     }
 }
@@ -170,7 +178,7 @@ pub fn encode_file(doc: &Document, comp: &Compositor, ext: &str, o: &io::flat::E
         return project::encode(doc).map(|b| (b, vec![]));
     }
     // Ein TIFF mit nur einer Ebene braucht keinen Ebenenteil.
-    let simple = matches!(ext, "tif" | "tiff") && doc.layers.len() == 1 && doc.channels.is_empty();
+    let simple = matches!(ext, "tif" | "tiff" | "exr") && doc.layers.len() == 1 && doc.channels.is_empty();
     if let Some(l) = Layered::ALL.into_iter().find(|l| l.ext().contains(&ext)).filter(|_| !simple) {
         return l.encode(doc, comp);
     }
@@ -179,7 +187,7 @@ pub fn encode_file(doc: &Document, comp: &Compositor, ext: &str, o: &io::flat::E
         return io::pdf::encode(&p, &color, &io::pdf::Page::exact(p.w, p.h, doc.dpi)).map(|b| (b, vec![]));
     }
     let format = io::flat::Format::from_ext(ext).ok_or_else(|| io::Error::Unsupported(ext.into()))?;
-    io::flat::encode(&p, &color, &io::flat::ExportOptions { format, ..o.clone() }).map(|b| (b, vec![]))
+    io::flat::encode(&p, &color, &io::flat::ExportOptions { format, info: if o.info.is_empty() { doc.info.clone() } else { o.info.clone() }, ..o.clone() }).map(|b| (b, vec![]))
 }
 
 impl App {
@@ -436,7 +444,7 @@ impl App {
         for d in self.cad.docs.iter().filter(|d| d.dirty()) {
             if let Some([file, info]) = self.session.files3d(d.uid) {
                 let b = Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() };
-                let _ = crate::cad::backup(&d.to_save(), &b, &file, &info);
+                let _ = crate::cad::backup(&d.to_save(), &d.past, &b, &file, &info);
             }
         }
         for d in self.docs.iter().filter(|d| d.dirty()) {
@@ -496,7 +504,7 @@ impl App {
         if !size_ok(buf.w, buf.h) {
             return;
         }
-        if self.docs.is_empty() {
+        if self.docs.is_empty() || how == PasteHow::New {
             let (w, h) = (buf.w, buf.h);
             let depth = buf.depth();
             let mut doc = Document::from_layers(w, h, 72.0, vec![Layer::raster(t("Ebene 1", "Layer 1"), buf, 0, 0)]);

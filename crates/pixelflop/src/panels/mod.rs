@@ -113,9 +113,13 @@ impl App {
             if let Some(p) = resp.interact_pointer_pos() {
                 v.center = [((p.x - r.min.x) / s).clamp(0.0, w), ((p.y - r.min.y) / s).clamp(0.0, h)];
             }
-            let half = rect.size() * ppp / v.zoom / 2.0;
-            let c = r.min + vec2(v.center[0], v.center[1]) * s;
-            ui.painter().with_clip_rect(area).rect_stroke(Rect::from_center_size(c, half * 2.0 * s).intersect(r), 1.0, Stroke::new(1.5, k.accent), StrokeKind::Middle);
+            // Bei gedrehter Ansicht steht der Ausschnitt schräg im Bild.
+            let map = crate::canvas::Map::new(rect, *v, ppp);
+            let q = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|p| {
+                let d = map.doc(p);
+                r.min + vec2(d[0], d[1]) * s
+            });
+            ui.painter().with_clip_rect(area.intersect(r.expand(1.0))).add(Shape::closed_line(q.to_vec(), Stroke::new(1.5, k.accent)));
         }
         let mut z = d.view.map_or(1.0, |v| v.zoom) * 100.0;
         if slider_log(ui, "Zoom", &mut z, 1.0..=3200.0, "%").changed() {

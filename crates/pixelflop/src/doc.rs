@@ -2,7 +2,7 @@
 
 use eframe::egui::*;
 use pixelflop_core::buffer::{IRect, Mask, PixelBuf};
-use pixelflop_core::color::{self, Intent, Profile, Proof};
+use pixelflop_core::color::{self, Intent, Profile, Proof, Vision};
 use pixelflop_core::compose::Compositor;
 use pixelflop_core::document::{Document, LayerId, LayerKind};
 use pixelflop_core::history::History;
@@ -113,6 +113,25 @@ pub struct View {
     pub zoom: f32,
     /// Dokumentpunkt in der Mitte der Ansicht.
     pub center: [f32; 2],
+    /// Drehung der Ansicht im Uhrzeigersinn, im Bogenmaß. Das Bild selbst bleibt, wie es ist.
+    pub angle: f32,
+    /// Seitenverkehrt zeigen.
+    pub flip: bool,
+    /// Beim nächsten Zeichnen neu einpassen.
+    pub fit: bool,
+}
+impl View {
+    pub fn new(zoom: f32, center: [f32; 2]) -> Self {
+        Self { zoom, center, angle: 0.0, flip: false, fit: false }
+    }
+    pub fn turned(&self) -> bool {
+        self.angle != 0.0
+    }
+    /// Platzbedarf eines Rechtecks in dieser Drehung.
+    pub fn span(&self, w: f32, h: f32) -> [f32; 2] {
+        let (s, c) = self.angle.sin_cos();
+        [w * c.abs() + h * s.abs(), w * s.abs() + h * c.abs()]
+    }
 }
 
 const CELL: i32 = 256;
@@ -128,13 +147,16 @@ pub struct Tiles {
     comp: PixelBuf,
     cols: i32,
     stale: Vec<IRect>,
-    tex: HashMap<(u32, i32, i32), Tile>,
-    level: u32,
+    tex: HashMap<(Level, i32, i32), Tile>,
+    /// Zuletzt fertige Stufe je Fenster.
+    levels: HashMap<usize, Level>,
 }
+/// Verkleinerung 2^n und ob einzelne Pixel hart gezeigt werden.
+type Level = (u32, bool);
 
 impl Tiles {
     fn new() -> Self {
-        Self { comp: PixelBuf::new(0, 0), cols: 0, stale: vec![], tex: HashMap::new(), level: 0 }
+        Self { comp: PixelBuf::new(0, 0), cols: 0, stale: vec![], tex: HashMap::new(), levels: HashMap::new() }
     }
     fn fit(&mut self, w: u32, h: u32) {
         if self.comp.w == w && self.comp.h == h {
@@ -160,6 +182,10 @@ impl Tiles {
         }
         v
     }
+    /// Vergisst geschlossene Fenster.
+    pub fn only(&mut self, slots: usize) {
+        self.levels.retain(|k, _| *k < slots);
+    }
     fn touch(&mut self, r: IRect) {
         for i in self.cells(r) {
             let cell = IRect::from_size(i as i32 % self.cols * CELL, i as i32 / self.cols * CELL, CELL as u32, CELL as u32);
@@ -171,7 +197,7 @@ impl Tiles {
     /// Texturen neu füllen, ohne das Bild neu zu rechnen.
     fn retexture(&mut self, r: IRect) {
         for ((l, x, y), t) in &mut self.tex {
-            let s = TILE << l;
+            let s = TILE << l.0;
             if !IRect::new(x * s, y * s, (x + 1) * s, (y + 1) * s).intersect(&r).is_empty() {
                 t.fresh = false;
             }
@@ -300,6 +326,10 @@ pub struct Doc {
     pub gamut: bool,
     /// Helligkeit der Anzeige bei 32 Bit, in Blendenstufen.
     pub exposure: f32,
+    /// Simulierte Farbfehlsichtigkeit.
+    pub vision: Vision,
+    /// Mustervorschau: das Bild nach allen Seiten wiederholt.
+    pub repeat: bool,
     /// Rohdaten der geöffneten Kameradatei, solange das Bild offen ist.
     pub raw: Option<crate::photo::Raw>,
     /// Fläche aus „Fluchtpunkt“, auf der auch Stempel und Reparaturpinsel arbeiten können.
@@ -344,12 +374,14 @@ impl Doc {
             proofing: false,
             gamut: false,
             exposure: 0.0,
+            vision: Vision::Normal,
+            repeat: false,
             raw: None,
             plane: None,
         }
     }
     pub fn proof(&self) -> Proof {
-        Proof { target: self.proofing.then(|| self.proof_for.0.clone()), intent: self.proof_for.1, gamut: self.gamut, exposure: self.exposure }
+        Proof { target: self.proofing.then(|| self.proof_for.0.clone()), intent: self.proof_for.1, gamut: self.gamut, exposure: self.exposure, vision: self.vision }
     }
     /// Wird gerade ein Graubild statt der Ebene bemalt?
     pub fn grey(&self) -> Option<Grey> {
@@ -384,11 +416,13 @@ impl Doc {
     }
     pub fn commit(&mut self, name: &str) {
         self.doc.settle();
+        self.sync_frames();
         self.hist.push(name, &self.doc);
         self.after_change();
     }
     pub fn commit_merged(&mut self, name: &str) {
         self.doc.settle();
+        self.sync_frames();
         self.hist.push_merged(name, &self.doc);
         // Der zusammengefasste Schritt kann der gespeicherte gewesen sein; seine Kennung ist neu.
         self.after_change();
@@ -549,16 +583,19 @@ impl Doc {
     }
 
     /// Zeichnet das Bild. `to_screen` bildet Dokumentpunkte auf Bildschirmpunkte ab.
-    /// Gibt zurück, ob noch Kacheln fehlen.
-    pub fn paint(&mut self, p: &Painter, to_screen: &dyn Fn([f32; 2]) -> Pos2, visible: IRect, zoom: f32) -> bool {
+    /// `slot` unterscheidet mehrere Fenster desselben Bildes. Gibt zurück, ob noch Kacheln fehlen.
+    pub fn paint(&mut self, p: &Painter, to_screen: &dyn Fn([f32; 2]) -> Pos2, visible: IRect, zoom: f32, slot: usize) -> bool {
         let proof = self.proof();
         let doc = self.preview.as_ref().unwrap_or(&self.doc);
         self.tiles.fit(doc.width, doc.height);
         let full = doc.rect();
-        let visible = visible.intersect(&full);
+        let view = visible;
+        let visible = if self.repeat && full.intersect(&visible) != visible { full } else { visible.intersect(&full) };
         let level = if zoom >= 1.0 { 0 } else { (1.0 / zoom).log2().floor().clamp(0.0, 6.0) as u32 };
+        let near = zoom >= 2.0;
+        let own: Level = (level, near);
         let s = TILE << level;
-        let opts = TextureOptions { magnification: if zoom >= 2.0 { TextureFilter::Nearest } else { TextureFilter::Linear }, minification: TextureFilter::Linear, ..Default::default() };
+        let opts = TextureOptions { magnification: if near { TextureFilter::Nearest } else { TextureFilter::Linear }, minification: TextureFilter::Linear, ..Default::default() };
         let mut pending = false;
         if !visible.is_empty() {
             let start = Instant::now();
@@ -568,7 +605,7 @@ impl Doc {
             let (cx, cy) = ((visible.x0 + visible.x1) / 2, (visible.y0 + visible.y1) / 2);
             want.sort_by_key(|(x, y)| (x * s + s / 2 - cx).abs().max((y * s + s / 2 - cy).abs()));
             for (x, y) in want {
-                if self.tiles.tex.get(&(level, x, y)).is_some_and(|t| t.fresh) {
+                if self.tiles.tex.get(&(own, x, y)).is_some_and(|t| t.fresh) {
                     continue;
                 }
                 if done > 0 && start.elapsed() > Duration::from_millis(22) {
@@ -581,45 +618,65 @@ impl Doc {
                 let mut b = shrink(&self.tiles.comp, r, level);
                 overlay(&mut b, r, level, doc, self.show, self.quick);
                 let img = ColorImage::from_rgba_unmultiplied([b.w as usize, b.h as usize], &b.data);
-                match self.tiles.tex.get_mut(&(level, x, y)) {
+                match self.tiles.tex.get_mut(&(own, x, y)) {
                     Some(t) => {
                         t.tex.set(img, opts);
                         t.fresh = true;
                     }
                     None => {
                         let tex = p.ctx().load_texture("tile", img, opts);
-                        self.tiles.tex.insert((level, x, y), Tile { tex, fresh: true });
+                        self.tiles.tex.insert((own, x, y), Tile { tex, fresh: true });
                     }
                 }
             }
         }
         if !pending {
-            self.tiles.level = level;
+            self.tiles.levels.insert(slot, own);
             // Unsichtbare Kacheln freigeben, sobald es viele werden.
             let far = visible.expand(s);
             let crowded = self.tiles.tex.len() > 96;
-            self.tiles.tex.retain(|(l, x, y), _| *l == level && (!crowded || !IRect::new(x * s, y * s, (x + 1) * s, (y + 1) * s).intersect(&far).is_empty()));
+            let levels: Vec<Level> = self.tiles.levels.values().copied().collect();
+            self.tiles.tex.retain(|(l, x, y), _| levels.contains(l) && (!crowded || *l != own || !IRect::new(x * s, y * s, (x + 1) * s, (y + 1) * s).intersect(&far).is_empty()));
+        }
+        // In der Mustervorschau liegt dasselbe Bild auf allen Plätzen, die zu sehen sind.
+        let (w, h) = (full.x1, full.y1);
+        let mut places = vec![[0, 0]];
+        if self.repeat && view != visible {
+            let span = |a: i32, b: i32, n: i32| a.div_euclid(n)..=(b - 1).div_euclid(n);
+            places = span(view.y0, view.y1, h).flat_map(|y| span(view.x0, view.x1, w).map(move |x| [x * w, y * h])).take(2500).collect();
         }
         // Bis alles fertig ist, liegt die vorige Zoomstufe darunter.
-        for pass in [self.tiles.level, level] {
+        let before = self.tiles.levels.get(&slot).copied().unwrap_or(own);
+        let clip = p.clip_rect();
+        for pass in [before, own] {
             for ((l, x, y), t) in &self.tiles.tex {
                 if *l != pass {
                     continue;
                 }
-                let s = TILE << l;
+                let s = TILE << l.0;
                 let r = IRect::new(x * s, y * s, (x + 1) * s, (y + 1) * s).intersect(&full);
-                let sr = Rect::from_min_max(to_screen([r.x0 as f32, r.y0 as f32]), to_screen([r.x1 as f32, r.y1 as f32]));
-                if !sr.intersects(p.clip_rect()) {
-                    continue;
-                }
-                let f = (1 << l) as f32;
+                let f = (1 << l.0) as f32;
                 let [tw, th] = t.tex.resolution();
-                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(r.w() as f32 / f / tw as f32, r.h() as f32 / f / th as f32));
+                let (u, v) = (r.w() as f32 / f / tw as f32, r.h() as f32 / f / th as f32);
                 let mut m = Mesh::with_texture(t.tex.id());
-                m.add_rect_with_uv(sr, uv, Color32::WHITE);
-                p.add(m);
+                for [ox, oy] in &places {
+                    let r = r.translate(*ox, *oy);
+                    let q = [[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1]].map(|c| to_screen([c[0] as f32, c[1] as f32]));
+                    if !Rect::from_points(&q).intersects(clip) {
+                        continue;
+                    }
+                    let i = m.vertices.len() as u32;
+                    for (pos, uv) in q.into_iter().zip([[0.0, 0.0], [u, 0.0], [u, v], [0.0, v]]) {
+                        m.vertices.push(epaint::Vertex { pos, uv: pos2(uv[0], uv[1]), color: Color32::WHITE });
+                    }
+                    m.add_triangle(i, i + 1, i + 2);
+                    m.add_triangle(i, i + 2, i + 3);
+                }
+                if !m.is_empty() {
+                    p.add(m);
+                }
             }
-            if self.tiles.level == level {
+            if before == own {
                 break;
             }
         }

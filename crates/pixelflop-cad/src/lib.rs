@@ -2,10 +2,12 @@
 //!
 //! Maße in Millimetern und Grad, z zeigt nach oben.
 
+pub mod asm;
 pub mod blend;
 pub mod draw;
 pub mod error;
 pub mod expr;
+pub mod extra;
 pub mod faces;
 pub mod gears;
 pub mod joints;
@@ -20,9 +22,11 @@ pub mod refs;
 pub mod scan;
 pub mod region;
 pub mod sketch;
+pub mod skin;
 pub mod solid;
 pub mod solve;
 pub mod step;
+pub mod trace;
 pub mod view;
 
 pub use error::Error;

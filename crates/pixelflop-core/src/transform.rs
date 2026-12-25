@@ -312,10 +312,11 @@ pub fn bounds_of(q: &[[f32; 2]]) -> IRect {
 
 impl Document {
     /// Notizen, Zählpunkte, Slices und gespeicherte Pfade wandern mit dem Bild.
-    fn move_extras(&mut self, h: &Homography) {
+    pub(crate) fn move_extras(&mut self, h: &Homography) {
         let f = |p: [f32; 2]| map(h, p);
         self.notes.iter_mut().for_each(|n| n.at = f(n.at));
         self.tallies.iter_mut().flat_map(|t| &mut t.points).for_each(|p| *p = f(*p));
+        self.samplers.iter_mut().for_each(|p| *p = f(*p));
         self.slices.iter_mut().for_each(|s| s.rect = bounds_of(&rect_quad(s.rect).map(f)));
         self.paths.iter_mut().for_each(|p| crate::shape::map_subs(&mut p.subs, &f));
     }

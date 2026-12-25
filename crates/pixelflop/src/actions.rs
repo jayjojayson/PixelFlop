@@ -9,6 +9,7 @@ use crate::dialogs::{Dialog, Op, ProfileUse, SizeEdit};
 use crate::files::with_ext;
 use crate::icons::{self, Icon};
 use crate::lang::{de, loc, msg, t};
+use crate::serial::Cond;
 use crate::settings::dirs;
 use crate::theme::{semibold, tk};
 use crate::tools::PaintSet;
@@ -21,7 +22,9 @@ use pixelflop_core::color::Intent;
 use pixelflop_core::color::DuoInk;
 use pixelflop_core::document::{Document, Layer, LayerKind, LayerStyle, Tonemap};
 use pixelflop_core::io::{self, flat, project, psd, write_atomic};
+use pixelflop_core::meta::FileInfo;
 use pixelflop_core::paint::Brush;
+use pixelflop_core::palette::{Dither, Screen, Source};
 use pixelflop_core::selection::{self, Combine};
 use pixelflop_core::transform::{self, Homography, Resample};
 use serde::{Deserialize, Serialize};
@@ -61,6 +64,14 @@ pub enum Step {
     Duotone(Vec<DuoInk>),
     Spot { name: String, color: [u8; 3], solidity: f32 },
     Paint(Box<Stroke>),
+    Indexed { src: Source, count: usize, how: Dither, amount: f32 },
+    Bitmap { dpi: f32, how: Screen },
+    Trap(u32),
+    /// Trägt Angaben zur Datei ein; Leeres lässt stehen, was da ist.
+    Info(Box<FileInfo>),
+    Fit { w: u32, h: u32, grow: bool },
+    /// Führt je nach Bild eine von zwei anderen Aktionen aus.
+    If { cond: Cond, yes: Option<String>, no: Option<String> },
 }
 /// Ein Pinselstrich mit allem, was sein Aussehen bestimmt. Die Farben stehen im Schritt davor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -117,6 +128,20 @@ impl Step {
             Step::Tone { depth, .. } => format!("{} {depth} Bit", t("HDR-Tonung:", "HDR Toning:")),
             Step::Duotone(i) => format!("{} ({})", t("Duplex", "Duotone"), i.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(", ")),
             Step::Spot { name, .. } => format!("{} {name}", t("Volltonfarbe:", "Spot Color:")),
+            Step::Indexed { count, .. } => format!("{} ({count})", t("Indizierte Farben", "Indexed Color")),
+            Step::Bitmap { .. } => "Bitmap".into(),
+            Step::Trap(px) => format!("{} {px} px", t("Überfüllung", "Trapping")),
+            Step::Info(_) => t("Datei-Informationen", "File Info").into(),
+            Step::Fit { w, h, .. } => format!("{} {w} × {h} px", t("Bild einpassen", "Fit Image")),
+            Step::If { cond, yes, no } => {
+                let mut s = format!("{} {}", t("Wenn", "If"), cond.name());
+                for (w, n) in [(t("dann", "then"), yes), (t("sonst", "else"), no)] {
+                    if let Some(n) = n {
+                        s += &format!(", {w} „{n}“");
+                    }
+                }
+                s
+            }
             Step::Profile { assign, name, .. } => format!("{} {name}", if *assign { t("Profil zuweisen:", "Assign Profile:") } else { t("In Profil umwandeln:", "Convert to Profile:") }),
         }
     }
@@ -226,6 +251,8 @@ struct Player {
     uid: u64,
     /// Protokollschritt vor dem laufenden Schritt; daran zeigt sich, ob er etwas bewirkt hat.
     before: u64,
+    /// Wie oft schon eine andere Aktion eingeschoben wurde.
+    jumps: usize,
     colors: ([u8; 4], [u8; 4]),
 }
 
@@ -249,8 +276,19 @@ pub struct BatchSetup {
     pub action: usize,
     pub from: Option<PathBuf>,
     pub to: Option<PathBuf>,
-    pub format: BatchFormat,
+    /// Bei mehreren Formaten bekommt jedes einen eigenen Unterordner.
+    pub formats: Vec<BatchFormat>,
     pub quality: f32,
+    /// Die Aktion auch ausführen, nicht nur umwandeln.
+    pub play: bool,
+    pub fit: Option<[u32; 2]>,
+    pub srgb: bool,
+    pub copyright: String,
+}
+impl Default for BatchSetup {
+    fn default() -> Self {
+        Self { action: 0, from: None, to: None, formats: vec![BatchFormat::Flat(flat::Format::Jpeg)], quality: 90.0, play: true, fit: None, srgb: false, copyright: String::new() }
+    }
 }
 enum Stage {
     Next,
@@ -295,6 +333,13 @@ impl Actions {
             let _ = write_atomic(&d.config.join("actions.json"), &b);
         }
     }
+    /// Fügt einen Schritt in die gewählte Aktion ein.
+    pub fn insert(&mut self, at: usize, step: Step) {
+        if let Some(a) = self.list.get_mut(self.sel) {
+            a.items.insert(at.min(a.items.len()), Item { step, on: true });
+            self.save();
+        }
+    }
     pub fn playing(&self) -> bool {
         self.play.is_some()
     }
@@ -311,14 +356,14 @@ impl Actions {
 }
 
 /// Bilder eines Ordners in Namensfolge, ohne Unterordner.
-fn images(dir: &Path) -> Vec<PathBuf> {
+pub fn images(dir: &Path) -> Vec<PathBuf> {
     let hidden = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && !hidden(p) && io::OPEN_EXT.contains(&io::extension(p).as_str())).collect();
     v.sort();
     v
 }
 /// Freier Dateiname; vorhandene Dateien werden nie überschrieben.
-fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+pub fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let first = with_ext(dir.join(stem), ext);
     if !first.exists() {
         return first;
@@ -376,7 +421,7 @@ impl App {
     }
     pub fn start_play(&mut self, name: String, steps: Vec<Step>, uid: u64) {
         self.actions.said = None;
-        self.actions.play = Some(Player { name, steps, i: 0, uid, before: u64::MAX, colors: (self.fg, self.bg) });
+        self.actions.play = Some(Player { name, steps, i: 0, uid, before: u64::MAX, jumps: 0, colors: (self.fg, self.bg) });
         self.ctx.request_repaint();
     }
     /// Beendet das Abspielen; mit Grund, wenn ein Schritt nicht ging.
@@ -562,6 +607,17 @@ impl App {
             }
             Step::Tone { depth, how } => self.apply_tone(depth, how, None),
             Step::Duotone(inks) => self.apply_duotone(inks),
+            Step::Indexed { src, count, how, amount } => self.to_indexed(src, count, how, amount),
+            Step::Bitmap { dpi, how } => self.to_bitmap(dpi, how),
+            Step::Trap(px) => self.trap(px),
+            Step::Info(i) => {
+                self.edit(&name, |d, _| {
+                    d.info.overwrite(&i);
+                    true
+                });
+            }
+            Step::Fit { w, h, grow } => self.fit_image(w, h, grow),
+            Step::If { cond, yes, no } => self.branch(cond, yes, no),
             Step::Spot { name, color, solidity } => self.apply_spot(None, name, color, solidity),
             Step::Profile { assign, name, intent } => match self.profile_named(&name) {
                 Some(p) => {
@@ -574,6 +630,23 @@ impl App {
         }
     }
 
+    /// Schiebt die passende Aktion vor die übrigen Schritte.
+    fn branch(&mut self, cond: Cond, yes: Option<String>, no: Option<String>) {
+        let Some(holds) = self.d().map(|d| cond.holds(&d.doc, &d.comp)) else { return };
+        let Some(name) = (if holds { yes } else { no }) else { return };
+        let Some(steps) = self.actions.list.iter().find(|a| a.name == name).map(Action::steps) else {
+            self.toast(format!("{} „{name}“.", t("Es gibt keine Aktion namens", "There is no action named")));
+            return;
+        };
+        let Some(p) = &mut self.actions.play else { return };
+        p.jumps += 1;
+        if p.jumps > 100 {
+            self.toast(t("Die Aktionen rufen sich endlos gegenseitig auf.", "The actions call each other endlessly."));
+            return;
+        }
+        p.steps.splice(p.i..p.i, steps);
+    }
+
     // ---- Stapelverarbeitung ----
 
     fn discard(&mut self, uid: u64) {
@@ -582,8 +655,19 @@ impl App {
         }
     }
     pub fn start_batch(&mut self, setup: BatchSetup) {
-        let (Some(a), Some(from)) = (self.actions.list.get(setup.action), &setup.from) else { return };
-        let (steps, files) = (a.steps(), images(from));
+        let Some(from) = &setup.from else { return };
+        let mut steps = vec![];
+        if setup.play {
+            let Some(a) = self.actions.list.get(setup.action) else { return };
+            steps = a.steps();
+        }
+        if let Some([w, h]) = setup.fit {
+            steps.push(Step::Fit { w, h, grow: false });
+        }
+        if !setup.copyright.trim().is_empty() {
+            steps.push(Step::Info(Box::new(FileInfo { copyright: setup.copyright.trim().into(), ..Default::default() })));
+        }
+        let files = images(from);
         self.actions.batch = Some(Batch { setup, steps, files, i: 0, stage: Stage::Next, good: 0, failed: vec![], stop: false });
         self.dialog = Some(Dialog::BatchRun);
         self.ctx.request_repaint();
@@ -629,19 +713,23 @@ impl App {
             Stage::Playing(uid) => {
                 b.stage = Stage::Saving;
                 let stem = b.files[b.i].file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-                let (format, quality) = (b.setup.format, b.setup.quality as u8);
+                let (formats, quality, srgb) = (b.setup.formats.clone(), b.setup.quality as u8, b.setup.srgb);
                 let to = b.setup.to.clone().unwrap_or_default();
                 let Some((doc, comp)) = self.by_uid(uid).map(|d| (d.doc.clone(), d.comp.clone())) else { return };
                 self.spawn(t("Speichere", "Saving"), move || {
-                    let data = match format {
-                        BatchFormat::Psd => psd::encode(&doc, &comp, false).map(|r| r.0),
-                        BatchFormat::Project => project::encode(&doc),
-                        BatchFormat::Flat(f) => {
-                            let (p, color) = comp.output(&doc);
-                            flat::encode(&p, &color, &flat::ExportOptions { format: f, quality, dpi: doc.dpi, ..Default::default() })
-                        }
-                    };
-                    let r = data.and_then(|d| write_atomic(&free_name(&to, &stem, format.ext()), &d));
+                    let r = formats.iter().try_for_each(|format| {
+                        let data = match *format {
+                            BatchFormat::Psd => psd::encode(&doc, &comp, false).map(|r| r.0),
+                            BatchFormat::Project => project::encode(&doc),
+                            BatchFormat::Flat(f) => {
+                                let (p, color) = comp.output(&doc);
+                                flat::encode(&p, &color, &flat::ExportOptions { format: f, quality, dpi: doc.dpi, srgb, info: doc.info.clone(), ..Default::default() })
+                            }
+                        }?;
+                        let dir = if formats.len() > 1 { to.join(format.ext().to_uppercase()) } else { to.clone() };
+                        std::fs::create_dir_all(&dir)?;
+                        write_atomic(&free_name(&dir, &stem, format.ext()), &data)
+                    });
                     Box::new(move |a: &mut App| {
                         a.discard(uid);
                         if let Some(b) = &mut a.actions.batch {
@@ -724,8 +812,10 @@ impl App {
         }
         let mut formats: Vec<(BatchFormat, &str)> = flat::Format::ALL.iter().filter(|f| **f != flat::Format::Ico).map(|f| (BatchFormat::Flat(*f), f.name())).collect();
         formats.extend([(BatchFormat::Psd, "PSD"), (BatchFormat::Project, "PixelFlop")]);
-        row(ui, "Format", &mut |ui| _ = choice(ui, "batch-format", &mut s.format, &formats, 160.0));
-        if s.format == BatchFormat::Flat(flat::Format::Jpeg) {
+        let mut format = s.formats.first().copied().unwrap_or(BatchFormat::Flat(flat::Format::Jpeg));
+        row(ui, "Format", &mut |ui| _ = choice(ui, "batch-format", &mut format, &formats, 160.0));
+        s.formats = vec![format];
+        if format == BatchFormat::Flat(flat::Format::Jpeg) {
             slider(ui, t("Qualität", "Quality"), &mut s.quality, 1.0..=100.0, "");
         }
         let n = s.from.as_ref().map(|d| images(d).len());
@@ -772,6 +862,9 @@ impl App {
                 }
                 if icon_button(ui, Icon::Folder, 24.0, false, t("Aktion auf einen Ordner anwenden", "Apply Action to a Folder")).clicked() {
                     self.run(Cmd::Batch);
+                }
+                if icon_button(ui, Icon::CadSplit, 24.0, false, t("Bedingten Schritt einfügen", "Insert Conditional Step")).clicked() {
+                    self.run(Cmd::X(crate::more::Extra::Condition));
                 }
                 if icon_button(ui, Icon::Open, 24.0, false, t("Aktionen laden", "Load Actions")).clicked() {
                     self.load_actions();
@@ -917,7 +1010,7 @@ impl Batch {
 /// Startwerte für den Dialog, der zuletzt gewählte Ordner bleibt je Sitzung erhalten.
 pub fn batch_dialog(a: &App) -> Dialog {
     let last = a.ctx.data(|d| d.get_temp::<BatchSetup>(Id::unique("last-batch")));
-    let mut s = last.unwrap_or(BatchSetup { action: 0, from: None, to: None, format: BatchFormat::Flat(flat::Format::Jpeg), quality: 90.0 });
+    let mut s = last.unwrap_or_default();
     s.action = a.actions.sel;
     Dialog::Batch(s)
 }

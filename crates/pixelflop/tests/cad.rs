@@ -190,7 +190,7 @@ fn every_command_opens_and_closes() {
     assert!((v - 80.0 * 50.0 * 24.0).abs() < 1e-6);
     use CadCmd::*;
     // `Send` öffnet ein echtes Programm und hat einen eigenen Test mit einem Ersatz dafür.
-    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportSketch, ToImage, Send];
+    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportSketch, ToImage, Send, Link];
     let around = |h: &mut H, c: CadCmd| {
         h.state_mut().cad_run(c);
         h.run_steps(3);
@@ -206,7 +206,8 @@ fn every_command_opens_and_closes() {
         }
         assert!(matches!(h.state().m().unwrap().mode, Mode::Idle), "{c:?} bleibt offen");
         assert!((volume(&h) - v).abs() < 1e-6, "{c:?} hat das Modell verändert");
-        if matches!(c, Persp | Edges | Wire | Origin | Section | PrintCheck) {
+        if matches!(c, Persp | Edges | Wire | Origin | Section | PrintCheck | Mass | Zebra | Bend | Reach | Explode | Quad) {
+            calm(&mut h);
             h.state_mut().cad_run(c);
         }
     }
@@ -946,12 +947,19 @@ fn graphics_card_draws_the_same_picture() {
     assert!(card.runs > 0, "Die Ansicht nutzt die Grafikkarte nicht");
     let k = pixelflop::theme::tk();
     let size = [700, 500];
-    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true)] {
+    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true), (5, true, false, false), (6, false, true, false), (7, true, false, false)] {
         let d = h.state_mut().mm().unwrap();
         let mut s = view::scene(d, &d.design.state(), &k, false);
         s.items[0].tint = vec![(0, [1.0, 0.0, 0.0], 0.6), (3, [0.0, 1.0, 0.0], 0.4)];
         s.items[0].ghost = ghost;
         s.cap = [1.0, 0.6, 0.2];
+        // Textur mit Glanz, danach Zebrastreifen
+        if matches!(n, 5 | 6) {
+            let skin = pixelflop_cad::skin::Skin { grain: if n == 5 { pixelflop_cad::skin::Grain::Wood } else { pixelflop_cad::skin::Grain::Checker }, size: 30.0 };
+            s.items[0].tex = Some((d.tex(&skin, [180, 120, 70]).unwrap(), pixelflop_cad::math::Map::shift([3.0, 0.0, 1.0])));
+            s.items[0].gloss = 0.9;
+        }
+        s.zebra = n == 7;
         if cut {
             s.clip = Some(([0.0, 0.6, 0.8], 9.0));
         }
@@ -959,7 +967,7 @@ fn graphics_card_draws_the_same_picture() {
         let mut c = Camera { persp, ..d.cam };
         c.yaw += n as f64;
         card.load(9, None, &s).unwrap();
-        card.draw(&c, size, &[]).unwrap();
+        card.draw(0, &c, size, &[]).unwrap();
         let (a, b) = (card.read().unwrap(), render(&s, &c, size[0], size[1], 3).rgba);
         assert!(b.chunks(4).filter(|p| p[3] > 0).count() > 20_000);
         let far = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 60).count() as f64 / a.len() as f64;
@@ -971,4 +979,282 @@ fn graphics_card_draws_the_same_picture() {
         }
         assert!(far < 0.004 && mean < 0.8, "Bild {n}: {far:.4} weit daneben, im Mittel {mean:.2}");
     }
+}
+
+/// Tür mit Zapfen in einem Rahmen: zwei Körper, deren Achsen nicht aufeinander liegen.
+fn hinge() -> H {
+    use serde_json::json;
+    scene(json!([
+        boxed([0.0; 3], [80.0, 60.0, 6.0]),
+        {"type": "primitive", "shape": "cylinder", "at": [-30, 0, 6], "size": [10, 10, 10], "op": "join"},
+        boxed([10.0, 50.0, 0.0], [60.0, 16.0, 6.0]),
+        {"type": "primitive", "shape": "cylinder", "at": [-12, 50, 0], "size": [10.4, 10.4, 6], "op": "cut"},
+    ]))
+}
+fn model(h: &H) -> &pixelflop::cad::CadDoc {
+    h.state().m().unwrap()
+}
+#[test]
+fn joints_move_parts_and_studies_play() {
+    let mut h = hinge();
+    assert_eq!(model(&h).design.state().bodies.len(), 2);
+    let v = volume(&h);
+    h.state_mut().cad_run(CadCmd::Joint);
+    calm(&mut h);
+    let Mode::Join(j) = &mut h.state_mut().mm().unwrap().mode else { panic!("Gelenk") };
+    j.keep = false;
+    // Bohrung oben an der Tür, dann der Zapfen
+    click(&mut h, [-12.0 + 5.2, 50.0, 6.0]);
+    let Mode::Join(j) = &model(&h).mode else { panic!("noch offen") };
+    assert!(j.first.is_some());
+    shot(&mut h, "asm-join");
+    click(&mut h, [-30.0, 0.0, 16.0]);
+    calm(&mut h);
+    let a = model(&h).design.model.asm.clone();
+    assert_eq!((a.comps.len(), a.joints.len()), (2, 1));
+    assert!(a.comps.iter().any(|c| c.fixed));
+    let id = a.joints[0].id;
+    assert_eq!(model(&h).sel[0].0, Pick::Joint(id));
+    let place = |h: &H| model(h).world.state.bodies[1].solid.mass().center;
+    let c = place(&h);
+    assert!((c[1]).abs() < 1e-6 && c[2] > 6.0, "{c:?}");
+    shot(&mut h, "asm-joint");
+    // Von Hand um 90° drehen
+    h.state_mut().mm().unwrap().drive(id, 0, 90.0);
+    calm(&mut h);
+    let e = place(&h);
+    assert!((e[0] + 30.0).abs() < 1e-6 && (e[1].abs() - (c[0] + 30.0)).abs() < 1e-6, "{e:?}");
+    assert_eq!(model(&h).design.model.asm.joints[0].value[0].0, "90");
+    assert!((volume(&h) - v).abs() < 1e-6, "Gelenke rechnen das Modell nicht um");
+    // Studie: Marken bei 0 und am Ende, dann abspielen
+    h.state_mut().cad_run(CadCmd::Study);
+    let d = h.state_mut().mm().unwrap();
+    d.drive(id, 0, 0.0);
+    let end = d.design.model.asm.study.len;
+    d.film_to(end);
+    d.drive(id, 0, 120.0);
+    d.film_to(end / 2.0);
+    assert!((d.world.pose.values[&id][0] - 60.0).abs() < 1.0, "{:?}", d.world.pose.values);
+    calm(&mut h);
+    shot(&mut h, "asm-study");
+    h.state_mut().film_play();
+    calm(&mut h);
+    for _ in 0..3 {
+        h.step();
+    }
+    let f = model(&h).film.as_ref().unwrap();
+    assert!(f.since.is_some() && (f.t - end / 2.0).abs() > 0.1, "{:?} {}", f.since, f.t);
+    // Ausgabe als bewegtes Bild
+    let p = std::env::temp_dir().join(format!("pixelflop-cad-{}", std::process::id())).join("studie.gif");
+    let ask = pixelflop::cad::assembly::FilmAsk { size: [160, 120], fps: 4, ..Default::default() };
+    pixelflop::cad::assembly::film_write(model(&h).twin(), &ask, &p, "").unwrap();
+    let n = pixelflop_core::anim::decode(&std::fs::read(&p).unwrap()).unwrap().layers.len();
+    assert_eq!(n, (end * 4.0) as usize);
+    h.state_mut().cad_run(CadCmd::Study);
+    assert!((place(&h)[1] - e[1]).abs() < 1e-6, "Nach der Studie gilt wieder die gestellte Lage");
+    // Löschen lässt die Körper stehen
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Joint(id), [0.0; 3])];
+    key(&mut h, Key::Delete);
+    assert!(model(&h).design.model.asm.joints.is_empty() && model(&h).design.state().bodies.len() == 2);
+    key(&mut h, Key::Escape);
+}
+
+#[test]
+fn components_copy_explode_and_make_a_parts_list() {
+    let mut h = hinge();
+    let b = model(&h).design.state().bodies[1].id;
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Body(b), [0.0; 3])];
+    h.state_mut().cad_run(CadCmd::CompCopy);
+    h.state_mut().cad_run(CadCmd::CompCopy);
+    calm(&mut h);
+    let d = model(&h);
+    assert_eq!((d.design.model.asm.comps.len(), d.world.state.bodies.len(), d.design.state().bodies.len()), (3, 4, 2));
+    let l = pixelflop::cad::assembly::parts_list(d);
+    assert_eq!(l.iter().map(|l| l.count).collect::<Vec<_>>().iter().sum::<usize>(), 4);
+    assert!(l.iter().any(|l| l.count == 3));
+    h.state_mut().cad_run(CadCmd::PartList);
+    h.run_steps(2);
+    h.get_by_label("Nummern in der Ansicht zeigen").click();
+    shot(&mut h, "asm-parts");
+    key(&mut h, Key::Escape);
+    // Auseinanderziehen ändert nur die Ansicht
+    let far = |h: &H| pixelflop_cad::math::len(model(h).extent().size());
+    let was = far(&h);
+    h.state_mut().cad_run(CadCmd::Explode);
+    calm(&mut h);
+    assert!(far(&h) > was * 1.1);
+    shot(&mut h, "asm-explode");
+    // Eine Fläche der Kopie steht für die am Vorbild
+    let copy = model(&h).world.state.bodies.last().unwrap().id;
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Face(copy, 0), [0.0; 3])];
+    h.state_mut().cad_run(CadCmd::PushPull);
+    h.run_steps(2);
+    assert!(model(&h).flat());
+    key(&mut h, Key::Escape);
+    h.state_mut().cad_run(CadCmd::Explode);
+    calm(&mut h);
+    assert!((far(&h) - was).abs() < 1e-6);
+    // Sichern, laden, alles noch da
+    let d = model(&h);
+    let (m, past) = pixelflop_cad::io::load_all(&pixelflop_cad::io::save_all(&d.design.model, None, &d.past).unwrap()).unwrap();
+    assert_eq!((m.asm.comps.len(), past.len()), (3, d.past.len()));
+}
+
+#[test]
+fn variants_links_and_history() {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("pixelflop-cad-{}", std::process::id()));
+    let mut h = scene(json!([]));
+    let d = h.state_mut().mm().unwrap();
+    d.design.edit("x", |m| m.params.push(serde_json::from_value(json!({"name": "breite", "expr": "20"})).unwrap()));
+    d.touch();
+    add(&mut h, json!([{"type": "primitive", "shape": "box", "at": [0, 0, 0], "size": ["breite", 10, 10], "op": "new"}]));
+    h.state_mut().cad_run(CadCmd::Variants);
+    h.run_steps(2);
+    h.get_by_label("Variante hinzufügen").click();
+    h.run_steps(3);
+    h.get_by_label("Variante hinzufügen").click();
+    h.run_steps(3);
+    let d = h.state_mut().mm().unwrap();
+    d.edit_params("x", |m| {
+        m.variants[1].values.insert("breite".into(), "50".into());
+        m.use_variant(1);
+    });
+    shot(&mut h, "asm-variants");
+    assert!((volume(&h) - 5000.0).abs() < 1e-6);
+    key(&mut h, Key::Escape);
+    let out = dir.join("varianten");
+    std::fs::create_dir_all(&out).unwrap();
+    assert_eq!(pixelflop::cad::assembly::variants_write(&model(&h).design.model, "Leiste", &out, "stl").unwrap(), 2);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+
+    // Verknüpfte Datei: folgt der Datei, sobald die sich ändert
+    let part = dir.join("teil.stl");
+    let write = |w: f64| {
+        let mut m = pixelflop_cad::model::Design::default();
+        m.add("x", serde_json::from_value(boxed([0.0; 3], [w, 10.0, 10.0])).unwrap()).unwrap();
+        let solid = m.state().bodies[0].solid.clone();
+        std::fs::write(&part, pixelflop_cad::io::write(&[pixelflop_cad::io::Part { name: "a".into(), solid, color: [9; 3] }], "stl").unwrap()).unwrap();
+    };
+    write(10.0);
+    let v = volume(&h);
+    h.state_mut().cad_link(&part);
+    calm(&mut h);
+    assert!((volume(&h) - v - 1000.0).abs() < 1e-3);
+    shot(&mut h, "asm-link");
+    write(30.0);
+    h.state_mut().cad_links(true);
+    calm(&mut h);
+    assert!((volume(&h) - v - 3000.0).abs() < 1e-3, "{}", volume(&h));
+    std::fs::remove_file(&part).unwrap();
+    h.state_mut().cad_links(true);
+    assert!((volume(&h) - v - 3000.0).abs() < 1e-3);
+
+    // Verlauf: Stand festhalten, ändern, vergleichen, zurückholen
+    h.state_mut().cad_run(CadCmd::History);
+    h.run_steps(2);
+    h.get_by_label("Name für diesen Stand").click();
+    h.run_steps(2);
+    typed(&mut h, "Erster");
+    h.get_by_label("Stand festhalten").click();
+    h.run_steps(3);
+    assert_eq!(model(&h).past.len(), 1);
+    shot(&mut h, "asm-history");
+    key(&mut h, Key::Escape);
+    let v = volume(&h);
+    add(&mut h, json!([{"type": "primitive", "shape": "cylinder", "at": [0, 0, 10], "size": [6, 10, 0], "op": "new"}]));
+    h.state_mut().compare_done(pixelflop::cad::looks::With::Past(0));
+    calm(&mut h);
+    let x = model(&h).diff.as_ref().expect("Vergleich");
+    assert!((x.sizes[0] - 282.7).abs() < 5.0 && x.sizes[1].abs() < 1.0, "{:?}", x.sizes);
+    assert_eq!(x.steps.len(), 1);
+    shot(&mut h, "asm-compare");
+    key(&mut h, Key::Escape);
+    assert!(model(&h).diff.is_none());
+    let m = model(&h).past[0].model.clone();
+    h.state_mut().mm().unwrap().restore(m);
+    assert!((volume(&h) - v).abs() < 1e-6);
+}
+
+#[test]
+fn finishes_views_and_probes() {
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let b = model(&h).design.state().bodies[0].id;
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Body(b), [0.0; 3])];
+    let d = h.state_mut().mm().unwrap();
+    d.design.edit("x", |m| {
+        let l = m.look_mut(b);
+        l.skin = Some(pixelflop_cad::skin::Skin { grain: pixelflop_cad::skin::Grain::Wood, size: 40.0 });
+        l.gloss = Some(0.7);
+    });
+    d.touch();
+    h.state_mut().cad.unfold = Some(0);
+    shot(&mut h, "look-wood");
+    // Eigenes Bild als Textur
+    let mut img = pixelflop_core::buffer::PixelBuf::new(8, 8);
+    (0..8).for_each(|i| img.set(i, i, [255, 0, 0, 255]));
+    h.state_mut().skin_image(&[b], &img);
+    calm(&mut h);
+    assert!(matches!(model(&h).look(b).unwrap().skin.as_ref().unwrap().grain, pixelflop_cad::skin::Grain::Image(_)));
+    // Ansicht merken, verdrehen, zurückholen
+    let cam = model(&h).cam;
+    h.state_mut().cad_run(CadCmd::SaveView);
+    h.run_steps(2);
+    key(&mut h, Key::Enter);
+    assert_eq!(model(&h).design.model.views.len(), 1);
+    h.state_mut().cad_run(CadCmd::Top);
+    calm(&mut h);
+    assert!((model(&h).cam.pitch - cam.pitch).abs() > 0.1);
+    h.get_by_label("Ansicht 1").click();
+    calm(&mut h);
+    assert!((model(&h).cam.pitch - cam.pitch).abs() < 1e-6);
+    // Vier Ansichten; Klicks gelten der unter der Maus
+    h.state_mut().cad_run(CadCmd::Quad);
+    shot(&mut h, "look-quad");
+    let r = h.state().ui.canvas.unwrap();
+    h.event(Event::PointerMoved(r.max + vec2(80.0, -80.0)));
+    h.run_steps(3);
+    assert_eq!(model(&h).quad.as_ref().unwrap().at, 1);
+    h.state_mut().cad_run(CadCmd::Quad);
+    h.state_mut().cad_run(CadCmd::Home);
+    calm(&mut h);
+    // Prüfungen
+    for (c, n) in [(CadCmd::Bend, "look-bend"), (CadCmd::Reach, "look-reach"), (CadCmd::Zebra, "look-zebra"), (CadCmd::Mass, "look-mass")] {
+        h.state_mut().mm().unwrap().sel.clear();
+        h.state_mut().cad_run(c);
+        shot(&mut h, n);
+        assert_eq!(model(&h).probe.is_some(), matches!(c, CadCmd::Bend | CadCmd::Reach), "{c:?}");
+        h.state_mut().cad_run(c);
+        calm(&mut h);
+    }
+    // Kantenzug und gleiche Kanten, dann als Auswahlsatz
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Edge(b, 0), [0.0; 3])];
+    h.state_mut().cad_run(CadCmd::Alike);
+    let n = model(&h).sel.len();
+    assert!(n > 1);
+    h.state_mut().cad_run(CadCmd::KeepSet);
+    h.run_steps(2);
+    key(&mut h, Key::Enter);
+    h.state_mut().mm().unwrap().sel.clear();
+    h.run_steps(2);
+    h.get_by_label("Auswahl 1").click();
+    h.run_steps(3);
+    assert_eq!(model(&h).sel.len(), n + 1);
+    shot(&mut h, "look-set");
+    // Rendern: Vorschau im Fenster, dann als neues Bild
+    h.state_mut().cad_run(CadCmd::Render);
+    for _ in 0..200 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    shot(&mut h, "look-render");
+    let shot = pixelflop_cad::trace::Shot { w: 160, h: 120, rays: 4, ..Default::default() };
+    h.state_mut().cad.shot = shot.clone();
+    key(&mut h, Key::Escape);
+    let docs = h.state().docs.len();
+    h.state_mut().cad_ask_done(pixelflop::cad::looks::CadAsk::Render(Box::new(pixelflop::cad::looks::RenderAsk::new(shot))));
+    calm(&mut h);
+    assert_eq!(h.state().docs.len(), docs + 1);
+    assert_eq!((h.state().docs[docs].doc.width, h.state().docs[docs].doc.height), (160, 120));
 }

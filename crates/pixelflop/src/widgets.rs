@@ -113,6 +113,26 @@ pub fn checker(p: &Painter, r: Rect, cell: f32) {
     }
 }
 
+/// Schachbrett in einem beliebig gedrehten Viereck.
+pub fn checker_quad(p: &Painter, q: [Pos2; 4], cell: f32) {
+    let k = tk();
+    let id = Id::unique(("checker", k.check1, k.check2));
+    let tex = p.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let o = TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::NEAREST };
+        let t = p.ctx().load_texture("checker", ColorImage::new([2, 2], vec![k.check1, k.check2, k.check2, k.check1]), o);
+        p.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    let mut m = Mesh::with_texture(tex.id());
+    for c in q {
+        let u = (c - q[0]) / (cell * 2.0);
+        m.vertices.push(epaint::Vertex { pos: c, uv: pos2(u.x, u.y), color: Color32::WHITE });
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(m);
+}
+
 pub fn c32(c: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
 }

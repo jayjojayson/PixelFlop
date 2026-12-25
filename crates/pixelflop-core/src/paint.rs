@@ -189,6 +189,33 @@ pub enum PaintKind {
     BackgroundEraser { tolerance: f32, sample: Sampling, contiguous: bool, protect: Option<[f32; 3]> },
     /// Verformt das Bild unter dem Pinsel.
     Liquify(Liquify),
+    /// Malt einen früheren Zustand mit vielen kleinen Strichen neu.
+    ArtHistory { source: Arc<PixelBuf>, set: Art },
+}
+/// Einstellungen des Kunstprotokollpinsels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Art {
+    pub style: ArtStyle,
+    /// Umkreis der Striche in Pixeln
+    pub area: f32,
+    /// Bis zu diesem Farbabstand (0 bis 1) bleibt das Bild, wie es ist.
+    pub tolerance: f32,
+}
+impl Default for Art {
+    fn default() -> Self {
+        Self { style: ArtStyle::Medium, area: 50.0, tolerance: 0.0 }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArtStyle {
+    Short,
+    #[default]
+    Medium,
+    Long,
+    Dab,
+    Curl,
+    LongCurl,
 }
 /// Was der Verflüssigen-Pinsel tut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,19 +246,25 @@ pub struct Mirror {
     c: [f32; 2],
     angle: f32,
     flip: bool,
+    /// Danach um diese Strecke versetzt.
+    shift: [f32; 2],
 }
 impl Mirror {
+    /// Die acht Nachbarn einer Kachel: Striche über den Rand kommen gegenüber wieder herein.
+    pub fn around(w: f32, h: f32) -> Vec<Mirror> {
+        (0..9).filter(|i| *i != 4).map(|i| Mirror { c: [0.0; 2], angle: 0.0, flip: false, shift: [(i % 3 - 1) as f32 * w, (i / 3 - 1) as f32 * h] }).collect()
+    }
     fn at(&self, p: [f32; 2]) -> [f32; 2] {
         let (x, y) = (p[0] - self.c[0], if self.flip { self.c[1] - p[1] } else { p[1] - self.c[1] });
         let (s, k) = self.angle.sin_cos();
-        [self.c[0] + x * k - y * s, self.c[1] + x * s + y * k]
+        [self.c[0] + x * k - y * s + self.shift[0], self.c[1] + x * s + y * k + self.shift[1]]
     }
 }
 impl Symmetry {
     /// Alle zusätzlichen Abbilder eines Tupfers, `c` ist der Mittelpunkt.
     pub fn mirrors(self, c: [f32; 2]) -> Vec<Mirror> {
         use std::f32::consts::{PI, TAU};
-        let m = |angle: f32, flip: bool| Mirror { c, angle, flip };
+        let m = |angle: f32, flip: bool| Mirror { c, angle, flip, shift: [0.0; 2] };
         match self {
             Symmetry::Off => vec![],
             Symmetry::Horizontal => vec![m(0.0, true)],
@@ -300,7 +333,7 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn new(kind: PaintKind, brush: Brush, color: impl Into<Tint>, base: Arc<PixelBuf>) -> Self {
-        let n = if matches!(kind, PaintKind::Blur | PaintKind::Sharpen | PaintKind::Smudge | PaintKind::Mixer { .. } | PaintKind::Liquify(_)) { 0 } else { base.w as usize * base.h as usize };
+        let n = if matches!(kind, PaintKind::Blur | PaintKind::Sharpen | PaintKind::Smudge | PaintKind::Mixer { .. } | PaintKind::Liquify(_) | PaintKind::ArtHistory { .. }) { 0 } else { base.w as usize * base.h as usize };
         let field = if matches!(kind, PaintKind::Liquify(_)) { vec![[0.0; 2]; base.w as usize * base.h as usize] } else { vec![] };
         let color = color.into();
         Self {
@@ -505,6 +538,10 @@ impl Stroke {
             PaintKind::Blur | PaintKind::Sharpen => self.focus_dab(buf, area, &shape, flow),
             PaintKind::Smudge => self.smudge_dab(buf, c, r, &shape, flow),
             PaintKind::Liquify(k) => return self.liquify_dab(buf, area, c, r, &shape, flow, k),
+            PaintKind::ArtHistory { ref source, set } => {
+                let source = source.clone();
+                return self.art_dab(buf, &source, set, c, r, flow, hard);
+            }
             PaintKind::Mixer { wet, load, mix } => self.mixer_dab(buf, c, &shape, flow, [wet, load, mix]),
             PaintKind::BackgroundEraser { tolerance, sample, contiguous, protect } => self.background_dab(area, c, &shape, flow, tolerance, sample, contiguous, protect),
             _ => {
@@ -880,6 +917,83 @@ impl Stroke {
                 b.put(x, y, [v, v, v, o[3].min(255.0)]);
             }
         }
+    }
+
+    /// Setzt um `c` herum Striche in den Farben der Quelle. Wohin sie laufen, geben deren Kanten vor.
+    #[allow(clippy::too_many_arguments)]
+    fn art_dab(&mut self, buf: &mut PixelBuf, source: &PixelBuf, set: Art, c: [f32; 2], r: f32, flow: f32, hard: f32) -> IRect {
+        let n = self.count;
+        let (len, curl, many) = match set.style {
+            ArtStyle::Short => (2.5, 0.05, 3),
+            ArtStyle::Medium => (5.0, 0.08, 3),
+            ArtStyle::Long => (10.0, 0.06, 2),
+            ArtStyle::Dab => (0.0, 0.0, 4),
+            ArtStyle::Curl => (6.0, 0.32, 2),
+            ArtStyle::LongCurl => (12.0, 0.24, 2),
+        };
+        let mut done = IRect::EMPTY;
+        for i in 0..many {
+            let s = 40 + i as u32 * 7;
+            let (a, d) = (rnd(n, i, s) * std::f32::consts::TAU, rnd(n, i, s + 1).sqrt() * set.area / 2.0);
+            let mut p = [c[0] + a.cos() * d, c[1] + a.sin() * d];
+            let (x, y) = (p[0].floor() as i32, p[1].floor() as i32);
+            if !source.rect().contains(x, y) {
+                continue;
+            }
+            let (ink, black) = (source.px(x, y), source.black(x, y));
+            let now = buf.px(x, y);
+            let far = (0..3).map(|k| (ink[k] - now[k]).powi(2)).sum::<f32>().sqrt() / 441.7;
+            if ink[3] <= 0.0 || now[3] > 0.0 && far < set.tolerance {
+                continue;
+            }
+            // Striche folgen den Kanten; in glatten Flächen laufen sie frei.
+            let l = |dx: i32, dy: i32| lumaf(source.px_clamped(x + dx * 3, y + dy * 3));
+            let (gx, gy) = (l(1, 0) - l(-1, 0), l(0, 1) - l(0, -1));
+            let free = rnd(n, i, s + 2) * std::f32::consts::TAU;
+            let mut turn = if gx.hypot(gy) > 6.0 { gx.atan2(-gy) + (rnd(n, i, s + 3) - 0.5) * 0.6 } else { free };
+            let bend = (rnd(n, i, s + 4) - 0.5) * 2.0 * curl;
+            let steps = (len * 2.0) as i32 + 1;
+            let mut path = vec![p];
+            for _ in 1..steps {
+                turn += bend;
+                p = [p[0] + turn.cos() * r * 0.5, p[1] + turn.sin() * r * 0.5];
+                path.push(p);
+            }
+            let e = r + 1.5;
+            let b = path.iter().fold(IRect::EMPTY, |b, p| b.union(&IRect::new((p[0] - e).floor() as i32, (p[1] - e).floor() as i32, (p[0] + e).ceil() as i32, (p[1] + e).ceil() as i32))).intersect(&buf.rect());
+            if b.is_empty() {
+                continue;
+            }
+            // Ein Strich deckt überall gleich, deshalb zählt je Stelle nur der stärkste Tupfer.
+            let w = b.w() as usize;
+            let mut cover = vec![0f32; w * b.h() as usize];
+            for (k, p) in path.iter().enumerate() {
+                let t = k as f32 / steps as f32;
+                let form = Form::new(*p, (r * (1.0 - 0.45 * t)).max(0.5), 0.0, 1.0, hard, false, &self.tip);
+                let q = IRect::new((p[0] - e).floor() as i32, (p[1] - e).floor() as i32, (p[0] + e).ceil() as i32, (p[1] + e).ceil() as i32).intersect(&b);
+                for y in q.y0..q.y1 {
+                    for x in q.x0..q.x1 {
+                        let v = &mut cover[(y - b.y0) as usize * w + (x - b.x0) as usize];
+                        *v = v.max(form.at(x, y));
+                    }
+                }
+            }
+            let ink = [ink[0], ink[1], ink[2], 255.0];
+            for y in b.y0..b.y1 {
+                for x in b.x0..b.x1 {
+                    let s = self.selection.as_ref().map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
+                    let a = cover[(y - b.y0) as usize * w + (x - b.x0) as usize] * flow * self.brush.opacity * s * self.grain_at(x, y);
+                    if a > 0.0 {
+                        buf.put(x, y, paint_over(buf.px(x, y), ink, a, self.lock_alpha));
+                        if let Some(k) = &mut buf.k {
+                            k.put(x, y, paint_over(k.px(x, y), [black, black, black, 255.0], a, self.lock_alpha));
+                        }
+                    }
+                }
+            }
+            done = done.union(&b);
+        }
+        done
     }
 
     #[allow(clippy::too_many_arguments)]

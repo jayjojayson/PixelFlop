@@ -497,6 +497,13 @@ impl Solid {
         }
         s
     }
+    /// Starr bewegt. Kanten und Normalen wandern mit, statt neu gesucht zu werden.
+    pub fn moved(&self, m: &Map) -> Solid {
+        let s = self.mapped(m, |n| n);
+        _ = s.edges.set(self.edges().to_vec());
+        _ = s.normals.set(self.normals().iter().map(|n| n.map(|n| m.dir(n))).collect());
+        s
+    }
     /// Zusammenhängende Teile.
     pub fn parts(&self) -> usize {
         self.manifold().map_or(0, |m| m.decompose().len())

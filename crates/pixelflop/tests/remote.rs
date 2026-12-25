@@ -209,3 +209,50 @@ fn builds_a_model_over_mcp() {
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!((0..3).all(|i| v[i]["size"] == json!([80.0, 30.0, 23.0])), "{v}");
 }
+
+#[test]
+fn builds_an_assembly_over_mcp() {
+    let d = dir().join("asm");
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({"name": "Hebel"}))["model"].clone();
+    ok(&mut s, "set_parameter", json!({"model": m, "name": "lang", "value": "60"}));
+    for f in [
+        json!({"type": "primitive", "shape": "box", "at": [0, 0, 0], "size": [80, 60, 6]}),
+        json!({"type": "primitive", "shape": "cylinder", "at": [-30, 0, 6], "size": [10, 10, 0], "op": "join"}),
+        json!({"type": "primitive", "shape": "box", "at": [10, 50, 0], "size": ["lang", 16, 6]}),
+        json!({"type": "primitive", "shape": "cylinder", "at": [-12, 50, 0], "size": [10.4, 6, 0], "op": "cut"}),
+    ] {
+        ok(&mut s, "add_feature", json!({"model": m, "feature": f}));
+    }
+    let v = ok(&mut s, "describe_model", json!({"model": m}));
+    let (a, b) = (v["bodies"][0]["body"].clone(), v["bodies"][1]["body"].clone());
+    let args = json!({"model": m, "way": "turn", "moving": {"body": b, "edge": [-6.8, 50, 6]}, "against": {"body": a, "face": [-30, 0, 16]}, "name": "Achse"});
+    let v = ok(&mut s, "add_joint", args);
+    let j = &v["joints"][0];
+    assert_eq!((v["components"].as_array().unwrap().len(), &j["name"], &j["type"]), (2, &json!("Achse"), &json!("turn")), "{v}");
+    let id = j["joint"].clone();
+    let v = ok(&mut s, "set_joint", json!({"model": m, "joint": id, "values": [45], "min": [0], "max": [90]}));
+    assert_eq!((&v["joints"][0]["values"], &v["joints"][0]["error"]), (&json!([45.0]), &Value::Null), "{v}");
+    assert_eq!(call(&mut s, "set_joint", json!({"model": m, "joint": id, "follow": id}))["isError"], true);
+    let c = v["joints"][0]["moving"].clone();
+    let v = ok(&mut s, "set_component", json!({"model": m, "copy_of": c, "name": "Zweiter", "position": [0, 90, "lang / 2"]}));
+    assert_eq!(v["components"].as_array().unwrap().len(), 3);
+    let v = ok(&mut s, "parts_list", json!({"model": m}));
+    assert_eq!(v["parts"].as_array().unwrap().iter().map(|p| p["quantity"].as_u64().unwrap()).sum::<u64>(), 3, "{v}");
+    ok(&mut s, "set_variant", json!({"model": m, "name": "kurz", "values": {"lang": 40}, "use": true}));
+    let v = ok(&mut s, "describe_model", json!({"model": m}));
+    assert_eq!((&v["parameters"][0]["value"], &v["variants"][0]["current"]), (&json!(40.0), &json!(true)), "{v}");
+    ok(&mut s, "set_body", json!({"model": m, "body": b, "texture": "wood", "gloss": 0.6}));
+    let r = call(&mut s, "render_model", json!({"model": m, "view": "iso", "pixels": [120, 90], "quality": 4}));
+    assert_eq!(r["content"][0]["type"], "image", "{r}");
+    let p = d.join("hebel.gif");
+    ok(&mut s, "save_animation", json!({"model": m, "path": p, "keys": [{"joint": id, "time": 0, "values": [0]}, {"joint": id, "time": 1, "values": [90]}], "fps": 4, "pixels": [96, 64]}));
+    assert!(std::fs::read(&p).unwrap().starts_with(b"GIF8"));
+    assert_eq!(call(&mut s, "save_animation", json!({"model": m, "path": p}))["isError"], true);
+    // Erst nach dem Sichern und Laden zeigt sich, ob alles in der Datei steht.
+    let p = d.join("hebel.pixelflop3d");
+    ok(&mut s, "save_model", json!({"model": m, "path": p}));
+    let v = ok(&mut s, "open_model", json!({"path": p}));
+    assert_eq!((v["components"].as_array().unwrap().len(), v["joints"].as_array().unwrap().len(), v["variants"].as_array().unwrap().len()), (3, 1, 1));
+}

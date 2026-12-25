@@ -530,6 +530,9 @@ pub struct ColorSetup {
     /// Druckfarben im Duplexmodus.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub duo: Vec<DuoInk>,
+    /// Bitmap und indizierte Farben: Nur diese Farben sind erlaubt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<crate::palette::Table>,
     /// 32 Bit: Werte über Weiß bleiben erhalten.
     #[serde(skip)]
     pub hdr: bool,
@@ -785,6 +788,56 @@ pub struct Proof {
     pub gamut: bool,
     /// Helligkeit der Anzeige bei 32 Bit, in Blendenstufen.
     pub exposure: f32,
+    pub vision: Vision,
+}
+
+/// Farbsehen, das die Ansicht nachstellt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Vision {
+    #[default]
+    Normal,
+    /// Rotblind.
+    Protan,
+    /// Grünblind.
+    Deutan,
+    /// Blaublind.
+    Tritan,
+    /// Farbenblind.
+    Mono,
+}
+impl Vision {
+    pub const ALL: [Vision; 4] = [Vision::Protan, Vision::Deutan, Vision::Tritan, Vision::Mono];
+    pub fn name(self, de: bool) -> &'static str {
+        let (d, e) = match self {
+            Vision::Normal => ("Normales Farbsehen", "Normal Color Vision"),
+            Vision::Protan => ("Rotblind (Protanopie)", "Red-Blind (Protanopia)"),
+            Vision::Deutan => ("Grünblind (Deuteranopie)", "Green-Blind (Deuteranopia)"),
+            Vision::Tritan => ("Blaublind (Tritanopie)", "Blue-Blind (Tritanopia)"),
+            Vision::Mono => ("Farbenblind (Achromatopsie)", "Color-Blind (Achromatopsia)"),
+        };
+        if de { d } else { e }
+    }
+    /// Matrix auf lineare sRGB-Werte, nach dem Modell von Machado, Oliveira und Fernandes (2009).
+    fn matrix(self) -> Option<[[f32; 3]; 3]> {
+        Some(match self {
+            Vision::Normal => return None,
+            Vision::Protan => [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+            Vision::Deutan => [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+            Vision::Tritan => [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]],
+            Vision::Mono => [[0.2126, 0.7152, 0.0722]; 3],
+        })
+    }
+    /// Stellt ein 8-Bit-Bild in sRGB so dar, wie es mit diesem Farbsehen wirkt.
+    pub fn show(self, b: &mut PixelBuf) {
+        let Some(m) = self.matrix() else { return };
+        let lin: Vec<f32> = (0..256).map(|v| decode_srgb(v as f32 / 255.0)).collect();
+        b.data.par_chunks_mut(4).for_each(|c| {
+            let l = [lin[c[0] as usize], lin[c[1] as usize], lin[c[2] as usize]];
+            for (o, r) in c.iter_mut().zip(m) {
+                *o = (encode_srgb((r[0] * l[0] + r[1] * l[1] + r[2] * l[2]).clamp(0.0, 1.0)) * 255.0).round() as u8;
+            }
+        });
+    }
 }
 
 /// Lab-Werte einer sRGB-Farbe, um Abweichungen zu messen.
@@ -811,7 +864,15 @@ pub fn to_srgb(b: PixelBuf, setup: &ColorSetup) -> PixelBuf {
 
 /// Übersetzt Dokumentwerte in 8-Bit-sRGB für den Bildschirm.
 pub fn to_screen(b: PixelBuf, setup: &ColorSetup, proof: &Proof) -> PixelBuf {
-    let direct = |b: PixelBuf| {
+    let mut o = proofed(b, setup, proof);
+    proof.vision.show(&mut o);
+    o
+}
+fn proofed(b: PixelBuf, setup: &ColorSetup, proof: &Proof) -> PixelBuf {
+    let direct = |mut b: PixelBuf| {
+        if let Some(t) = &setup.table {
+            t.snap(&mut b);
+        }
         let mut o = to_srgb(b, setup);
         if o.fl.is_some() && proof.exposure != 0.0 {
             let k = 2f32.powf(proof.exposure);

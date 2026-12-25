@@ -87,6 +87,13 @@ fn texts() -> Texts {
     for (d, e) in both(&|| CadCmd::ALL.iter().flat_map(|x| [x.name().into(), x.tip().into()]).collect()) {
         add(&d, &e);
     }
+    for (d, e) in both(&|| (0..color::Vision::ALL.len()).map(|i| Extra::Vision(i).name().into()).collect()) {
+        add(&d, &e);
+    }
+    pixelflop_cad::asm::Way::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
+    pixelflop_cad::skin::Grain::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
+    add(pixelflop_cad::skin::Grain::Image(0).name(true), pixelflop_cad::skin::Grain::Image(0).name(false));
+    pixelflop_cad::trace::Env::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     pixelflop_core::figures::all().iter().for_each(|x| add(x.de, x.en));
     pixelflop_cad::model::Kind::NAMES.iter().for_each(|x| add(x.1, x.2));
     pixelflop_cad::model::MATERIALS.iter().for_each(|x| add(x.0, x.1));

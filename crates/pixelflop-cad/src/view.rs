@@ -1,6 +1,7 @@
 //! Zeichnet Körper und Linien in ein Bild, ohne Grafikkarte: für die Ansicht, zum Treffen mit der Maus und für Vorschaubilder.
 
 use crate::math::*;
+use crate::skin::Tex;
 use crate::solid::Solid;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -104,6 +105,26 @@ pub struct Item {
     pub paint: Option<Arc<Vec<[u8; 4]>>>,
     /// Durchscheinend.
     pub ghost: bool,
+    /// Textur und die Lage des Körpers zurück zu der, in der sie auf ihm liegt.
+    pub tex: Option<(Arc<Tex>, Map)>,
+    /// Glanz, 0 bis 1.
+    pub gloss: f32,
+}
+impl Item {
+    pub fn new(solid: Arc<Solid>, color: [f32; 3]) -> Item {
+        Item { solid, color, tint: vec![], paint: None, ghost: false, tex: None, gloss: 0.42 }
+    }
+}
+/// Glanzlicht der Ansicht: Schärfe und Stärke.
+pub fn glint(gloss: f32) -> (f32, f32) {
+    let g = gloss.clamp(0.0, 1.0);
+    (4.0 + 250.0 * g * g, 0.38 * g)
+}
+/// Streifen für die Prüfung mit Zebramuster: hell oder dunkel je nach gespiegelter Richtung.
+pub fn zebra(n: V3, back: V3) -> f32 {
+    let r = sub(mul(n, 2.0 * dot(n, back)), back);
+    let a = (r[2] + 0.25 * r[0]).clamp(-1.0, 1.0).asin() * 14.0;
+    ((a.sin() * 6.0 + 0.5).clamp(0.0, 1.0) * 0.92 + 0.04) as f32
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Line {
@@ -123,6 +144,8 @@ pub struct Scene {
     pub cap: [f32; 3],
     /// Körper weglassen und nur Linien zeigen.
     pub wire: bool,
+    /// Spiegelnde Streifen statt Farben, um Übergänge zu beurteilen.
+    pub zebra: bool,
 }
 
 /// Fertiges Bild mit vormultiplizierter Deckkraft, dazu Tiefe und getroffenes Dreieck je Bildpunkt.
@@ -322,6 +345,13 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
                 unit(add(add(mul(ns[0], 1.0 - v - w), mul(ns[1], v)), mul(ns[2], w)))
             };
             let mut c = item.color;
+            if let Some((tex, back)) = &item.tex {
+                let (o, d) = cam.ray([x as f64 + 0.5, y as f64 + 0.5], fw as f64, fh as f64);
+                let q = s.tri(t);
+                let m = s.tri_normal(t);
+                let k = dot(sub(q[0], o), m) / dot(d, m);
+                c = tex.color(back.at(if k.is_finite() { mad(o, d, k) } else { q[0] }), back.dir(n));
+            }
             if let Some(p) = item.paint.as_ref().and_then(|p| p.get(t)).filter(|p| p[3] > 0) {
                 c = [p[0], p[1], p[2]].map(|v| v as f32 / 255.0);
             }
@@ -331,7 +361,11 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
             let key = dot(n, light).max(0.0) as f32;
             let sky = (0.5 + 0.5 * n[2]) as f32;
             let rim = dot(n, b).max(0.0) as f32;
-            let glint = (dot(n, half).max(0.0) as f32).powi(48) * 0.16;
+            if scene.zebra {
+                c = [zebra(n, b); 3];
+            }
+            let (sharp, strong) = glint(item.gloss);
+            let glint = (dot(n, half).max(0.0) as f32).powf(sharp) * strong;
             let k = 0.26 + 0.14 * sky + 0.16 * rim + 0.52 * key;
             *px = [c[0] * k + glint, c[1] * k + glint, c[2] * k + glint, 1.0];
         }
@@ -574,7 +608,7 @@ mod tests {
     #[test]
     fn picks_and_section() {
         let s = Arc::new(primitive(Prim::Box, [20.0, 20.0, 20.0], &Frame::XY, 1).unwrap());
-        let item = || Item { solid: s.clone(), color: [0.5; 3], tint: vec![], paint: None, ghost: false };
+        let item = || Item::new(s.clone(), [0.5; 3]);
         for persp in [false, true] {
             let mut c = Camera { persp, ..Default::default() };
             c.face(&Frame::XY.shifted(20.0));

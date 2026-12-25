@@ -178,6 +178,39 @@ impl App {
                 ui.painter().text(r.left_center() + vec2(78.0, 0.0), Align2::LEFT_CENTER, v, FontId::monospace(11.5), k.text);
             }
         }
+        let Some(d) = self.d() else { return };
+        if !d.doc.samplers.is_empty() {
+            section(ui, t("Farbaufnehmer", "Color Samplers"));
+            let side = self.opt.sample.max(1);
+            for (i, p) in d.doc.samplers.iter().enumerate() {
+                let r = IRect::from_size(p[0].floor() as i32 - side / 2, p[1].floor() as i32 - side / 2, side as u32, side as u32).intersect(&d.doc.rect());
+                let mean = |b: &pixelflop_core::buffer::PixelBuf| {
+                    let mut s = [0u32; 4];
+                    b.data.as_chunks::<4>().0.iter().for_each(|c| (0..4).for_each(|i| s[i] += c[i] as u32));
+                    s.map(|v| (v as f32 / (b.w * b.h).max(1) as f32).round() as u8)
+                };
+                let (mut s, mut c) = (String::from("–"), None);
+                if !r.is_empty() {
+                    let v = mean(&d.comp.view(&d.doc, r, &Proof::default()));
+                    s = format!("{}  {}  {}   #{:02x}{:02x}{:02x}", v[0], v[1], v[2], v[0], v[1], v[2]);
+                    if d.doc.color.is_cmyk() {
+                        let b = d.comp.render(&d.doc, r);
+                        let q = mean(&b);
+                        let k = (0..b.h as i32).flat_map(|y| (0..b.w as i32).map(move |x| (x, y))).map(|(x, y)| b.black(x, y)).sum::<f32>() / (b.w * b.h) as f32;
+                        let n = [q[0] as f32, q[1] as f32, q[2] as f32, k].map(|v| (255.0 - v) / 2.55);
+                        s = format!("{:.0}  {:.0}  {:.0}  {:.0} %", n[0], n[1], n[2], n[3]);
+                    }
+                    c = Some(Color32::from_rgb(v[0], v[1], v[2]));
+                }
+                let (r, w) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                w.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {s}", i + 1)));
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("{}", i + 1), FontId::proportional(11.5), k.muted);
+                if let Some(c) = c {
+                    ui.painter().rect(Rect::from_min_size(r.min + vec2(18.0, 3.0), vec2(22.0, 14.0)), 3.0, c, Stroke::new(1.0, k.border2), StrokeKind::Inside);
+                }
+                ui.painter().text(r.left_center() + vec2(48.0, 0.0), Align2::LEFT_CENTER, s, FontId::monospace(11.5), k.text);
+            }
+        }
         hint(ui, self.tool.tip());
     }
 }

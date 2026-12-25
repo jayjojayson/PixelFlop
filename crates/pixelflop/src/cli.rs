@@ -77,6 +77,10 @@ Angaben für convert
   --depth <8|16|32>          Höchste Farbtiefe
   --srgb                     Farben nach sRGB umrechnen
   --overwrite                Vorhandene Dateien ersetzen
+  --unique                   Vorhandene behalten, neue Dateien nummerieren
+  --beside                   Statt --to: neben dem Original speichern
+
+Ordner als Quelle meinen alle Bilder darin.
 
 3D-Modelle (pixelflop3d, step, stl, 3mf, obj) lassen sich ebenso umwandeln:
   pixelflop convert teil.pixelflop3d --to teil.stl
@@ -102,6 +106,10 @@ Options for convert
   --depth <8|16|32>          Highest bit depth
   --srgb                     Convert colors to sRGB
   --overwrite                Replace existing files
+  --unique                   Keep existing files, number the new ones
+  --beside                   Instead of --to: save next to the original
+
+Folders as a source mean all images in them.
 
 3D models (pixelflop3d, step, stl, 3mf, obj) can be converted as well:
   pixelflop convert part.pixelflop3d --to part.stl
@@ -202,7 +210,7 @@ fn convert(args: &[OsString]) -> Res<i32> {
     let (mut to, mut format, mut size) = (None, None, None);
     let mut o = SaveOpts { flat: flat::ExportOptions::default(), overwrite: false };
     let mut it = args.iter();
-    let mut literal = false;
+    let (mut literal, mut unique, mut beside) = (false, false, false);
     while let Some(a) = it.next() {
         let s = a.to_string_lossy();
         if literal || !s.starts_with("--") {
@@ -224,9 +232,14 @@ fn convert(args: &[OsString]) -> Res<i32> {
             }
             "--srgb" => o.flat.srgb = true,
             "--overwrite" => o.overwrite = true,
+            "--unique" => unique = true,
+            "--beside" => beside = true,
             _ => return Err(format!("{} {s}\n\n{}", t("Unbekannte Angabe:", "Unknown option:"), help())),
         }
     }
+    let files: Vec<PathBuf> = files.into_iter().flat_map(|f| if f.is_dir() { crate::actions::images(&f) } else { vec![f] }).collect();
+    // Neben dem Original steht das Ziel erst je Datei fest.
+    let to = to.or(beside.then(PathBuf::new));
     let Some(to) = to.filter(|_| !files.is_empty()) else { return Err(help()) };
     if files.iter().any(|f| crate::cad::tools::is_model(f)) {
         if !files.iter().all(|f| crate::cad::tools::is_model(f)) {
@@ -244,7 +257,7 @@ fn convert(args: &[OsString]) -> Res<i32> {
     if !encodes().contains(&ext.as_str()) {
         return Err(format!("{} {ext}", t("Dieses Format kann PixelFlop nicht schreiben:", "PixelFlop cannot write this format:")));
     }
-    if !single {
+    if !single && !beside {
         std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     let mut app = headless();
@@ -258,7 +271,13 @@ fn convert(args: &[OsString]) -> Res<i32> {
     }
     let mut bad = 0;
     for f in &files {
-        let target = if single { to.clone() } else { to.join(format!("{}.{ext}", f.file_stem().unwrap_or_default().to_string_lossy())) };
+        let name = f.file_stem().unwrap_or_default().to_string_lossy();
+        let dir = if beside { f.parent().map(Path::to_path_buf).unwrap_or_default() } else { to.clone() };
+        let target = match (single, unique) {
+            (true, _) => to.clone(),
+            (_, true) => crate::actions::free_name(&dir, &name, &ext),
+            _ => dir.join(format!("{name}.{ext}")),
+        };
         let done = r.open(f).and_then(|(uid, mut notes)| {
             let mut steps = steps.clone();
             let dpi = r.doc(uid)?.dpi;

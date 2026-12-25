@@ -177,6 +177,12 @@ impl Map {
     pub fn then(&self, b: &Map) -> Map {
         Map { c: self.c.map(|v| b.dir(v)), t: b.at(self.t) }
     }
+    /// Umkehrung einer starren Abbildung.
+    pub fn back(&self) -> Map {
+        let c = std::array::from_fn(|i| std::array::from_fn(|j| self.c[j][i]));
+        let m = Map { c, t: [0.0; 3] };
+        Map { t: mul(m.dir(self.t), -1.0), ..m }
+    }
     pub fn det(&self) -> f64 {
         dot(self.c[0], cross(self.c[1], self.c[2]))
     }

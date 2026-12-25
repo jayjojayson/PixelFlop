@@ -66,7 +66,7 @@ fn shot(h: &mut H, name: &str) {
 fn scr(h: &H, p: [f32; 2]) -> Pos2 {
     let a = h.state();
     let (r, v) = (a.ui.canvas.unwrap(), a.d().unwrap().view.unwrap());
-    r.center() + vec2(p[0] - v.center[0], p[1] - v.center[1]) * v.zoom
+    pixelflop::canvas::Map::new(r, v, 1.0).scr(p)
 }
 fn drag(h: &mut H, pts: &[[f32; 2]], mods: Modifiers) {
     let v: Vec<Pos2> = pts.iter().map(|p| scr(h, *p)).collect();
@@ -176,7 +176,7 @@ fn dialogs_open_and_close() {
     blank(&mut h, 200, 150);
     h.state_mut().run(Cmd::SelAll);
     for c in Cmd::all() {
-        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(Extra::SaveCopy | Extra::ExportLayer | Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartReplace | Extra::SmartRelink | Extra::SmartExport | Extra::FramePlace | Extra::LoadPresets)) {
+        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(Extra::SaveCopy | Extra::ExportLayer | Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartReplace | Extra::SmartRelink | Extra::SmartExport | Extra::FramePlace | Extra::OpenSmart | Extra::LoadPresets)) {
             continue;
         }
         h.state_mut().run(c);
@@ -693,7 +693,7 @@ fn record_and_play_an_action() {
 
 #[test]
 fn batch_runs_over_a_folder() {
-    use pixelflop::actions::{BatchFormat, BatchSetup};
+    use pixelflop::actions::BatchSetup;
     use pixelflop_core::io::{self, flat};
     let mut h = app(Theme::Dark);
     let dir = std::env::temp_dir().join(format!("pixelflop-stapel-{}", std::process::id()));
@@ -710,7 +710,7 @@ fn batch_runs_over_a_folder() {
     // Vorhandenes im Ziel darf nicht verloren gehen.
     std::fs::write(to.join("eins.jpg"), b"alt").unwrap();
     blank(&mut h, 50, 50);
-    let s = BatchSetup { action: 0, from: Some(from), to: Some(to.clone()), format: BatchFormat::Flat(flat::Format::Jpeg), quality: 90.0 };
+    let s = BatchSetup { action: 0, from: Some(from), to: Some(to.clone()), ..Default::default() };
     h.state_mut().start_batch(s);
     h.step();
     for _ in 0..4000 {
@@ -2283,4 +2283,368 @@ fn shortcuts_menus_and_toolbar_are_customized() {
     // Werkzeuge außerhalb der Leiste bleiben über ihre Taste erreichbar.
     key(&mut h, Key::T, Modifiers::NONE);
     assert_eq!(h.state().tool, Tool::Text);
+}
+
+// ---- 0.2.7 ----
+
+use pixelflop::more::Extra;
+
+#[test]
+fn turned_and_mirrored_views_still_paint_where_you_point() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Abend".into(), None, "Neu");
+    h.run_steps(3);
+    x(&mut h, Extra::TurnCw);
+    x(&mut h, Extra::TurnCw);
+    x(&mut h, Extra::MirrorView);
+    let v = h.state().d().unwrap().view.unwrap();
+    assert!(v.flip && (v.angle.to_degrees() + 30.0).abs() < 0.01);
+    x(&mut h, Extra::Vision(1));
+    h.state_mut().set.guides = true;
+    h.state_mut().dm().unwrap().doc.guides_v.push(400.0);
+    h.state_mut().set_tool(Tool::Crop);
+    h.run_steps(4);
+    shot(&mut h, "ansicht-gedreht");
+    h.state_mut().set_tool(Tool::MarqueeRect);
+    x(&mut h, Extra::Vision(1));
+    drag(&mut h, &[[300.0, 300.0], [420.0, 380.0], [500.0, 400.0]], Modifiers::NONE);
+    let b = h.state().d().unwrap().doc.selection_bounds();
+    assert!((b.x0 - 300).abs() <= 3 && (b.x1 - 500).abs() <= 3 && (b.y1 - 400).abs() <= 3, "{b:?}");
+    h.state_mut().run(Cmd::Deselect);
+    // Das Werkzeug dreht um die Mitte des Fensters.
+    h.state_mut().set_tool(Tool::RotateView);
+    drag(&mut h, &[[1200.0, 500.0], [1200.0, 900.0]], Modifiers::NONE);
+    assert!((h.state().d().unwrap().view.unwrap().angle - v.angle).abs() > 0.1);
+    x(&mut h, Extra::TurnReset);
+    assert!(!h.state().d().unwrap().view.unwrap().turned());
+}
+
+#[test]
+fn pattern_preview_wraps_strokes() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 200, 120);
+    h.state_mut().run(Cmd::NewLayer);
+    x(&mut h, Extra::Repeat);
+    h.state_mut().set_tool(Tool::Brush);
+    h.state_mut().opt.brush_mut(Tool::Brush).size = 30.0;
+    h.state_mut().fg = [200, 30, 40, 255];
+    // Über den rechten Rand hinaus und danach ganz in der Nachbarkachel.
+    drag(&mut h, &[[170.0, 60.0], [198.0, 60.0]], Modifiers::NONE);
+    assert_eq!(px(&h, 5, 60), [200, 30, 40, 255]);
+    let n = steps(&h);
+    drag(&mut h, &[[250.0, 20.0], [260.0, 20.0]], Modifiers::NONE);
+    assert_eq!(steps(&h), n + 1);
+    assert_eq!(px(&h, 55, 20), [200, 30, 40, 255]);
+    h.state_mut().zoom_to(0.7, None);
+    shot(&mut h, "mustervorschau");
+}
+
+#[test]
+fn images_side_by_side() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Abend".into(), None, "Neu");
+    blank(&mut h, 400, 300);
+    x(&mut h, Extra::TileColumns);
+    assert_eq!(h.state().wins.len(), 2);
+    // Ein Klick holt das andere Bild nach vorn, ohne zu malen.
+    let r = h.state().ui.canvas.unwrap();
+    let left = r.min.x > 500.0;
+    let at = pos2(if left { r.min.x - 200.0 } else { r.max.x + 200.0 }, r.center().y);
+    let old = h.state().d().unwrap().uid;
+    for pressed in [true, false] {
+        h.event(Event::PointerMoved(at));
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(3);
+    assert_ne!(h.state().d().unwrap().uid, old);
+    x(&mut h, Extra::NewWindow);
+    x(&mut h, Extra::TileGrid);
+    assert_eq!(h.state().wins.len(), 3);
+    h.state_mut().zoom_to(2.0, None);
+    h.run_steps(3);
+    shot(&mut h, "fenster");
+    let uid = h.state().d().unwrap().uid;
+    let i = h.state().docs.iter().position(|d| d.uid != uid).unwrap();
+    h.state_mut().close(i);
+    h.run_steps(3);
+    assert_eq!(h.state().wins.len(), 2);
+    x(&mut h, Extra::TileOff);
+    assert!(h.state().wins.is_empty());
+}
+
+fn accept(h: &mut H) {
+    let d = h.state_mut().dialog.take().unwrap();
+    h.state_mut().dialog_ok(d);
+    settle(h);
+}
+
+#[test]
+fn indexed_bitmap_and_color_table() {
+    use pixelflop::dialogs::Dialog;
+    use pixelflop::more::Ask;
+    use pixelflop::plus::PlusAsk;
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Abend".into(), None, "Neu");
+    h.run_steps(3);
+    x(&mut h, Extra::Indexed);
+    h.run_steps(3);
+    shot(&mut h, "indiziert");
+    if let Some(Dialog::Ask(Ask::Plus(PlusAsk::Indexed { count, .. }))) = &mut h.state_mut().dialog {
+        *count = 32;
+    }
+    accept(&mut h);
+    let t = h.state().d().unwrap().doc.color.table.clone().unwrap();
+    assert_eq!(t.colors.len(), 32);
+    // Gemalt wird nur noch mit Farben aus der Tabelle.
+    h.state_mut().set_tool(Tool::Brush);
+    h.state_mut().fg = [255, 0, 255, 255];
+    drag(&mut h, &[[100.0, 100.0], [200.0, 100.0]], Modifiers::NONE);
+    let c = px(&h, 150, 100);
+    assert!(t.colors.contains(&[c[0], c[1], c[2]]), "{c:?}");
+    x(&mut h, Extra::ColorTable);
+    if let Some(Dialog::Ask(Ask::Plus(PlusAsk::Colors { list, sel }))) = &mut h.state_mut().dialog {
+        let i = t.colors.iter().position(|k| *k == [c[0], c[1], c[2]]).unwrap();
+        (list[i], *sel) = ([1, 200, 3], i);
+    }
+    h.run_steps(3);
+    shot(&mut h, "farbtabelle");
+    accept(&mut h);
+    assert_eq!(px(&h, 150, 100), [1, 200, 3, 255]);
+    h.state_mut().run(Cmd::Undo);
+    assert_eq!(px(&h, 150, 100), c);
+    x(&mut h, Extra::Bitmap);
+    if let Some(Dialog::Ask(Ask::Plus(PlusAsk::Bitmap { how, .. }))) = &mut h.state_mut().dialog {
+        *how = 3;
+    }
+    h.run_steps(2);
+    shot(&mut h, "bitmap");
+    accept(&mut h);
+    assert!(h.state().d().unwrap().doc.color.is_bitmap());
+    assert!([[0, 0, 0, 255], [255; 4]].contains(&px(&h, 333, 222)));
+    h.state_mut().run(Cmd::ModeGray);
+    settle(&mut h);
+    assert!(!h.state().d().unwrap().doc.color.is_bitmap());
+}
+
+#[test]
+fn measuring_sampling_and_file_info() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Abend".into(), None, "Neu");
+    h.run_steps(3);
+    h.state_mut().set_tool(Tool::Sampler);
+    click(&mut h, [200.0, 150.0]);
+    click(&mut h, [600.0, 300.0]);
+    drag(&mut h, &[[600.0, 300.0], [700.0, 350.0]], Modifiers::NONE);
+    let s = h.state().d().unwrap().doc.samplers.clone();
+    assert!(s.len() == 2 && (s[1][0] - 700.0).abs() < 2.0, "{s:?}");
+    h.run_steps(2);
+    shot(&mut h, "farbaufnehmer");
+    h.state_mut().set_tool(Tool::Ruler);
+    drag(&mut h, &[[100.0, 100.0], [300.0, 100.0]], Modifiers::NONE);
+    x(&mut h, Extra::SetScale);
+    h.run_steps(2);
+    shot(&mut h, "massstab");
+    accept(&mut h);
+    x(&mut h, Extra::Measure);
+    let m = h.state().d().unwrap().doc.measured.clone();
+    assert!((m[0].length.unwrap() - 1.0).abs() < 0.02 && m[0].unit == "mm", "{m:?}");
+    h.state_mut().dialog = None;
+    h.state_mut().set_tool(Tool::MarqueeRect);
+    drag(&mut h, &[[100.0, 100.0], [200.0, 200.0], [300.0, 300.0]], Modifiers::NONE);
+    x(&mut h, Extra::Measure);
+    let m = h.state().d().unwrap().doc.measured.clone();
+    assert!((m[1].area.unwrap() - 1.0).abs() < 0.03, "{m:?}");
+    h.run_steps(3);
+    shot(&mut h, "messprotokoll");
+    h.state_mut().dialog = None;
+    x(&mut h, Extra::FileInfo);
+    if let Some(pixelflop::dialogs::Dialog::Ask(pixelflop::more::Ask::Plus(pixelflop::plus::PlusAsk::Info(i, k)))) = &mut h.state_mut().dialog {
+        (i.title, *k, i.rating) = ("Abend am See".into(), "See, Abend".into(), 4);
+        i.shot = Some(Box::new(pixelflop_core::meta::Shot { make: "Kamera".into(), model: "X1".into(), time: 0.004, aperture: 2.8, iso: 200, focal: 35.0, place: Some([47.1, 9.2]), ..Default::default() }));
+    }
+    h.run_steps(3);
+    shot(&mut h, "dateiinfo");
+    accept(&mut h);
+    assert_eq!(h.state().d().unwrap().doc.info.keywords, ["See", "Abend"]);
+    h.state_mut().run(Cmd::Export);
+    h.run_steps(3);
+    shot(&mut h, "export-info");
+}
+
+#[test]
+fn a_timeline_is_built_played_and_exported() {
+    use pixelflop::timeline::{AnimAsk, encode_frames};
+    use pixelflop_core::io::flat::Format;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    x(&mut h, Extra::Timeline);
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().set_tool(Tool::Brush);
+    h.state_mut().opt.brush_mut(Tool::Brush).size = 40.0;
+    h.state_mut().fg = [200, 30, 40, 255];
+    drag(&mut h, &[[50.0, 100.0], [60.0, 100.0]], Modifiers::NONE);
+    h.run_steps(3);
+    shot(&mut h, "zeitleiste-leer");
+    h.state_mut().edit("Bildfolge", |d, _| {
+        d.new_frame();
+        true
+    });
+    // Im zweiten Bild liegt der Punkt woanders, im ersten bleibt er, wo er war.
+    h.state_mut().edit("Verschieben", |d, _| {
+        d.active_mut().unwrap().translate(180, 0);
+        true
+    });
+    assert_eq!(px(&h, 235, 100), [200, 30, 40, 255]);
+    h.state_mut().go_frame(0);
+    assert_eq!(px(&h, 55, 100), [200, 30, 40, 255]);
+    h.state_mut().edit("Übergang", |d, _| d.tween(0, 3));
+    assert_eq!(h.state().d().unwrap().doc.timeline.as_ref().unwrap().frames.len(), 5);
+    h.state_mut().go_frame(2);
+    assert_eq!(px(&h, 145, 100), [200, 30, 40, 255]);
+    for _ in 0..200 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    shot(&mut h, "zeitleiste");
+    x(&mut h, Extra::PlayFrames);
+    h.run_steps(5);
+    assert!(h.state().tl.playing());
+    shot(&mut h, "zeitleiste-spielt");
+    x(&mut h, Extra::PlayFrames);
+    x(&mut h, Extra::ExportAnim);
+    h.run_steps(2);
+    shot(&mut h, "bewegt-export");
+    h.state_mut().dialog = None;
+    for f in [Format::Gif, Format::WebP, Format::Png] {
+        let d = h.state().d().unwrap();
+        let b = encode_frames(&d.doc, &d.comp, &AnimAsk { format: f, opt: Default::default(), scale: 50.0 }).unwrap();
+        let o = pixelflop_core::anim::decode(&b).unwrap();
+        assert_eq!((o.width, o.timeline.unwrap().frames.len()), (150, 5));
+    }
+    h.state_mut().run(Cmd::Undo);
+    h.run_steps(2);
+}
+
+#[test]
+fn data_sets_fill_a_template() {
+    let mut h = app(Theme::Dark);
+    let dir = std::env::temp_dir().join(format!("pixelflop-daten-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("aus")).unwrap();
+    blank(&mut h, 600, 300);
+    h.state_mut().edit("Text", |d, _| {
+        let s = pixelflop_core::text::TextSpec { text: "Name".into(), size: 60.0, matrix: [1.0, 0.0, 0.0, 1.0, 60.0, 100.0], ..Default::default() };
+        let mut l = pixelflop_core::document::Layer::new("Name", pixelflop_core::document::LayerKind::Text(s));
+        l.rerender();
+        d.insert_above_active(l);
+        true
+    });
+    let csv = dir.join("gaeste.csv");
+    std::fs::write(&csv, "\u{feff}Datei;Name\nkarte-1;Ada\nkarte-2;Grace\n").unwrap();
+    let mut doc = h.state().d().unwrap().doc.clone();
+    assert_eq!(pixelflop::plus::load_sets(&mut doc, &csv), Some(2));
+    let v = doc.variables.clone();
+    h.state_mut().show_set(v, 1);
+    let text = |h: &H| h.state().d().unwrap().doc.all_layers().iter().find_map(|l| if let pixelflop_core::document::LayerKind::Text(t) = &l.kind { Some(t.text.clone()) } else { None }).unwrap();
+    assert_eq!(text(&h), "Grace");
+    x(&mut h, Extra::Variables);
+    h.run_steps(3);
+    shot(&mut h, "variablen");
+    if let Some(pixelflop::dialogs::Dialog::Ask(pixelflop::more::Ask::Plus(pixelflop::plus::PlusAsk::Vars { tab, .. }))) = &mut h.state_mut().dialog {
+        *tab = 1;
+    }
+    h.run_steps(3);
+    shot(&mut h, "datensaetze");
+    h.state_mut().dialog = None;
+    h.state_mut().export_sets(dir.join("aus"), "png");
+    settle(&mut h);
+    let a = pixelflop_core::io::open(&dir.join("aus/karte-1.png")).unwrap().doc;
+    let b = pixelflop_core::io::open(&dir.join("aus/karte-2.png")).unwrap().doc;
+    assert_ne!(a.layers[0].pixels.data, b.layers[0].pixels.data);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn processor_contact_sheet_and_conditions() {
+    use pixelflop::actions::{Action, BatchFormat, BatchSetup, Step};
+    use pixelflop::serial::{Cond, Contact};
+    use pixelflop_core::io::{self, flat};
+    let mut h = app(Theme::Dark);
+    let dir = std::env::temp_dir().join(format!("pixelflop-serie-{}", std::process::id()));
+    let (from, to) = (dir.join("a"), dir.join("b"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&from).unwrap();
+    for (i, (n, w, he)) in [("quer", 900, 400), ("hoch", 400, 900), ("ein ziemlich langer Dateiname", 600, 600)].into_iter().enumerate() {
+        let b = flat::encode(&PixelBuf::filled(w, he, [60 + 60 * i as u8, 90, 150, 255]), &Default::default(), &Default::default()).unwrap();
+        std::fs::write(from.join(format!("{n}.png")), b).unwrap();
+    }
+    let turn = |h: &mut H, name: &str, c: Cmd| h.state_mut().actions.list.push(Action::new(name, vec![Step::Cmd(c.key())]));
+    turn(&mut h, "Drehen", Cmd::RotCw);
+    h.state_mut().actions.list.push(Action::new("Alles quer", vec![Step::If { cond: Cond::Portrait, yes: Some("Drehen".into()), no: None }]));
+    // Zwei Aktionen, die sich gegenseitig aufrufen, dürfen nicht ewig laufen.
+    h.state_mut().actions.list.push(Action::new("Kreis", vec![Step::If { cond: Cond::Rgb, yes: Some("Kreis".into()), no: None }]));
+    let n = h.state().actions.list.len();
+    let s = BatchSetup { action: n - 2, from: Some(from.clone()), to: Some(to.clone()), formats: vec![BatchFormat::Flat(flat::Format::Jpeg), BatchFormat::Psd], fit: Some([300, 300]), copyright: "Jan".into(), ..Default::default() };
+    x(&mut h, Extra::Processor);
+    if let Some(pixelflop::dialogs::Dialog::Ask(pixelflop::more::Ask::Serial(pixelflop::serial::SerialAsk::Process(p)))) = &mut h.state_mut().dialog {
+        *p = s.clone();
+    }
+    h.run_steps(3);
+    shot(&mut h, "bildprozessor");
+    accept(&mut h);
+    for _ in 0..4000 {
+        h.step();
+        if !h.state().actions.batching() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    let o = io::open(&to.join("JPG/hoch.jpg")).unwrap().doc;
+    assert_eq!((o.width, o.height, o.info.copyright.as_str()), (300, 133, "Jan"));
+    assert!(to.join("PSD/quer.psd").is_file());
+    blank(&mut h, 40, 40);
+    h.state_mut().play(n - 1);
+    let mut told = false;
+    for _ in 0..300 {
+        h.step();
+        told |= h.state().toasts.iter().any(|t| t.text.contains("endlos"));
+    }
+    assert!(told && !h.state().actions.playing());
+    h.state_mut().toasts.clear();
+    x(&mut h, Extra::Condition);
+    h.run_steps(3);
+    shot(&mut h, "bedingung");
+    h.state_mut().dialog = None;
+    x(&mut h, Extra::ContactSheet);
+    h.run_steps(3);
+    shot(&mut h, "kontaktabzug-dialog");
+    h.state_mut().dialog = None;
+    h.state_mut().contact(Contact { from: Some(from), cols: 2, rows: 2, ..Default::default() });
+    settle(&mut h);
+    h.run_steps(4);
+    shot(&mut h, "kontaktabzug");
+    let d = &h.state().d().unwrap().doc;
+    assert_eq!((d.layers.len(), d.width), (7, 1240));
+    h.state_mut().open_smart(to.join("PSD/quer.psd"));
+    settle(&mut h);
+    let d = &h.state().d().unwrap().doc;
+    assert!(matches!(d.layers[0].kind, pixelflop_core::document::LayerKind::Smart(_)) && d.width == 300);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn art_history_paints_the_marked_state() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Abend".into(), None, "Neu");
+    h.run_steps(3);
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().edit("Weiß", |d, _| d.fill_active([255; 4], 1.0));
+    h.state_mut().set_tool(Tool::ArtHistory);
+    h.state_mut().opt.brush_mut(Tool::ArtHistory).size = 10.0;
+    let v: Vec<[f32; 2]> = (0..12).map(|i| [900.0 + 40.0 * i as f32, 480.0 + 60.0 * (i % 3) as f32]).collect();
+    drag(&mut h, &v, Modifiers::NONE);
+    let hit = (0..44).filter(|i| px(&h, 900 + i * 10, 540) != [255; 4]).count();
+    assert!(hit > 15, "{hit}");
+    h.run_steps(3);
+    shot(&mut h, "kunstprotokoll");
 }

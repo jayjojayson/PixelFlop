@@ -139,6 +139,35 @@ Die Rechtschreibprüfung nutzt Hunspell-Wörterbücher, die auf dem Rechner lieg
 | Gewinde | Reihen M, M fein, UNC, UNF und G |
 | Darstellung | Auf der Grafikkarte, ersatzweise auf dem Prozessor |
 
+### Seit 0.2.7: Bildbearbeitung
+
+| Bereich | Umfang |
+|---|---|
+| Bewegung | Zeitleiste mit Einzelbildern, Übergängen und Wiederholung; GIF, WebP und PNG mit Bewegung lesen und schreiben |
+| Ansicht | Drehen, spiegeln, mehrere Fenster, gekoppelte Ansichten, Mustervorschau, vier Arten von Farbfehlsichtigkeit |
+| Messen | Zehn Farbaufnehmer, Messprotokoll mit Maßstab, Gruppen beim Zählen, Ausgabe als CSV |
+| Farbe | Bitmap, indizierte Farben mit Farbtabelle, Überfüllung in CMYK |
+| Datei-Informationen | EXIF, IPTC und XMP lesen und schreiben, Aufnahmedaten entfernen |
+| Serien | Bildprozessor, Kontaktabzug, Einpassen, Variablen und Datensätze |
+| Aktionen | Bedingte Schritte, Programm zum Daraufziehen |
+| Filter | Drei Beleuchtungen, neu beleuchten, Baum, verzierter Rahmen, Passepartout, Büttenrand |
+| Malen | Kunstprotokollpinsel |
+| Dateien | EXR mit mehreren Teilen, PDN schreiben, Bild aus der Zwischenablage, als Smartobjekt öffnen |
+
+### Seit 0.2.7: 3D-Zeichnen
+
+| Bereich | Umfang |
+|---|---|
+| Baugruppen | Bauteile mit eigenem Ursprung, mitgeführte Kopien, verknüpfte Dateien |
+| Gelenke | Starr, drehend, schiebend, zylindrisch, Kugel; Grenzen und Antrieb durch andere Gelenke |
+| Bewegung | Bewegungsstudie mit Kontakten, Ausgabe als GIF, WebP, PNG mit Bewegung oder Einzelbilder |
+| Übersicht | Explosionsansicht, Stückliste, Varianten als Tabelle |
+| Aussehen | Glanz, Metall, Durchsicht, Texturen, Farbe je Fläche, gerendertes Bild |
+| Ansichten | Merken, vier nebeneinander |
+| Auswahl | Gleiche, Kantenzug, Auswahlsätze |
+| Prüfen | Krümmung, Zebrastreifen, Schwerpunkt, Zugänglichkeit |
+| Stände | Vergleich und Verlauf in der Projektdatei |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
@@ -157,11 +186,14 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 
 ## Fehlt oder ungeprüft
 
-- 3D: Es gibt noch keine Baugruppen mit Gelenken und keine technischen Zeichnungen.
+- 3D: Es gibt noch keine technischen Zeichnungen.
+- 3D: Geschlossene Ringe aus Gelenken, etwa ein Viergelenk, nähert PixelFlop schrittweise an. Geht eine Stellung nicht auf, steht ein Hinweis am Gelenk.
 - 3D: Beim Lesen von STEP werden Flächen zu feinen Netzen. Die Schritte, aus denen ein Teil in einem anderen Programm entstand, stehen nicht in der Datei. Frei geformte Flächen schreibt PixelFlop als viele kleine Ebenen.
 - 3D: STL und 3MF sind durch Zurücklesen geprüft, noch nicht mit einem echten Druck oder allen Druckprogrammen.
 
-- PDN lässt sich nur lesen, nicht schreiben.
+- PDN-Dateien aus PixelFlop sind durch Zurücklesen geprüft, noch nicht mit dem Ursprungsprogramm.
+- Programme zum Daraufziehen sind als Ablauf geprüft, noch nicht auf allen drei Systemen gestartet. Sie brauchen das installierte PixelFlop.
+- Die Zeitleiste kennt Einzelbilder, keine Videoebenen.
 - Fremde Vorgabedateien sind mit selbst erzeugten Dateien nach den öffentlichen Formatbeschreibungen geprüft, noch nicht mit vielen echten Sammlungen. Sehr alte Verlaufsdateien (GRD vor Version 5) gehen nicht.
 - Einstellungsebenen stehen in PSD-Dateien nur im zusammengerechneten Bild.
 - OpenRaster, XCF, Krita und PDN sind nicht mit den Ursprungsprogrammen gegengeprüft.

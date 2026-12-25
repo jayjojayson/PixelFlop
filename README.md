@@ -11,12 +11,13 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 
 - Ebenen, Masken, 16 Einstellungsebenen, Ebenenstile, Smartobjekte, Formen und Text
 - Text auf Pfaden und in Formen, Zeichen- und Absatzformate, Glyphen, Suchen und Ersetzen, Rechtschreibprüfung
-- 61 Werkzeuge und 123 Filter mit Vorschau im Bild
+- 64 Werkzeuge und 131 Filter mit Vorschau im Bild
 - RAW-Entwicklung, Panorama, HDR, Korrekturpinsel und Auswahl von Motiv, Himmel und Schärfe
 - Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
 - RGB, CMYK, Lab und Graustufen, bis 32 Bit je Kanal, Farbprofile und Farbproof
 - Vorgaben für Pinsel, Verläufe, Muster, Stile und Formen in Gruppen, auch aus Dateien anderer Programme
-- Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden
+- Zeitleiste für bewegte GIF-, WebP- und PNG-Bilder
+- Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden, Serienbilder aus Tabellen
 
 ## 3D-Zeichnen
 
@@ -24,6 +25,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 
 - Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
+- Baugruppen mit Gelenken, Bewegungsstudie, Explosionsansicht und Stückliste
+- Texturen, gerenderte Bilder und Varianten eines Teils als Tabelle
 - Teilebibliothek mit Schrauben, Muttern und Lagern samt passender Bohrung
 - Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht, Vorschlag für die Ausrichtung
 - Fertige Bausteine: Zahnräder, Riemenscheiben, Schraubdome, Schnapphaken, Fingerzinken und Wabengitter

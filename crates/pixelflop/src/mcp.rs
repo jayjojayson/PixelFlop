@@ -38,7 +38,8 @@ Use list_options to see available commands, filters, adjustments, blend modes an
 For 3D objects: create a model with new_model; the 3D tools take its `model` number. Units are millimeters and degrees, z points up, the print bed is z = 0. \
 Define the main sizes with set_parameter, draw a sketch with add_sketch, then extrude it with add_feature and refine it; list_options shows the form of all features and shapes. \
 Check sizes with describe_model, look with view_model and use check_model before exporting STL with save_model. \
-Files are only written by save_image and save_model.";
+Moving assemblies are made with set_component and add_joint. \
+Files are only written by save_image, save_model, save_animation and render_model with a path.";
 
 /// Liest Anfragen Zeile für Zeile, bis die Eingabe endet.
 pub fn serve() {
@@ -263,13 +264,26 @@ const TOOLS: &[Row] = &[
     ("set_parameter", "Create or change a named size that expressions can use, such as width or wall.",
         &[MODEL, ("name*", "string", ""), ("value", "string", "Number or expression, for example 40, 2.5 cm or width / 2"), ("note", "string", ""), ("delete", "boolean", "")], false),
     ("set_body", "Name, color, material or visibility of a body.",
-        &[MODEL, ("body*", "pair", "Body from describe_model"), ("name", "string", ""), ("color", "string", "#rrggbb"), ("material", "string", "Such as PLA, PETG, ABS or Steel"), ("visible", "boolean", "")], false),
+        &[MODEL, ("body*", "pair", "Body from describe_model"), ("name", "string", ""), ("color", "string", "#rrggbb"), ("material", "string", "Such as PLA, PETG, ABS or Steel"), ("visible", "boolean", ""), ("gloss", "number", "0 to 1"), ("metal", "boolean", ""), ("transparency", "number", "0 to 1"), ("texture", "string:wood|brushed|carbon|fabric|concrete|marble|checker|layers", ""), ("texture_size", "number", "Size of one tile in mm")], false),
     ("check_model", "Check for 3D printing: watertight, overhangs, thinnest wall, print bed contact, printer size and overlapping bodies.", &[MODEL], true),
     ("to_relief", "Turn an open image into a printable relief in a new model; bright areas become high.",
         &[DOC, ("width", "string", "Width in mm"), ("base", "string", "Thickness of the plate in mm"), ("height", "string", "Height of the relief in mm")], false),
     ("undo_model", "Undo steps in a model.", &[MODEL, ("steps", "integer", "Default 1")], false),
     ("save_model", "Save to a file. The extension decides: pixelflop3d stays editable; step is for CAD programs; stl, 3mf, obj and ply are for printing; dxf and svg write the last sketch.",
         &[MODEL, ("path*", "string", ""), ("overwrite", "boolean", "Replace an existing file, default false"), ("body", "pair", "Only this body")], false),
+    ("set_component", "Assemblies: group bodies into a component that moves as one, copy a component, or change one. Bodies and features stay in the position in which they were modeled; the component is moved as a whole.",
+        &[MODEL, ("component", "integer", "Component to change; omit to create one"), ("bodies", "pairs", "Bodies for a new component"), ("copy_of", "integer", "Create a copy that always follows this component"), ("name", "string", ""), ("position", "numbers", "Shift [x, y, z] in mm, numbers or expressions"), ("rotation", "numbers", "Angles about x, y and z in degrees"), ("fixed", "boolean", "Does not move with joints"), ("visible", "boolean", ""), ("delete", "boolean", "Dissolve the component, bodies stay")], false),
+    ("add_joint", "Connect two components so that one can move against the other. The axis of the joint is the axis of a hole or round edge, or the normal of a flat face. Points are given in the position in which the bodies were modeled.",
+        &[MODEL, ("way*", "string:rigid|turn|slide|cylinder|ball", "Kind of motion"), ("moving*", "object", "Spot on the moving part: {\"body\": [n, n], \"face\": [x, y, z]} or with edge instead of face"), ("against*", "object", "Matching spot on the other part"), ("keep", "boolean", "Leave the parts where they are instead of bringing both spots together, default false"), ("name", "string", "")], false),
+    ("set_joint", "Move a joint, limit it, drive it from another joint, or delete it.",
+        &[MODEL, ("joint*", "integer", "Joint from describe_model"), ("values", "numbers", "Position: angle in degrees or travel in mm, numbers or expressions"), ("min", "numbers", "Lowest values, null for none"), ("max", "numbers", "Highest values, null for none"), ("follow", "integer", "Joint that drives this one"), ("ratio", "string", "Factor to the driving joint, for example -20/40 for gears"), ("name", "string", ""), ("suppress", "boolean", ""), ("delete", "boolean", "")], false),
+    ("parts_list", "Parts list with quantity, material, weight and size.", &[MODEL], true),
+    ("set_variant", "Keep several versions of a model as a table of parameter values, and switch between them.",
+        &[MODEL, ("name*", "string", "Name of the variant"), ("values", "object", "Parameter names and values"), ("use", "boolean", "Apply this variant to the model"), ("delete", "boolean", "")], false),
+    ("render_model", "Render a realistic picture with light, shadows, reflections and textures. Returns a PNG, or writes it if a path is given.",
+        &[MODEL, ("view", "string:current|iso|iso_back|front|back|left|right|top|bottom", "Default current"), ("environment", "string:studio|sky|sunset|dark", ""), ("pixels", "integers", "[width, height], default [1024, 768]"), ("quality", "integer", "Samples per pixel, default 48"), ("transparent", "boolean", "No background"), ("path", "string", "Write a PNG file"), ("overwrite", "boolean", "")], false),
+    ("save_animation", "Move the joints over time and save it as an animated gif, webp or png.",
+        &[MODEL, ("path*", "string", ""), ("keys", "steps", "[{\"joint\": number, \"time\": seconds, \"values\": [value]}]; omit to use the motion study in the model"), ("seconds", "number", "Length"), ("swing", "boolean", "Forth and back"), ("fps", "integer", "Default 15"), ("pixels", "integers", "[width, height], default [640, 480]"), ("view", "string:current|iso|iso_back|front|back|left|right|top|bottom", "Default current"), ("transparent", "boolean", ""), ("overwrite", "boolean", "")], false),
     ("close_model", "Close a model without saving.", &[MODEL], false),
 ];
 
@@ -290,6 +304,9 @@ pub fn tools() -> Vec<Value> {
                     "point" => json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}),
                     "points" => json!({"type": "array", "items": {"type": "array", "items": {"type": "number"}}}),
                     "steps" => json!({"type": "array", "items": {"type": "object"}}),
+                    "pairs" => json!({"type": "array", "items": {"type": "array", "items": {"type": "integer"}}}),
+                    "integers" => json!({"type": "array", "items": {"type": "integer"}}),
+                    "numbers" => json!({"type": "array", "items": {"type": ["number", "string", "null"]}}),
                     "pair" => json!({"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}),
                     // Manche Dienste verlangen immer einen Typ.
                     "any" => json!({"type": ["string", "integer", "object"]}),
@@ -307,7 +324,7 @@ pub fn tools() -> Vec<Value> {
                 }
                 props.insert(key.into(), s);
             }
-            let writes = matches!(*name, "save_image" | "close_image" | "save_model" | "close_model");
+            let writes = matches!(*name, "save_image" | "close_image" | "save_model" | "close_model" | "render_model" | "save_animation");
             json!({
                 "name": name,
                 "description": text,

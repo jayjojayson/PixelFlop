@@ -396,3 +396,219 @@ fn read(data: &[u8]) -> Option<Result<Opened>> {
     }
     Some(Ok(Opened { doc: Document::from_layers(w, h, 96.0, layers), notes }))
 }
+
+// ---- Schreiben ----
+
+/// Paint.NET verlangt bei jeder Klasse eine Bibliothek; die Fassung spielt beim Lesen keine Rolle.
+const LIBS: [&str; 2] = ["PaintDotNet.Data, Version=3.511.4977.23448, Culture=neutral, PublicKeyToken=null", "PaintDotNet.Core, Version=3.511.4977.23446, Culture=neutral, PublicKeyToken=null"];
+const PAIRS: &str = "System.Collections.Generic.KeyValuePair`2[[System.String, mscorlib, Version=2.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089],[System.String, mscorlib, Version=2.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]]";
+/// Nummern der beiden Bibliotheken in der Objektliste.
+const DATA: i32 = 2;
+const CORE: i32 = 3;
+
+#[derive(Clone)]
+enum Put {
+    Bool(bool),
+    Byte(u8),
+    Int(i32),
+    Long(i64),
+    Ref(i32),
+    /// Text mit eigener Nummer
+    Text(i32, String),
+}
+#[derive(Default)]
+struct Out(Vec<u8>);
+impl Out {
+    fn i(&mut self, v: i32) {
+        self.0.extend(v.to_le_bytes());
+    }
+    fn s(&mut self, s: &str) {
+        let mut n = s.len();
+        while n > 127 {
+            self.0.push(n as u8 | 128);
+            n >>= 7;
+        }
+        self.0.push(n as u8);
+        self.0.extend(s.as_bytes());
+    }
+    fn put(&mut self, v: &Put) {
+        match v {
+            Put::Bool(b) => self.0.push(*b as u8),
+            Put::Byte(b) => self.0.push(*b),
+            Put::Int(i) => self.i(*i),
+            Put::Long(i) => self.0.extend(i.to_le_bytes()),
+            Put::Ref(i) => {
+                self.0.push(9);
+                self.i(*i);
+            }
+            Put::Text(id, s) => {
+                self.0.push(6);
+                self.i(*id);
+                self.s(s);
+            }
+        }
+    }
+    /// Objekt mit vollständiger Beschreibung seiner Klasse; `lib` 0 steht für die Grundbibliothek von .NET.
+    fn class(&mut self, id: i32, lib: i32, name: &str, fields: &[(&str, Put)]) {
+        self.0.push(if lib == 0 { 4 } else { 5 });
+        self.i(id);
+        self.s(name);
+        self.i(fields.len() as i32);
+        fields.iter().for_each(|f| self.s(f.0));
+        // Art jedes Felds: einfacher Wert, Text oder beliebiges Objekt.
+        self.0.extend(fields.iter().map(|f| match f.1 {
+            Put::Ref(_) => 2,
+            Put::Text(..) => 1,
+            _ => 0,
+        }));
+        self.0.extend(fields.iter().filter_map(|f| match f.1 {
+            Put::Bool(_) => Some(1),
+            Put::Byte(_) => Some(2),
+            Put::Int(_) => Some(8),
+            Put::Long(_) => Some(9),
+            _ => None,
+        }));
+        if lib != 0 {
+            self.i(lib);
+        }
+        fields.iter().for_each(|f| self.put(&f.1));
+    }
+}
+
+/// Ebenen von unten nach oben ohne Gruppen. Was sich nicht auflösen lässt, ohne das Bild zu ändern, wird vorher zusammengefasst.
+pub(super) fn unfold(doc: &Document, notes: &mut Vec<Note>) -> Result<(Document, PixelBuf, Vec<Layer>)> {
+    let (d, whole, n) = super::plain::plain(doc, &super::plain::Can { cmyk: false, masks: false, group_masks: false })?;
+    notes.extend(n);
+    let comp = crate::compose::Compositor::default();
+    fn list(ls: &[Layer], d: &Document, comp: &crate::compose::Compositor, notes: &mut Vec<Note>, out: &mut Vec<Layer>) {
+        for l in ls {
+            let crate::document::LayerKind::Group { children, .. } = &l.kind else {
+                out.push(l.clone());
+                continue;
+            };
+            let plain = l.opacity >= 1.0 && l.visible && (l.blend == BlendMode::PassThrough || l.blend == BlendMode::Normal && children.iter().all(|c| c.blend == BlendMode::Normal));
+            if plain {
+                list(children, d, comp, notes, out);
+                continue;
+            }
+            if !notes.contains(&Note::Merged) {
+                notes.push(Note::Merged);
+            }
+            let mut g = l.clone();
+            (g.visible, g.opacity, g.blend) = (true, 1.0, BlendMode::Normal);
+            let mut o = Layer::raster(l.name.clone(), comp.render_layers(d, &[g], d.rect()), 0, 0);
+            (o.visible, o.opacity) = (l.visible, l.opacity);
+            o.blend = if l.blend == BlendMode::PassThrough { BlendMode::Normal } else { l.blend };
+            out.push(o);
+        }
+    }
+    let mut out = vec![];
+    list(&d.layers, &d, &comp, notes, &mut out);
+    if out.is_empty() {
+        out.push(Layer::raster("", PixelBuf::new(0, 0), 0, 0));
+    }
+    Ok((d, whole, out))
+}
+
+pub fn encode(doc: &Document) -> Result<(Vec<u8>, Vec<Note>)> {
+    use base64::Engine;
+    let mut notes = vec![];
+    let (d, whole, layers) = unfold(doc, &mut notes)?;
+    let (w, h) = (d.width as i32, d.height as i32);
+    let mut o = Out::default();
+    o.0.push(0);
+    [1, -1, 1, 0].into_iter().for_each(|v| o.i(v));
+    for (i, l) in LIBS.iter().enumerate() {
+        o.0.push(12);
+        o.i(DATA + i as i32);
+        o.s(l);
+    }
+    // Feste Nummern: 1 Dokument, 4 Liste, 5 Fassung, 6 leere Angaben, 7 Einträge der Liste, ab 20 je Ebene zehn.
+    let at = |i: usize, k: i32| 20 + i as i32 * 10 + k;
+    use Put::*;
+    o.class(1, DATA, "PaintDotNet.Document", &[("isDisposed", Bool(false)), ("layers", Ref(4)), ("width", Int(w)), ("height", Int(h)), ("savedWith", Ref(5)), ("userMetadataItems", Ref(6))]);
+    o.class(4, DATA, "PaintDotNet.LayerList", &[("parent", Ref(1)), ("ArrayList+_items", Ref(7)), ("ArrayList+_size", Int(layers.len() as i32)), ("ArrayList+_version", Int(layers.len() as i32))]);
+    o.class(5, 0, "System.Version", &[("_Major", Int(3)), ("_Minor", Int(511)), ("_Build", Int(4977)), ("_Revision", Int(23448))]);
+    o.0.push(7);
+    o.i(6);
+    o.0.push(0);
+    o.i(1);
+    o.i(0);
+    o.0.push(3);
+    o.s(PAIRS);
+    o.0.push(16);
+    o.i(7);
+    o.i(layers.len() as i32);
+    (0..layers.len()).for_each(|i| o.put(&Ref(at(i, 0))));
+    for (i, l) in layers.iter().enumerate() {
+        let props = [("properties", Ref(at(i, 1))), ("surface", Ref(at(i, 2))), ("Layer+isDisposed", Bool(false)), ("Layer+width", Int(w)), ("Layer+height", Int(h)), ("Layer+properties", Ref(at(i, 3)))];
+        o.class(at(i, 0), DATA, "PaintDotNet.BitmapLayer", &props);
+        o.class(at(i, 1), DATA, "PaintDotNet.BitmapLayer+BitmapLayerProperties", &[("blendOp", Ref(at(i, 4)))]);
+        o.class(at(i, 2), CORE, "PaintDotNet.Surface", &[("scan0", Ref(at(i, 5))), ("width", Int(w)), ("height", Int(h)), ("stride", Int(w * 4))]);
+        let look = [("name", Text(at(i, 6), l.name.clone())), ("userMetadataItems", Ref(6)), ("visible", Bool(l.visible)), ("isBackground", Bool(i == 0)), ("opacity", Byte((l.opacity * l.fill * 255.0).round() as u8))];
+        o.class(at(i, 3), DATA, "PaintDotNet.Layer+LayerProperties", &look);
+        let op = ["Normal", "Multiply", "Additive", "ColorBurn", "ColorDodge", "Overlay", "Difference", "Lighten", "Darken", "Screen"].into_iter().find(|n| blend(&format!("{n}BlendOp"), 0).0 == l.blend);
+        if op.is_none() && !notes.contains(&Note::BlendChanged) {
+            notes.push(Note::BlendChanged);
+        }
+        o.class(at(i, 4), CORE, &format!("PaintDotNet.UserBlendOps+{}BlendOp", op.unwrap_or("Normal")), &[]);
+        o.class(at(i, 5), CORE, "PaintDotNet.MemoryBlock", &[("length64", Long(w as i64 * h as i64 * 4)), ("bitmapWidth", Int(0)), ("bitmapHeight", Int(0)), ("hasParent", Bool(false)), ("deferred", Bool(true))]);
+    }
+    o.0.push(11);
+
+    let small = super::flat::encode(&super::plain::thumb(&whole, 256), &d.color, &super::flat::ExportOptions { srgb: true, embed: false, ..Default::default() })?;
+    let xml = format!("<pdnImage width=\"{w}\" height=\"{h}\" layers=\"{}\" savedWithVersion=\"3.511.4977.23448\"><custom><thumb png=\"{}\" /></custom></pdnImage>", layers.len(), base64::engine::general_purpose::STANDARD.encode(small));
+    let mut f = MAGIC.to_vec();
+    f.extend(&(xml.len() as u32).to_le_bytes()[..3]);
+    f.extend(xml.as_bytes());
+    f.extend([0, 1]);
+    f.extend(o.0);
+    // Die Pixel jeder Ebene, Blau zuerst, in einzeln gepackten Stücken.
+    const PIECE: usize = 131_072;
+    for l in &layers {
+        let r = d.rect().translate(-l.x, -l.y);
+        let mut p = l.pixels.crop(r);
+        p.set_depth(8);
+        p.data.par_chunks_exact_mut(4).for_each(|c| c.swap(0, 2));
+        let parts: Vec<Vec<u8>> = p
+            .data
+            .par_chunks(PIECE)
+            .map(|c| {
+                use std::io::Write;
+                let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                e.write_all(c).and_then(|_| e.finish())
+            })
+            .collect::<std::io::Result<_>>()?;
+        f.push(0);
+        f.extend((PIECE as u32).to_be_bytes());
+        for (i, c) in parts.iter().enumerate() {
+            f.extend((i as u32).to_be_bytes());
+            f.extend((c.len() as u32).to_be_bytes());
+            f.extend(c);
+        }
+    }
+    Ok((f, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn written_files_read_back() {
+        let big = PixelBuf::filled(300, 200, [10, 90, 200, 255]);
+        let mut a = Layer::raster("Oben ä", PixelBuf::filled(20, 10, [200, 30, 40, 128]), 5, 7);
+        (a.opacity, a.blend, a.visible) = (0.5, BlendMode::Multiply, false);
+        let mut g = Layer::group("Gruppe", vec![Layer::raster("Innen", PixelBuf::filled(4, 4, [1, 2, 3, 255]), 290, 190)]);
+        g.opacity = 0.4;
+        let d = Document::from_layers(300, 200, 96.0, vec![Layer::raster("Grund", big, 0, 0), a, g]);
+        let (f, notes) = encode(&d).unwrap();
+        assert_eq!(notes, [Note::Merged]);
+        let o = decode(&f).unwrap().doc;
+        assert_eq!((o.width, o.height, o.layers.len()), (300, 200, 3));
+        let l = &o.layers[1];
+        assert_eq!((l.name.as_str(), l.visible, l.blend, l.pixels.get(5, 7), l.pixels.get(4, 7)[3]), ("Oben ä", false, BlendMode::Multiply, [200, 30, 40, 128], 0));
+        assert_eq!((o.layers[2].pixels.get(299, 199), (o.layers[2].opacity * 10.0).round()), ([0; 4], 4.0));
+        assert_eq!(o.layers[2].pixels.get(291, 191), [1, 2, 3, 255]);
+        assert!((0..f.len()).step_by(7).all(|n| decode(&f[..n]).is_err()));
+    }
+}

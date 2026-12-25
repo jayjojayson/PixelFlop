@@ -126,11 +126,20 @@ impl App {
             self.set.sidebar = s.response.rect.width().clamp(240.0, 520.0);
             }
         }
+        if self.tl.open {
+            let r = Panel::bottom("timeline").resizable(false).show_separator_line(false).exact_size((126.0 + k.gap).round()).frame(area_frame(k.panel, Margin { left: g, right: g, top: g, bottom: 0 })).show(ui, |ui| {
+                if busy {
+                    ui.disable();
+                }
+                self.timeline_ui(ui);
+            });
+            line(ui, r.response.rect, false);
+        }
         let area = ui.available_rect_before_wrap();
         CentralPanel::default().frame(Frame::new().outer_margin(Margin::same(g))).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_enabled_ui(!busy, |ui| self.tabs(ui));
-            self.canvas(ui);
+            self.work_area(ui);
         });
         if !self.ui.panels_hidden {
             let ctx = ui.ctx().clone();
@@ -413,6 +422,9 @@ impl App {
             let (w, h, dpi, z) = (d.doc.width, d.doc.height, d.doc.dpi, d.view.map_or(1.0, |v| v.zoom));
             let c = &d.doc.color;
             let mut color = format!("{}/{} · {}", loc(c.mode.title(crate::lang::de())), d.doc.depth, c.profile().name);
+            if let Some(tab) = &d.doc.color.table {
+                color = if tab.bitmap { "Bitmap".into() } else { format!("{} · {} {}", t("Indiziert", "Indexed"), tab.colors.len(), t("Farben", "colors")) };
+            }
             if d.proofing {
                 color += &format!(" · Proof: {}", d.proof_for.0.name);
             }

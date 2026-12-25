@@ -641,6 +641,34 @@ pub struct Tally {
     pub color: [u8; 3],
     pub points: Vec<[f32; 2]>,
 }
+/// Maßstab: So viele Pixel entsprechen `length` Einheiten.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scale {
+    pub px: f32,
+    pub length: f32,
+    pub unit: String,
+}
+impl Scale {
+    /// Einheiten je Pixel
+    pub fn per_px(&self) -> f32 {
+        if self.px > 0.0 { self.length / self.px } else { 1.0 }
+    }
+}
+/// Zeile im Messprotokoll, Längen in der Einheit des Maßstabs zum Zeitpunkt der Messung.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    pub name: String,
+    pub count: u32,
+    pub length: Option<f32>,
+    pub angle: Option<f32>,
+    pub area: Option<f32>,
+    pub perimeter: Option<f32>,
+    pub w: f32,
+    pub h: f32,
+    /// Grauwerte: kleinster, mittlerer, größter.
+    pub gray: Option<[f32; 3]>,
+    pub unit: String,
+}
 /// Bereich, der einzeln exportiert wird.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Slice {
@@ -683,6 +711,20 @@ pub struct Document {
     /// Zeichen- und Absatzformate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text_styles: Vec<crate::text::TextStyle>,
+    /// Farbaufnehmer: Stellen, deren Farbe das Info-Paneel ständig zeigt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub samplers: Vec<[f32; 2]>,
+    /// Maßstab für Messungen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Scale>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measured: Vec<Measured>,
+    #[serde(default, skip_serializing_if = "crate::meta::FileInfo::is_empty")]
+    pub info: crate::meta::FileInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<crate::anim::Timeline>,
+    #[serde(default, skip_serializing_if = "crate::dataset::Variables::is_empty")]
+    pub variables: crate::dataset::Variables,
     pub name_seq: u32,
     /// Farbmodell, Profil und eigene Druckfarben.
     #[serde(default)]
@@ -767,6 +809,12 @@ impl Document {
             paths: vec![],
             comps: vec![],
             text_styles: vec![],
+            samplers: vec![],
+            scale: None,
+            measured: vec![],
+            info: Default::default(),
+            timeline: None,
+            variables: Default::default(),
             name_seq: 0,
             color: ColorSetup::default(),
             depth: 8,
@@ -827,14 +875,27 @@ impl Document {
     }
     /// Nach jedem Schritt: Rasterebenen passen danach zu Farbmodell und Farbtiefe.
     pub fn settle(&mut self) {
+        if self.color.table.is_some() {
+            self.depth = 8;
+        }
         self.color.hdr = self.depth == 32;
         let shell = Document { layers: vec![], selection: None, channels: vec![], ..self.clone() };
         for l in &mut self.layers {
-            l.walk_mut(&mut |l| if l.is_raster() { shell.adopt(&mut l.pixels) });
+            l.walk_mut(&mut |l| {
+                if l.is_raster() {
+                    shell.adopt(&mut l.pixels);
+                    if let Some(t) = shell.color.table.as_ref().filter(|t| !t.fits(&l.pixels)) {
+                        t.snap(Arc::make_mut(&mut l.pixels));
+                    }
+                }
+            });
         }
     }
     pub fn set_depth(&mut self, depth: u8) {
         self.depth = clean_depth(depth);
+        if self.depth > 8 {
+            self.color.table = None;
+        }
         self.settle();
     }
     /// Von 32 Bit auf 8 oder 16: `f` bringt helle Stellen vorher in den darstellbaren Bereich.
@@ -936,6 +997,7 @@ impl Document {
         let old = self.color.clone();
         self.color.mode = to.mode;
         self.color.duo.clear();
+        self.color.table = None;
         // Lab und Graustufen kennen nur ihr eingebautes Profil.
         self.color.profile = matches!(to.mode, Mode::Rgb | Mode::Cmyk).then(|| to.clone());
         if !self.color.is_cmyk() {

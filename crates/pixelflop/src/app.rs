@@ -54,6 +54,8 @@ pub struct UiState {
     pub panels_hidden: bool,
     pub canvas: Option<Rect>,
     pub cursor: Option<[f32; 2]>,
+    /// Kachel der Mustervorschau, in der gerade gearbeitet wird.
+    pub fold: [f32; 2],
 }
 
 pub struct App {
@@ -131,6 +133,8 @@ pub struct App {
     pub cust: crate::custom::Custom,
     pub lib: crate::library::Library,
     pub clones: crate::panels::info::Clones,
+    pub wins: crate::views::Windows,
+    pub tl: crate::timeline::Strip,
     /// Bild, das gerade erzeugt wird.
     pub making: Option<crate::bridge::Stop>,
     pub tx: Sender<(String, Done)>,
@@ -208,6 +212,8 @@ impl App {
             cust: Default::default(),
             lib,
             clones: Default::default(),
+            wins: Default::default(),
+            tl: Default::default(),
             making: None,
             tx,
             rx,

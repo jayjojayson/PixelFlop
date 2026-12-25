@@ -3644,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "directories",
  "eframe",
@@ -3668,7 +3668,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-cad"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "manifold-rust",
  "pixelflop-core",
@@ -3681,17 +3681,22 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-core"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
+ "base64",
+ "exr",
  "flate2",
  "fontdb",
+ "gif",
  "i_overlay",
  "image",
  "jpeg-encoder",
  "moxcms",
+ "png",
  "rawler",
  "rayon",
  "resvg",
+ "roxmltree",
  "rustybuzz",
  "serde",
  "serde_json",
@@ -3703,7 +3708,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-update"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "minisign-verify",
  "semver",

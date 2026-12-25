@@ -330,7 +330,7 @@ impl Cmd {
     pub fn all() -> Vec<Cmd> {
         use Cmd::*;
         let mut v = vec![
-            New, Open, Place, Save, SaveAs, SaveLayered(Layered::Psd), SaveLayered(Layered::Psb), SaveLayered(Layered::Tiff), SaveLayered(Layered::Ora), SaveLayered(Layered::Kra), SaveLayered(Layered::Xcf), Export, Print, Batch, Record, PlayAction, Close, CloseAll, Quit, Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform, Warp, DefinePattern, DefineTip,
+            New, Open, Place, Save, SaveAs, SaveLayered(Layered::Psd), SaveLayered(Layered::Psb), SaveLayered(Layered::Tiff), SaveLayered(Layered::Ora), SaveLayered(Layered::Kra), SaveLayered(Layered::Xcf), SaveLayered(Layered::Pdn), SaveLayered(Layered::Exr), Export, Print, Batch, Record, PlayAction, Close, CloseAll, Quit, Undo, Redo, Cut, Copy, CopyMerged, Paste, Clear, Fill, FillFg, FillBg, StrokeSel, ContentFill, Transform, Warp, DefinePattern, DefineTip,
             VecReveal, VecFromPath, VecRaster, VecToggle, VecDelete, LinkLayers, Combine(BoolOp::Add), Combine(BoolOp::Subtract), Combine(BoolOp::Intersect), Combine(BoolOp::Exclude),
             LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180, Prefs, AutoTone, AutoContrast, AutoColor, Equalize, ShadowsHighlights, ModeGray, ModeDuotone, ModeRgb, ModeCmyk, ModeLab, ModeMulti, Depth8, Depth16, Depth32, NewSpot, AssignProfile, ConvertProfile, ProofColors, GamutWarning, ProofSetup, ImageSize, CanvasSize, RotCw, RotCcw, Rot180, RotAny,
             FlipH, FlipV, CropSel, Trim, DuplicateDoc, NewLayer, ViaCopy, ViaCut, DupLayer, DelLayer, NewGroup, GroupSel, Ungroup, FillLayer(FillKind::Solid), FillLayer(FillKind::Gradient),
@@ -344,6 +344,7 @@ impl Cmd {
         v.extend(Extra::ALL.iter().map(|x| X(*x)));
         v.extend((0..=pixelflop_core::smart::StackMode::ALL.len()).map(|i| X(Extra::Stack(i))));
         v.extend((0..Pane::ALL.len()).map(|i| X(Extra::Pane(i))));
+        v.extend((0..pixelflop_core::color::Vision::ALL.len()).map(|i| X(Extra::Vision(i))));
         v.extend((0..crate::dock::workspaces().len()).map(|i| X(Extra::Workspace(i))));
         v.extend(Theme::ALL.map(SetTheme));
         v.extend(Lang::ALL.map(Language));
@@ -1293,7 +1294,7 @@ impl App {
             PixelGrid => Some(s.set.pixel_grid),
             QuickMask => Some(s.d().is_some_and(|d| d.quick)),
             Record => Some(s.actions.recording.is_some()),
-            ModeGray | ModeDuotone | ModeRgb | ModeCmyk | ModeLab | ModeMulti => Some(s.d().is_some_and(|d| crate::modes::mode_of(c) == d.doc.color.mode)),
+            ModeGray | ModeDuotone | ModeRgb | ModeCmyk | ModeLab | ModeMulti => Some(s.d().is_some_and(|d| crate::modes::mode_of(c) == d.doc.color.mode && d.doc.color.table.is_none())),
             Depth8 => Some(s.d().is_some_and(|d| d.doc.depth == 8)),
             Depth16 => Some(s.d().is_some_and(|d| d.doc.depth == 16)),
             Depth32 => Some(s.d().is_some_and(|d| d.doc.depth == 32)),
@@ -1302,8 +1303,10 @@ impl App {
             SetTheme(x) => Some(s.set.theme == x),
             FollowSystem => Some(s.set.follow_system),
             Language(l) => Some(lang() == l),
+            X(Extra::Timeline) => Some(s.tl.open),
             X(Extra::Simple) => Some(s.set.simple),
             X(Extra::Expert) => Some(!s.set.simple),
+            X(x) if s.view_mark(x).is_some() => s.view_mark(x),
             X(Extra::Pane(i)) => Some(!s.ui.panels_hidden && s.pane_shown(Pane::ALL[i])),
             _ => None,
         };
@@ -1333,10 +1336,11 @@ impl App {
                 let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, c.name(), has, None, &mut go);
                 item(ui, Place);
                 item(ui, X(Extra::PlaceLinked));
+                item(ui, X(Extra::OpenSmart));
                 item(ui, X(Extra::LoadStack));
                 crate::custom::line(ui);
                 let layered = Layered::ALL.map(SaveLayered);
-                for c in [Save, SaveAs, X(Extra::SaveCopy), X(Extra::Revert), Export, X(Extra::ExportLayer)] {
+                for c in [Save, SaveAs, X(Extra::SaveCopy), X(Extra::Revert), Export, X(Extra::ExportLayer), X(Extra::ExportAnim), X(Extra::ExportSets)] {
                     item(ui, c);
                 }
                 item(ui, X(Extra::Package));
@@ -1352,9 +1356,18 @@ impl App {
                     item(ui, c);
                 }
                 crate::custom::line(ui);
+                item(ui, X(Extra::FileInfo));
                 item(ui, Print);
                 crate::custom::line(ui);
-                for c in [Batch, Record, PlayAction, X(Extra::Scripts), X(Extra::Assistant), X(Extra::Panorama), X(Extra::Hdr)] {
+                for c in [Record, PlayAction, X(Extra::Condition), X(Extra::Droplet)] {
+                    item(ui, c);
+                }
+                ui.menu_button(t("Viele Bilder", "Many Images"), |ui| {
+                    for c in [Batch, X(Extra::Processor), X(Extra::ContactSheet), X(Extra::Panorama), X(Extra::Hdr)] {
+                        item(ui, c);
+                    }
+                });
+                for c in [X(Extra::Scripts), X(Extra::Assistant)] {
                     item(ui, c);
                 }
                 crate::custom::line(ui);
@@ -1374,7 +1387,7 @@ impl App {
                 items!(ui, Undo, Redo, X(Extra::Fade));
                 crate::custom::line(ui);
                 items!(ui, Cut, Copy, CopyMerged, Paste);
-                ui.menu_button(t("Einfügen spezial", "Paste Special"), |ui| items!(ui, X(Extra::PasteInPlace), X(Extra::PasteInto), X(Extra::PasteOutside)));
+                ui.menu_button(t("Einfügen spezial", "Paste Special"), |ui| items!(ui, X(Extra::PasteInPlace), X(Extra::PasteInto), X(Extra::PasteOutside), X(Extra::ClipNew)));
                 items!(ui, Clear);
                 crate::custom::line(ui);
                 items!(ui, Fill, FillFg, FillBg, ContentFill, X(Extra::Carve), StrokeSel);
@@ -1392,11 +1405,13 @@ impl App {
             ui.menu_button(t("Bild", "Image"), |ui| {
                 wide(ui);
                 ui.menu_button(t("Modus", "Mode"), |ui| {
-                    items!(ui, ModeGray, ModeDuotone, ModeRgb, ModeCmyk, ModeLab, ModeMulti);
+                    items!(ui, X(Extra::Bitmap), ModeGray, ModeDuotone, X(Extra::Indexed), ModeRgb, ModeCmyk, ModeLab, ModeMulti);
                     crate::custom::line(ui);
                     items!(ui, Depth8, Depth16, Depth32);
                     crate::custom::line(ui);
                     items!(ui, AssignProfile, ConvertProfile);
+                    crate::custom::line(ui);
+                    items!(ui, X(Extra::ColorTable), X(Extra::Trap));
                 });
                 ui.menu_button(t("Korrekturen", "Adjustments"), |ui| {
                     wide(ui);
@@ -1411,11 +1426,15 @@ impl App {
                 });
                 items!(ui, AutoTone, AutoContrast, AutoColor);
                 crate::custom::line(ui);
-                items!(ui, ImageSize, CanvasSize);
+                items!(ui, ImageSize, X(Extra::FitImage), CanvasSize);
                 ui.menu_button(t("Bilddrehung", "Image Rotation"), |ui| items!(ui, RotCw, RotCcw, Rot180, RotAny, FlipH, FlipV));
                 items!(ui, CropSel, Trim, X(Extra::RevealAll));
                 crate::custom::line(ui);
                 items!(ui, DuplicateDoc, X(Extra::ApplyImage), X(Extra::Calculations), X(Extra::SplitChannels), X(Extra::SplitScans));
+                crate::custom::line(ui);
+                items!(ui, X(Extra::Variables));
+                ui.menu_button(t("Messen", "Measurement"), |ui| items!(ui, X(Extra::Measure), X(Extra::MeasureLog), X(Extra::SetScale)));
+                ui.menu_button(t("Bildfolge", "Animation"), |ui| items!(ui, X(Extra::Timeline), X(Extra::FramesFromLayers), X(Extra::PlayFrames), X(Extra::ExportAnim)));
             });
             ui.menu_button(t("Ebene", "Layer"), |ui| {
                 wide(ui);
@@ -1520,7 +1539,11 @@ impl App {
                 wide(ui);
                 items!(ui, ZoomIn, ZoomOut, Fit, X(Extra::FitLayer), Zoom100, Zoom200, X(Extra::PrintSize));
                 crate::custom::line(ui);
+                ui.menu_button(t("Ansicht drehen", "Rotate View"), |ui| items!(ui, X(Extra::TurnCw), X(Extra::TurnCcw), X(Extra::MirrorView), X(Extra::TurnReset)));
+                items!(ui, X(Extra::Repeat));
+                crate::custom::line(ui);
                 items!(ui, ProofSetup, ProofColors, GamutWarning);
+                ui.menu_button(t("Farbfehlsichtigkeit", "Color Blindness"), |ui| (0..pixelflop_core::color::Vision::ALL.len()).for_each(|i| item(ui, X(Extra::Vision(i)))));
                 crate::custom::line(ui);
                 items!(ui, Rulers, Grid, PixelGrid, Guides, Snap, NewGuide, X(Extra::GuideLayout), X(Extra::GuidesLayer), ClearGuides);
                 crate::custom::line(ui);
@@ -1563,7 +1586,12 @@ impl App {
                         });
                     });
                 });
-                items!(ui, X(Extra::Customize));
+                items!(ui, X(Extra::Customize), X(Extra::Timeline));
+                ui.menu_button(t("Bilder anordnen", "Arrange Images"), |ui| {
+                    items!(ui, X(Extra::TileOff), X(Extra::TileColumns), X(Extra::TileRows), X(Extra::TileGrid));
+                    crate::custom::line(ui);
+                    items!(ui, X(Extra::NewWindow), X(Extra::LinkViews));
+                });
                 crate::custom::line(ui);
                 for i in 0..Pane::ALL.len() {
                     item(ui, X(Extra::Pane(i)));

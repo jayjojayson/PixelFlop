@@ -41,7 +41,9 @@ pub struct Call {
 impl Call {
     /// Greift auf Dateien zu oder verwirft Arbeit.
     fn risky(&self) -> bool {
-        matches!(self.name.as_str(), "open_image" | "save_image" | "place_image" | "close_image" | "open_model" | "save_model" | "close_model")
+        matches!(self.name.as_str(), "open_image" | "save_image" | "place_image" | "close_image" | "open_model" | "save_model" | "close_model" | "save_animation")
+            // Ein Pfad schreibt eine Datei, ohne ihn ist es nur ein Blick.
+            || self.name == "render_model" && !self.args["path"].is_null()
     }
 }
 

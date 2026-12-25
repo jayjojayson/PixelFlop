@@ -20,7 +20,7 @@ use std::sync::Arc;
 const EVERY: f64 = 2.0;
 
 /// Stand einer Datei: Änderungszeit und Länge.
-type Stamp = (u64, u64);
+pub type Stamp = (u64, u64);
 
 /// Was über verknüpfte Dateien bekannt ist.
 #[derive(Default)]
@@ -32,7 +32,7 @@ pub struct Links {
     bad: HashMap<PathBuf, Stamp>,
 }
 
-fn stamp(p: &Path) -> Option<Stamp> {
+pub fn stamp(p: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(p).ok().filter(|m| m.is_file())?;
     let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some((t.as_millis() as u64, m.len()))
@@ -437,7 +437,7 @@ impl App {
         }
         self.links.last = now;
         self.links_check(false);
-        if !self.links.seen.is_empty() {
+        if self.cad_links_tick() || !self.links.seen.is_empty() {
             self.ctx.request_repaint_after_secs(EVERY as f32 + 0.1);
         }
     }

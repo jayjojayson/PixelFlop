@@ -24,7 +24,7 @@ use std::sync::Arc;
 macro_rules! extras {
     ($($name:ident, $records:literal, $de:literal, $en:literal;)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Extra { $($name,)* CompApply(usize), CompUpdate(usize), CompDelete(usize), Stack(usize), Pane(usize), Workspace(usize), WorkspaceDelete(usize) }
+        pub enum Extra { $($name,)* CompApply(usize), CompUpdate(usize), CompDelete(usize), Stack(usize), Pane(usize), Workspace(usize), WorkspaceDelete(usize), Vision(usize) }
         impl Extra {
             pub const ALL: &'static [Extra] = &[$(Extra::$name),*];
             pub fn name(self) -> &'static str {
@@ -35,6 +35,7 @@ macro_rules! extras {
                     Extra::CompDelete(_) => t("Ebenenkomposition löschen", "Delete Layer Comp"),
                     Extra::Pane(i) => crate::dock::Pane::ALL.get(i).map_or("", |x| x.name()),
                     Extra::Workspace(i) => crate::dock::workspaces().get(i).copied().unwrap_or(t("Eigener Arbeitsbereich", "Custom Workspace")),
+                    Extra::Vision(i) => crate::views::vision_name(i),
                     Extra::WorkspaceDelete(_) => t("Arbeitsbereich löschen", "Delete Workspace"),
                     Extra::Stack(i) => match i.checked_sub(1).and_then(|i| pixelflop_core::smart::StackMode::ALL.get(i)) {
                         Some(m) => crate::lang::loc(m.name(de())),
@@ -148,6 +149,38 @@ extras! {
     WorkspaceSave, false, "Arbeitsbereich sichern …", "Save Workspace…";
     Customize, false, "Oberfläche anpassen …", "Customize Interface…";
     LoadPresets, false, "Vorgaben laden …", "Load Presets…";
+    TurnCw, false, "Ansicht im Uhrzeigersinn drehen", "Rotate View Clockwise";
+    TurnCcw, false, "Ansicht gegen den Uhrzeigersinn drehen", "Rotate View Counterclockwise";
+    TurnReset, false, "Ansicht zurücksetzen", "Reset View Rotation";
+    MirrorView, false, "Ansicht spiegeln", "Flip View";
+    Repeat, false, "Mustervorschau", "Pattern Preview";
+    TileOff, false, "Ein Fenster", "Single Window";
+    TileColumns, false, "Fenster nebeneinander", "Windows Side by Side";
+    TileRows, false, "Fenster untereinander", "Windows Stacked";
+    TileGrid, false, "Fenster im Raster", "Windows in a Grid";
+    NewWindow, false, "Neues Fenster für dieses Bild", "New Window for This Image";
+    LinkViews, false, "Ansichten koppeln", "Link Views";
+    Indexed, false, "Indizierte Farben …", "Indexed Color…";
+    Bitmap, false, "Bitmap …", "Bitmap…";
+    ColorTable, false, "Farbtabelle …", "Color Table…";
+    Trap, false, "Überfüllung …", "Trapping…";
+    FileInfo, false, "Datei-Informationen …", "File Info…";
+    SetScale, false, "Maßstab festlegen …", "Set Measurement Scale…";
+    Measure, false, "Messen", "Measure";
+    MeasureLog, false, "Messprotokoll …", "Measurement Log…";
+    Variables, false, "Variablen und Datensätze …", "Variables and Data Sets…";
+    ExportSets, false, "Datensätze exportieren …", "Export Data Sets…";
+    Timeline, false, "Zeitleiste", "Timeline";
+    FramesFromLayers, true, "Einzelbilder aus Ebenen", "Frames from Layers";
+    PlayFrames, false, "Bildfolge abspielen", "Play Animation";
+    ExportAnim, false, "Bewegtes Bild exportieren …", "Export Animation…";
+    Processor, false, "Bildprozessor …", "Image Processor…";
+    ContactSheet, false, "Kontaktabzug …", "Contact Sheet…";
+    FitImage, false, "Bild einpassen …", "Fit Image…";
+    Droplet, false, "Programm zum Daraufziehen …", "Create Droplet…";
+    Condition, false, "Bedingten Schritt einfügen …", "Insert Conditional Step…";
+    ClipNew, false, "Neues Bild aus Zwischenablage", "New Image from Clipboard";
+    OpenSmart, false, "Als Smartobjekt öffnen …", "Open as Smart Object…";
     MakeImage, false, "Bild erzeugen …", "Generate Image…";
     MakeFill, false, "Auswahl mit Beschreibung füllen …", "Fill Selection from Description…";
     MakeChange, false, "Bild nach Beschreibung ändern …", "Change Image from Description…";
@@ -168,16 +201,19 @@ impl Extra {
             Extra::LayerBelow => (Modifiers::ALT, Key::OpenBracket),
             Extra::Assistant => (Modifiers::NONE, Key::F2),
             Extra::Scripts => (Modifiers::NONE, Key::F3),
+            Extra::ClipNew => (c | Modifiers::ALT, Key::N),
+            Extra::FileInfo => (c | Modifiers::ALT | Modifiers::SHIFT, Key::I),
+            Extra::Measure => (c | Modifiers::SHIFT, Key::M),
             _ => return None,
         })
     }
     /// Lässt laufende Modi in Ruhe.
     pub fn quiet(self) -> bool {
-        matches!(self, Extra::FitLayer | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Timeline | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -189,6 +225,8 @@ pub enum PasteHow {
     InPlace,
     Into,
     Outside,
+    /// Als eigenes Bild
+    New,
 }
 
 pub enum Ask {
@@ -199,6 +237,10 @@ pub enum Ask {
     Comp { name: String },
     Make(crate::generate::Make),
     Photo(crate::photo::PhotoAsk),
+    Plus(crate::plus::PlusAsk),
+    Serial(crate::serial::SerialAsk),
+    Anim(crate::timeline::AnimAsk),
+    Cad(crate::cad::looks::CadAsk),
     /// Fehlende Schriften mit ihrem Ersatz.
     Fonts(Vec<(String, String)>),
     KeepShape { name: String, path: Vec<pixelflop_core::shape::SubPath> },
@@ -207,6 +249,27 @@ pub enum Ask {
     Workspace { name: String },
 }
 impl Ask {
+    pub fn width(&self) -> f32 {
+        match self {
+            Ask::Plus(p) => p.width(),
+            Ask::Serial(_) => 370.0,
+            Ask::Anim(_) => 350.0,
+            Ask::Cad(a) => a.width(),
+            _ => 320.0,
+        }
+    }
+    /// Die Eingabetaste schreibt hier Zeilen oder gehört den Feldern.
+    pub fn typing(&self) -> bool {
+        matches!(self, Ask::Make(_)) || matches!(self, Ask::Plus(p) if p.typing())
+    }
+    /// Der Dialog als Schritt einer Aktion.
+    pub fn step(&self) -> Option<Step> {
+        match self {
+            Ask::Plus(p) => p.step(),
+            Ask::Serial(p) => p.step(),
+            _ => None,
+        }
+    }
     pub fn title(&self) -> &'static str {
         match self {
             Ask::Fade { .. } => t("Verblassen", "Fade"),
@@ -216,6 +279,10 @@ impl Ask {
             Ask::Comp { .. } => t("Neue Ebenenkomposition", "New Layer Comp"),
             Ask::Make(m) => m.title(),
             Ask::Photo(p) => p.title(),
+            Ask::Plus(p) => p.title(),
+            Ask::Serial(p) => p.title(),
+            Ask::Cad(a) => a.title(),
+            Ask::Anim(_) => t("Bewegtes Bild exportieren", "Export Animation"),
             Ask::Fonts(_) => t("Fehlende Schriften", "Missing Fonts"),
             Ask::KeepShape { .. } => t("Eigene Form speichern", "Save Custom Shape"),
             Ask::Preset { index: Some(_), .. } => t("Vorgabe umbenennen", "Rename Preset"),
@@ -612,7 +679,8 @@ impl App {
                 let b = d.doc.selected_roots().iter().filter_map(|i| d.doc.layer(*i)).fold(IRect::EMPTY, |r, l| r.union(&l.content_bounds()));
                 if !b.is_empty() {
                     let z = ((r.width() - 48.0).max(40.0) * ppp / b.w() as f32).min((r.height() - 48.0).max(40.0) * ppp / b.h() as f32);
-                    d.view = Some(View { zoom: z.clamp(0.01, 64.0), center: [(b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0] });
+                    let old = d.view.unwrap_or(View::new(1.0, [0.0; 2]));
+                    d.view = Some(View { zoom: z.clamp(0.01, 64.0), center: [(b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0], fit: false, ..old });
                 }
             }
             Extra::PrintSize => {
@@ -631,6 +699,10 @@ impl App {
             Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::OnPath | Extra::InShape | Extra::Unflow | Extra::ToPoint | Extra::ToBox | Extra::FixFonts | Extra::SelShape | Extra::KeepShape | Extra::CopyCss | Extra::CopySvg => self.type_cmd(x),
             Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartEdit | Extra::SmartReplace | Extra::SmartExport | Extra::SmartRelink | Extra::SmartEmbed | Extra::LinksUpdate | Extra::FrameFrom | Extra::FramePlace | Extra::FrameCover | Extra::FrameContain
             | Extra::Stack(_) => self.smart_cmd(x),
+            Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::TileOff | Extra::TileColumns | Extra::TileRows | Extra::TileGrid | Extra::NewWindow | Extra::LinkViews => self.view_cmd(x),
+            Extra::Indexed | Extra::Bitmap | Extra::ColorTable | Extra::Trap | Extra::FileInfo | Extra::SetScale | Extra::Measure | Extra::MeasureLog | Extra::Variables | Extra::ExportSets => self.plus_cmd(x),
+            Extra::Timeline | Extra::FramesFromLayers | Extra::PlayFrames | Extra::ExportAnim => self.anim_cmd(x),
+            Extra::Processor | Extra::ContactSheet | Extra::FitImage | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart => self.serial_cmd(x),
             Extra::MakeImage => self.ask_make(crate::generate::Mode::New),
             Extra::MakeFill => self.ask_make(crate::generate::Mode::Fill),
             Extra::MakeChange => self.ask_make(crate::generate::Mode::Change),
@@ -661,6 +733,10 @@ impl App {
         match a {
             Ask::Make(m) => return self.make_ui(ui, m),
             Ask::Photo(p) => return self.photo_ask_ui(ui, p),
+            Ask::Plus(p) => return self.plus_ui(ui, p),
+            Ask::Serial(p) => return self.serial_ui(ui, p),
+            Ask::Anim(p) => return self.anim_ui(ui, p),
+            Ask::Cad(p) => return self.cad_ask_ui(ui, p),
             Ask::Fade { opacity, blend } => {
                 slider(ui, t("Deckkraft", "Opacity"), opacity, 0.0..=100.0, "%");
                 field(ui, t("Modus", "Mode"), |ui| _ = blend_combo(ui, "fade-blend", blend, false, 160.0));
@@ -717,6 +793,10 @@ impl App {
         match a {
             Ask::Make(m) => self.make_start(m),
             Ask::Photo(p) => self.photo_ask_done(p),
+            Ask::Plus(p) => self.plus_done(p),
+            Ask::Serial(p) => self.serial_done(p),
+            Ask::Anim(p) => self.anim_done(p),
+            Ask::Cad(p) => self.cad_ask_done(p),
             Ask::Fonts(list) => self.swap_fonts(&list),
             Ask::KeepShape { name, path } => self.keep_shape(name, path),
             Ask::Preset { kind, index, name, group, was } => self.preset_rename(kind, index, &name, &group, &was),
