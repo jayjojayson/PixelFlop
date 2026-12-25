@@ -934,7 +934,7 @@ fn along(h: &form::Handle, eye: &Eye, p: Pos2) -> Option<f64> {
     let w = sub(h.o, o);
     let (b, d, e) = (dot(h.dir, dir), dot(h.dir, w), dot(dir, w));
     let k = 1.0 - b * b;
-    (k > 1e-4).then(|| (b * e - d) / k)
+    (k > 1e-4).then_some((b * e - d) / k)
 }
 fn handles_ui(d: &mut CadDoc, base: &State, eye: &Eye, p: &Painter, resp: &Response, ui: &Ui) {
     let k = tk();

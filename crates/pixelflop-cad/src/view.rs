@@ -55,7 +55,7 @@ impl Camera {
         if self.persp {
             let q = self.span * FAR;
             let f = q / (q - z);
-            return (q - z > q * 0.001).then(|| ([w / 2.0 + x * k * f, h / 2.0 - y * k * f], f));
+            return (q - z > q * 0.001).then_some(([w / 2.0 + x * k * f, h / 2.0 - y * k * f], f));
         }
         Some(([w / 2.0 + x * k, h / 2.0 - y * k], z))
     }
