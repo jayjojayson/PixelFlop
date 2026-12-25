@@ -68,3 +68,7 @@ cargo test --workspace                      # alle Tests, auch die der Oberfläc
 - [Architektur](docs/ARCHITEKTUR.md)
 - [Funktionsumfang und Annahmen](docs/FUNKTIONSUMFANG.md)
 - [Release veröffentlichen](docs/RELEASE.md)
+
+---
+
+AI tools helped make this project.
