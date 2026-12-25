@@ -54,7 +54,7 @@ fn scan(dir: &Path, add: &mut dyn FnMut(&str, &str)) {
         if p.is_dir() {
             scan(&p, add);
         } else if p.extension().is_some_and(|x| x == "rs") {
-            let s: Vec<char> = std::fs::read_to_string(&p).unwrap().chars().collect();
+            let s: Vec<char> = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n").chars().collect();
             for i in 1..s.len().saturating_sub(2) {
                 if s[i] != 't' || s[i + 1] != '(' || s[i - 1].is_alphanumeric() || matches!(s[i - 1], '_' | '.') {
                     continue;
@@ -79,7 +79,14 @@ fn texts() -> Texts {
         set_lang(Lang::En);
         d.into_iter().zip(f()).collect::<Vec<_>>()
     };
-    use pixelflop::{more::Extra, tools::Tool};
+    use pixelflop::{cad::cmd::CadCmd, more::Extra, tools::Tool};
+    for (d, e) in both(&|| CadCmd::ALL.iter().flat_map(|x| [x.name().into(), x.tip().into()]).collect()) {
+        add(&d, &e);
+    }
+    pixelflop_core::figures::all().iter().for_each(|x| add(x.de, x.en));
+    pixelflop_cad::model::Kind::NAMES.iter().for_each(|x| add(x.1, x.2));
+    pixelflop_cad::model::MATERIALS.iter().for_each(|x| add(x.0, x.1));
+    pixelflop_cad::Error::all().iter().for_each(|x| add(&x.message(true), &x.message(false)));
     for (d, e) in both(&|| Tool::ALL.iter().flat_map(|x| [x.name().into(), x.tip().into()]).chain(Extra::ALL.iter().map(|x| x.name().into())).collect()) {
         add(&d, &e);
     }

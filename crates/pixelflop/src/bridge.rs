@@ -6,7 +6,7 @@ use crate::canvas::Act;
 use crate::mcp::{self, Out, Server};
 use crate::remote::Res;
 use crate::settings::dirs;
-use eframe::egui::Context;
+use eframe::egui::{Context, UserAttentionType, ViewportCommand};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
@@ -41,7 +41,7 @@ pub struct Call {
 impl Call {
     /// Greift auf Dateien zu oder verwirft Arbeit.
     fn risky(&self) -> bool {
-        matches!(self.name.as_str(), "open_image" | "save_image" | "place_image" | "close_image")
+        matches!(self.name.as_str(), "open_image" | "save_image" | "place_image" | "close_image" | "open_model" | "save_model" | "close_model")
     }
 }
 
@@ -88,6 +88,9 @@ impl App {
             }
             if c.ask && c.risky() {
                 self.asked = Some(c);
+                // Liegt das Fenster im Hintergrund, macht das Symbol auf die Nachfrage aufmerksam.
+                self.ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
+                self.ctx.request_repaint();
                 return;
             }
             self.answer(c);

@@ -648,6 +648,9 @@ pub struct Document {
     pub paths: Vec<SavedPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comps: Vec<crate::tidy::LayerComp>,
+    /// Zeichen- und Absatzformate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_styles: Vec<crate::text::TextStyle>,
     pub name_seq: u32,
     /// Farbmodell, Profil und eigene Druckfarben.
     #[serde(default)]
@@ -731,6 +734,7 @@ impl Document {
             slices: vec![],
             paths: vec![],
             comps: vec![],
+            text_styles: vec![],
             name_seq: 0,
             color: ColorSetup::default(),
             depth: 8,

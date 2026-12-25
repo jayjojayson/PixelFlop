@@ -67,6 +67,8 @@ pub struct App {
     pub fg: Rgba,
     pub bg: Rgba,
     pub act: Act,
+    /// Der 3D-Bereich mit seinen offenen Modellen.
+    pub cad: crate::cad::Cad,
     pub xf: Option<Transform>,
     pub crop: Option<Crop>,
     pub warp: Option<crate::forms::WarpMode>,
@@ -118,8 +120,11 @@ pub struct App {
     pub asked: Option<crate::bridge::Call>,
     calling: bool,
     pub live: Option<crate::bridge::Live>,
+    pub net: Option<crate::net::Net>,
+    pub net_error: Option<String>,
     pub keys: crate::ai::Keys,
     pub help: crate::assist::Assist,
+    pub typo: crate::typeset::Typeset,
     /// Bild, das gerade erzeugt wird.
     pub making: Option<crate::bridge::Stop>,
     pub tx: Sender<(String, Done)>,
@@ -146,6 +151,7 @@ impl App {
             fg,
             bg,
             act: Act::None,
+            cad: Default::default(),
             xf: None,
             crop: None,
             warp: None,
@@ -184,8 +190,11 @@ impl App {
             asked: None,
             calling: false,
             live: None,
+            net: None,
+            net_error: None,
             keys: crate::ai::Keys::load(),
             help: Default::default(),
+            typo: Default::default(),
             making: None,
             tx,
             rx,
@@ -209,6 +218,10 @@ impl App {
         }
         self.update_startup();
         self.sync_live();
+        self.sync_net();
+        if self.net_error.is_some() {
+            self.error(self.net_problem());
+        }
     }
 
     pub fn d(&self) -> Option<&Doc> {
@@ -365,6 +378,9 @@ impl App {
     }
 
     fn window_title(&self) -> String {
+        if let Some(d) = self.m() {
+            return format!("{}{} – PixelFlop", if d.dirty() { "• " } else { "" }, d.title);
+        }
         match self.d() {
             Some(d) => format!("{}{} – PixelFlop", if d.dirty() { "• " } else { "" }, d.title),
             None => "PixelFlop".into(),
@@ -414,10 +430,13 @@ impl App {
 use eframe::egui::LayerId as LayerId32;
 
 impl eframe::App for App {
+    /// Läuft auch bei verdecktem oder ausgeblendetem Fenster, damit andere Programme dort weiterarbeiten können.
+    fn logic(&mut self, _ctx: &Context, _frame: &mut eframe::Frame) {
+        self.pump();
+    }
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_theme();
-        self.pump();
         self.drops();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -428,6 +447,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.layout(ui);
         self.assist_ui(&ctx);
+        self.typeset_ui(&ctx);
         self.dialogs(&ctx);
         if let (Some(inks), Some(d)) = (crate::panels::color::changed(), self.dm()) {
             d.doc.color.inks = inks;
@@ -446,6 +466,7 @@ impl eframe::App for App {
         (self.set.fg, self.set.bg) = (self.fg, self.bg);
         self.set.save();
         self.live = None;
+        self.net = None;
         self.leave();
     }
     fn clear_color(&self, _v: &Visuals) -> [f32; 4] {

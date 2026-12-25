@@ -1,0 +1,998 @@
+//! Browser links, Eigenschaften und Parameter rechts, Zeitleiste unten.
+
+use super::cmd::{CadCmd, Group};
+use super::form::{self, Want};
+use super::{COLOR, CadDoc, Mode, Pick, grams, num, view};
+use crate::app::App;
+use crate::icons::{self, Icon};
+use crate::lang::{de, loc, msg, t};
+use crate::theme::{semibold, tk};
+use crate::widgets::{choice, color3_button, hint, icon_button, section};
+use eframe::egui::*;
+use pixelflop_cad::expr::{Num, Param};
+use pixelflop_cad::make::Prim;
+use pixelflop_cad::model::{Kind, MATERIALS};
+use pixelflop_cad::refs::{AxisRef, BodyId, PlaneRef};
+
+/// Umschaltknopf mit Symbol und Text.
+pub fn toggle(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> bool {
+    let k = tk();
+    let g = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.0), if on { k.accent2 } else { k.text });
+    let (r, x) = ui.allocate_exact_size(vec2(g.size().x + 36.0, 26.0), Sense::click());
+    x.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+    let edge = if on { k.accent } else if x.hovered() { k.border2 } else { k.border };
+    ui.painter().rect(r, k.rad(0.6), if on { k.soft } else { k.panel3 }, Stroke::new(1.0, edge), StrokeKind::Inside);
+    icons::paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(15.0, 0.0), Vec2::splat(15.0)), icon, if on { k.accent2 } else { k.text });
+    ui.painter().galley(pos2(r.min.x + 27.0, r.center().y - g.size().y / 2.0), g, k.text);
+    x.clicked()
+}
+
+/// Textfeld, das seinen Inhalt erst beim Verlassen oder mit der Eingabetaste meldet.
+fn commit(ui: &mut Ui, id: Id, cur: &str, width: f32, name: &str, bad: bool) -> Option<String> {
+    let mut s = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| cur.to_string());
+    let mut e = TextEdit::singleline(&mut s).id(id.with("edit")).desired_width(width).margin(Margin::symmetric(6, 4));
+    if bad {
+        e = e.text_color(tk().danger);
+    }
+    let r = ui.add(e);
+    r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, name));
+    let leave = r.lost_focus();
+    let esc = ui.input(|i| i.key_pressed(Key::Escape));
+    if r.has_focus() || r.changed() && !leave {
+        ui.data_mut(|d| d.insert_temp(id, s));
+        return None;
+    }
+    ui.data_mut(|d| d.remove::<String>(id));
+    (leave && !esc && s != cur).then_some(s)
+}
+
+fn kind_cmd(k: &Kind) -> CadCmd {
+    match k {
+        Kind::Sketch { .. } => CadCmd::Sketch,
+        Kind::Extrude { .. } => CadCmd::Extrude,
+        Kind::Revolve { .. } => CadCmd::Revolve,
+        Kind::Sweep { .. } => CadCmd::Sweep,
+        Kind::Loft { .. } => CadCmd::Loft,
+        Kind::Primitive { shape, .. } => match shape {
+            Prim::Box => CadCmd::Box,
+            Prim::Cylinder => CadCmd::Cylinder,
+            Prim::Cone => CadCmd::Cone,
+            Prim::Sphere => CadCmd::Sphere,
+            Prim::Torus => CadCmd::Torus,
+            Prim::Prism => CadCmd::Prism,
+            Prim::Wedge => CadCmd::Wedge,
+            Prim::Tube => CadCmd::Tube,
+        },
+        Kind::Coil { .. } => CadCmd::Coil,
+        Kind::Hole { .. } => CadCmd::Hole,
+        Kind::Thread { .. } => CadCmd::Thread,
+        Kind::Fillet { .. } => CadCmd::Fillet,
+        Kind::Chamfer { .. } => CadCmd::Chamfer,
+        Kind::Shell { .. } => CadCmd::Shell,
+        Kind::Draft { .. } => CadCmd::Draft,
+        Kind::PushPull { .. } => CadCmd::PushPull,
+        Kind::Combine { .. } => CadCmd::Combine,
+        Kind::Split { .. } => CadCmd::Split,
+        Kind::Move { .. } => CadCmd::Move,
+        Kind::LayFlat { .. } => CadCmd::LayFlat,
+        Kind::Scale { .. } => CadCmd::Scale,
+        Kind::Mirror { .. } => CadCmd::Mirror,
+        Kind::PatternRect { .. } => CadCmd::PatRect,
+        Kind::PatternCirc { .. } => CadCmd::PatCirc,
+        Kind::Remove { .. } => CadCmd::Remove,
+        Kind::Plane { .. } => CadCmd::PlaneOffset,
+        Kind::Axis { .. } => CadCmd::Axis,
+        Kind::Mesh { .. } => CadCmd::ImportMesh,
+        Kind::Relief { .. } => CadCmd::Relief,
+        Kind::Canvas { .. } => CadCmd::Canvas,
+    }
+}
+/// Womit ein Schritt im Browser und in der Ansicht vertreten ist.
+fn step_pick(id: u32, k: &Kind) -> Pick {
+    match k {
+        Kind::Sketch { .. } => Pick::Sketch(id),
+        Kind::Plane { .. } => Pick::Plane(PlaneRef::Made(id)),
+        Kind::Axis { .. } => Pick::Axis(AxisRef::Made(id)),
+        _ => Pick::Step(id),
+    }
+}
+
+/// Zeile im Browser.
+struct Row {
+    pick: Pick,
+    icon: CadCmd,
+    name: String,
+    /// Sichtbar oder nicht; ohne Wert gibt es kein Auge.
+    seen: Option<bool>,
+    dot: Option<Color32>,
+    bad: bool,
+}
+
+enum Act {
+    Pick(Pick, bool),
+    Open(Pick),
+    Seen(Pick),
+    Rename(Pick),
+    Named(Pick, String),
+    Off(u32),
+    To(usize),
+    Del(u32),
+    Cmd(CadCmd),
+    Order(u32, usize),
+}
+
+impl App {
+    /// Auswahl aus Browser oder Zeitleiste, je nachdem, was gerade läuft.
+    pub fn cad_choose(&mut self, p: Pick, add: bool) {
+        let Some(d) = self.mm() else { return };
+        let st = d.design.state();
+        match &mut d.mode {
+            Mode::Form(_) => _ = super::view::feed(d, p),
+            Mode::Place => {
+                if let Some(Pick::Plane(p)) = form::adapt(&p, Want::Plane, &st) {
+                    self.sketch_new(p);
+                }
+            }
+            Mode::Measure(v) => {
+                if view::measurable(&p) {
+                    if v.len() > 1 {
+                        v.clear();
+                    }
+                    v.push((p, [0.0; 3]));
+                    d.rev += 1;
+                }
+            }
+            Mode::Sketch(_) => {}
+            Mode::Idle => {
+                if let Some(i) = d.sel.iter().position(|s| s.0 == p).filter(|_| add) {
+                    d.sel.remove(i);
+                } else {
+                    if !add {
+                        d.sel.clear();
+                    }
+                    d.sel.push((p, [0.0; 3]));
+                }
+                d.rev += 1;
+            }
+        }
+    }
+    fn cad_do(&mut self, a: Act) {
+        match a {
+            Act::Pick(p, add) => return self.cad_choose(p, add),
+            Act::Cmd(c) => return self.cad_run(c),
+            _ => {}
+        }
+        // Alles Weitere ändert das Modell und braucht einen ruhigen Stand.
+        if !matches!(self.m().map(|d| &d.mode), Some(Mode::Idle)) {
+            return;
+        }
+        let Some(d) = self.mm() else { return };
+        match a {
+            Act::Open(p) => match p {
+                Pick::Sketch(i) | Pick::Step(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) => self.form_edit(i),
+                p => self.cad_do(Act::Rename(p)),
+            },
+            Act::Seen(p) => {
+                match p {
+                    Pick::Body(b) => {
+                        let h = !d.hidden(b);
+                        d.design.edit(t("Sichtbarkeit", "Visibility"), |m| m.look_mut(b).hidden = h);
+                    }
+                    Pick::Sketch(i) | Pick::Step(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) => d.design.edit(t("Sichtbarkeit", "Visibility"), |m| {
+                        if let Some(s) = m.step_mut(i) {
+                            s.hidden = !s.hidden;
+                        }
+                    }),
+                    _ => (d.origin, d.guide) = (!d.origin, false),
+                }
+                d.touch();
+            }
+            Act::Rename(p) => {
+                let n = match &p {
+                    Pick::Body(b) => d.body_name(*b),
+                    Pick::Sketch(i) | Pick::Step(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) => d.design.model.step(*i).map_or_else(String::new, |s| d.step_name(s)),
+                    _ => return,
+                };
+                self.cad.rename = Some((p, n, true));
+            }
+            Act::Named(p, n) => {
+                let n = n.trim().to_string();
+                d.design.edit(t("Umbenennen", "Rename"), |m| match p {
+                    Pick::Body(b) => m.look_mut(b).name = n,
+                    Pick::Sketch(i) | Pick::Step(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) => {
+                        if let Some(s) = m.step_mut(i) {
+                            s.name = n;
+                        }
+                    }
+                    _ => {}
+                });
+                d.touch();
+            }
+            Act::Off(i) => {
+                d.design.edit(t("Schritt ein- oder ausschalten", "Turn step on or off"), |m| {
+                    if let Some(s) = m.step_mut(i) {
+                        s.off = !s.off;
+                    }
+                });
+                d.touch();
+            }
+            Act::To(n) => {
+                d.design.edit(t("Zeitmarke", "Time marker"), |m| m.upto = (n < m.steps.len()).then_some(n));
+                d.touch();
+            }
+            Act::Del(i) => self.cad_delete_steps(&[i]),
+            Act::Order(i, to) => {
+                let ok = d.design.reorder(t("Schritt verschoben", "Step moved"), i, to);
+                d.touch();
+                if !ok {
+                    self.toast(t("Der Schritt braucht einen anderen und kann nicht davor liegen.", "The step needs another one and cannot come before it."));
+                }
+            }
+            Act::Pick(..) | Act::Cmd(_) => {}
+        }
+    }
+
+    // ---- Browser ----
+
+    pub fn cad_browser(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let simple = self.set.simple;
+        let mut acts = vec![];
+        let mut rename = self.cad.rename.take();
+        let mut search = std::mem::take(&mut self.cad.search);
+        let Some(d) = self.m() else { return };
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let e = ui.add(TextEdit::singleline(&mut search).hint_text(t("Im Modell suchen", "Search the model")).desired_width(ui.available_width() - 10.0).margin(Margin::symmetric(8, 5)));
+            e.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, t("Im Modell suchen", "Search the model")));
+        });
+        ui.add_space(4.0);
+        let st = d.design.state();
+        let plane = |p: PlaneRef| Row { name: form::plane_name(&p).into(), pick: Pick::Plane(p), icon: CadCmd::PlaneOffset, seen: None, dot: None, bad: false };
+        let axis = |a: AxisRef, n: &str| Row { name: format!("{} {n}", t("Achse", "Axis")), pick: Pick::Axis(a), icon: CadCmd::Axis, seen: None, dot: None, bad: false };
+        let mut root = vec![plane(PlaneRef::Xy), plane(PlaneRef::Xz), plane(PlaneRef::Yz)];
+        if !simple {
+            root.extend([axis(AxisRef::X, "X"), axis(AxisRef::Y, "Y"), axis(AxisRef::Z, "Z")]);
+        }
+        let steps = |want: fn(&Kind) -> bool| -> Vec<Row> {
+            let end = d.design.model.upto.unwrap_or(usize::MAX);
+            d.design.model.steps.iter().take(end).filter(|s| !s.off && want(&s.kind)).map(|s| Row { pick: step_pick(s.id, &s.kind), icon: kind_cmd(&s.kind), name: d.step_name(s), seen: Some(!s.hidden), dot: None, bad: d.design.error(s.id).is_some() }).collect()
+        };
+        let bodies = st.bodies.iter().map(|b| Row { pick: Pick::Body(b.id), icon: CadCmd::Box, name: d.body_name(b.id), seen: Some(!d.hidden(b.id)), dot: Some(crate::widgets::rgb(d.color(b.id))), bad: false }).collect();
+        let groups = [
+            (t("Ursprung", "Origin"), root, true),
+            (t("Körper", "Bodies"), bodies, false),
+            (t("Skizzen", "Sketches"), steps(|k| matches!(k, Kind::Sketch { .. })), false),
+            (t("Hilfsgeometrie", "Construction"), steps(|k| matches!(k, Kind::Plane { .. } | Kind::Axis { .. })), false),
+            (t("Vorlagen", "References"), steps(|k| matches!(k, Kind::Canvas { .. })), false),
+        ];
+        let q = search.to_lowercase();
+        ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for (name, rows, folded) in groups {
+                let rows: Vec<Row> = rows.into_iter().filter(|r| r.name.to_lowercase().contains(&q)).collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let id = Id::unique(("cad-group", name));
+                let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(id, !folded));
+                let (r, x) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                x.widget_info(|| WidgetInfo::selected(Role::Button, true, open, name));
+                fold(ui.painter(), r.left_center() + vec2(15.0, 0.0), open, k.muted);
+                ui.painter().text(r.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, name, semibold(12.0), k.text);
+                if folded {
+                    let e = Rect::from_center_size(pos2(r.max.x - 20.0, r.center().y), Vec2::splat(22.0));
+                    if eye(ui, e, d.origin, id) {
+                        acts.push(Act::Seen(Pick::Plane(PlaneRef::Xy)));
+                    }
+                } else {
+                    ui.painter().text(pos2(r.max.x - 14.0, r.center().y), Align2::RIGHT_CENTER, rows.len().to_string(), FontId::proportional(11.0), k.muted);
+                }
+                if x.clicked() {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_persisted(id, open));
+                }
+                if open || !q.is_empty() {
+                    for row in rows {
+                        self.browser_row(ui, d, row, &mut rename, &mut acts);
+                    }
+                }
+                ui.add_space(4.0);
+            }
+        });
+        self.cad.search = search;
+        self.cad.rename = rename;
+        acts.into_iter().for_each(|a| self.cad_do(a));
+    }
+    fn browser_row(&self, ui: &mut Ui, d: &CadDoc, row: Row, rename: &mut Option<(Pick, String, bool)>, acts: &mut Vec<Act>) {
+        let k = tk();
+        let (r, x) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
+        let on = d.sel.iter().any(|s| s.0 == row.pick);
+        x.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &row.name));
+        let inner = r.shrink2(vec2(6.0, 0.5));
+        if on || x.hovered() {
+            ui.painter().rect_filled(inner, k.rad(0.6), if on { k.soft } else { k.panel3 });
+        }
+        let faint = row.seen == Some(false);
+        let col = if row.bad { k.danger } else if faint { k.muted } else { k.text };
+        row.icon.paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(32.0, 0.0), Vec2::splat(16.0)), if faint { 0.45 } else { 1.0 });
+        let at = r.left_center() + vec2(46.0, 0.0);
+        if let Some((_, text, fresh)) = rename.as_mut().filter(|n| n.0 == row.pick) {
+            let e = ui.put(Rect::from_min_max(pos2(at.x - 4.0, r.min.y + 1.0), pos2(r.max.x - 34.0, r.max.y - 1.0)), TextEdit::singleline(text).margin(Margin::symmetric(4, 3)));
+            if std::mem::take(fresh) {
+                e.request_focus();
+            }
+            if e.lost_focus() {
+                if !ui.input(|i| i.key_pressed(Key::Escape)) {
+                    acts.push(Act::Named(row.pick.clone(), text.clone()));
+                }
+                *rename = None;
+            }
+        } else {
+            let mut x0 = at.x;
+            if let Some(c) = row.dot {
+                ui.painter().circle_filled(pos2(x0 + 5.0, at.y), 4.5, c);
+                x0 += 15.0;
+            }
+            let g = ui.painter().layout(row.name.clone(), FontId::proportional(12.5), col, f32::INFINITY);
+            ui.painter().with_clip_rect(Rect::from_min_max(r.min, pos2(r.max.x - 32.0, r.max.y))).galley(pos2(x0, at.y - g.size().y / 2.0), g, col);
+        }
+        if let Some(s) = row.seen {
+            if eye(ui, Rect::from_center_size(pos2(r.max.x - 20.0, r.center().y), Vec2::splat(22.0)), s, x.id) {
+                acts.push(Act::Seen(row.pick.clone()));
+            }
+        }
+        if x.double_clicked() {
+            acts.push(Act::Open(row.pick));
+            return;
+        }
+        if x.clicked() {
+            acts.push(Act::Pick(row.pick.clone(), ui.input(|i| i.modifiers.command || i.modifiers.shift)));
+        }
+        Popup::context_menu(&x).show(|ui| {
+            ui.set_min_width(190.0);
+            let mut item = |ui: &mut Ui, n: &str, a: Act| {
+                if ui.button(n).clicked() {
+                    acts.push(a);
+                    ui.close();
+                }
+            };
+            let base = matches!(row.pick, Pick::Plane(PlaneRef::Xy | PlaneRef::Xz | PlaneRef::Yz) | Pick::Axis(AxisRef::X | AxisRef::Y | AxisRef::Z));
+            let p = &row.pick;
+            if matches!(p, Pick::Plane(_)) {
+                if ui.button(CadCmd::Sketch.name()).clicked() {
+                    acts.push(Act::Pick(p.clone(), false));
+                    acts.push(Act::Cmd(CadCmd::Sketch));
+                    ui.close();
+                }
+                return;
+            }
+            if base {
+                return;
+            }
+            if !matches!(p, Pick::Body(_)) {
+                item(ui, t("Bearbeiten", "Edit"), Act::Open(p.clone()));
+            }
+            item(ui, t("Umbenennen", "Rename"), Act::Rename(p.clone()));
+            item(ui, if row.seen == Some(false) { t("Einblenden", "Show") } else { t("Ausblenden", "Hide") }, Act::Seen(p.clone()));
+            if let Pick::Body(_) = p {
+                for c in [CadCmd::Move, CadCmd::ExportStl, CadCmd::Remove] {
+                    if ui.button(c.name()).clicked() {
+                        acts.push(Act::Pick(p.clone(), false));
+                        acts.push(Act::Cmd(c));
+                        ui.close();
+                    }
+                }
+            } else if let Pick::Sketch(i) | Pick::Step(i) | Pick::Axis(AxisRef::Made(i)) = p {
+                item(ui, t("Löschen", "Delete"), Act::Del(*i));
+            }
+        });
+    }
+
+    // ---- Zeitleiste ----
+
+    pub fn cad_timeline(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let Some(d) = self.m() else { return };
+        let mut acts = vec![];
+        let n = d.design.model.steps.len();
+        let upto = d.marker();
+        let playing = d.play.is_some();
+        let idle = matches!(d.mode, Mode::Idle);
+        ui.horizontal_centered(|ui| {
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_enabled_ui(idle && n > 0, |ui| {
+                for (i, name, to) in [
+                    (Icon::StepFirst, t("An den Anfang", "To the start"), 0),
+                    (Icon::StepBack, t("Einen Schritt zurück", "One step back"), upto.saturating_sub(1)),
+                    (Icon::StepNext, t("Einen Schritt vor", "One step forward"), (upto + 1).min(n)),
+                    (Icon::StepLast, t("Ans Ende", "To the end"), n),
+                ] {
+                    if i == Icon::StepNext && play_button(ui, playing) {
+                        acts.push(Act::Cmd(CadCmd::Play));
+                    }
+                    if icon_button(ui, i, 24.0, false, name).clicked() && (to != upto || playing) {
+                        acts.push(Act::To(to));
+                    }
+                }
+            });
+            crate::widgets::vline(ui);
+            if n == 0 {
+                hint(ui, t("Hier erscheint jeder Arbeitsschritt. Doppelklick öffnet ihn wieder.", "Every step appears here. Double-click opens it again."));
+            }
+            ScrollArea::horizontal().auto_shrink(false).stick_to_right(true).show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let mut spots: Vec<Rect> = vec![];
+                    let mut drag = None;
+                    for (i, s) in d.design.model.steps.iter().enumerate() {
+                        if i == upto {
+                            marker(ui);
+                        }
+                        let (r, x) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click_and_drag());
+                        spots.push(r);
+                        let name = d.step_name(s);
+                        let p = step_pick(s.id, &s.kind);
+                        let open = matches!(&d.mode, Mode::Form(f) if f.id == s.id) || matches!(&d.mode, Mode::Sketch(e) if e.id == Some(s.id));
+                        let on = open || d.sel.iter().any(|x| x.0 == p || x.0 == Pick::Step(s.id));
+                        let err = d.design.error(s.id);
+                        x.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &name));
+                        let late = i >= upto || s.off;
+                        let line = if err.is_some() { k.danger } else if on { k.accent } else if x.hovered() { k.border2 } else { k.border };
+                        ui.painter().rect(r, k.rad(0.7), if on { k.soft } else { k.panel3 }, Stroke::new(if err.is_some() { 1.6 } else { 1.0 }, line), StrokeKind::Inside);
+                        kind_cmd(&s.kind).paint(ui.painter(), r.shrink(5.5), if late { 0.35 } else { 1.0 });
+                        if s.off {
+                            ui.painter().line_segment([r.left_bottom() + vec2(6.0, -6.0), r.right_top() + vec2(-6.0, 6.0)], Stroke::new(1.4, k.muted));
+                        }
+                        if x.dragged() && idle {
+                            drag = Some(i);
+                        }
+                        if x.drag_stopped() && idle {
+                            if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
+                                acts.push(Act::Order(s.id, usize::MAX - at.x.max(0.0) as usize));
+                            }
+                        }
+                        if x.double_clicked() {
+                            acts.push(Act::Open(Pick::Step(s.id)));
+                        } else if x.clicked() {
+                            acts.push(Act::Pick(p.clone(), ui.input(|i| i.modifiers.command || i.modifiers.shift)));
+                        }
+                        let x = x.on_hover_ui(|ui| {
+                            ui.label(RichText::new(&name).strong());
+                            if name != form::kind_name(&s.kind) {
+                                ui.label(RichText::new(form::kind_name(&s.kind)).size(11.5).color(k.muted));
+                            }
+                            if let Some(e) = err {
+                                ui.label(RichText::new(msg(e.message(de()))).size(11.5).color(k.danger));
+                            }
+                        });
+                        Popup::context_menu(&x).show(|ui| {
+                            ui.set_min_width(200.0);
+                            for (name, a) in [
+                                (t("Bearbeiten", "Edit"), Act::Open(Pick::Step(s.id))),
+                                (if s.off { t("Wieder einschalten", "Turn on again") } else { t("Aussetzen", "Suppress") }, Act::Off(s.id)),
+                                (t("Zeitmarke hierher", "Move marker here"), Act::To(i + 1)),
+                                (t("Löschen", "Delete"), Act::Del(s.id)),
+                            ] {
+                                if ui.button(name).clicked() {
+                                    acts.push(a);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                    if upto == n && n > 0 {
+                        marker(ui);
+                    }
+                    // Einfügestelle beim Verschieben
+                    let slot = |x: f32, from: usize| spots.iter().enumerate().filter(|(i, r)| *i != from && r.center().x < x).count();
+                    if let (Some(i), Some(p)) = (drag, ui.input(|i| i.pointer.latest_pos())) {
+                        let to = slot(p.x, i);
+                        let r = spots[to];
+                        let x = if to > i { r.max.x + 1.5 } else { r.min.x - 1.5 };
+                        ui.painter().vline(x, r.y_range(), Stroke::new(2.5, k.accent));
+                    }
+                    for a in &mut acts {
+                        if let Act::Order(id, to) = a {
+                            let from = d.design.model.steps.iter().position(|s| s.id == *id).unwrap_or(0);
+                            *to = slot((usize::MAX - *to) as f32, from);
+                        }
+                    }
+                    acts.retain(|a| !matches!(a, Act::Order(id, to) if d.design.model.steps.get(*to).is_some_and(|s| s.id == *id)));
+                });
+            });
+        });
+        acts.into_iter().for_each(|a| self.cad_do(a));
+    }
+
+    // ---- Rechte Seite ----
+
+    /// Eingaben zum laufenden Befehl.
+    fn cad_task(&mut self, ui: &mut Ui) {
+        let Some(d) = self.mm() else { return };
+        match &d.mode {
+            Mode::Form(_) => {
+                let Mode::Form(mut f) = std::mem::take(&mut d.mode) else { return };
+                let end = ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.form_ui(ui, &mut f)).inner;
+                if let Some(d) = self.mm() {
+                    d.mode = Mode::Form(f);
+                }
+                if let Some(ok) = end {
+                    self.form_end(ok);
+                }
+            }
+            Mode::Sketch(_) => {
+                ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.sketch_ui(ui));
+            }
+            Mode::Place => {
+                ui.label(RichText::new(t("Neue Skizze", "New Sketch")).font(semibold(14.5)));
+                hint(ui, t("Worauf soll gezeichnet werden? Eine Ebene oder ebene Fläche anklicken oder hier wählen.", "What do you want to draw on? Click a plane or flat face, or choose here."));
+                ui.add_space(6.0);
+                let mut go = None;
+                for p in [PlaneRef::Xy, PlaneRef::Xz, PlaneRef::Yz] {
+                    if toggle(ui, Icon::CadPlane, form::plane_name(&p), false) {
+                        go = Some(p);
+                    }
+                }
+                ui.add_space(6.0);
+                if ui.button(t("Abbrechen", "Cancel")).clicked() {
+                    d.mode = Mode::Idle;
+                    d.rev += 1;
+                }
+                if let Some(p) = go {
+                    self.sketch_new(p);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cad_props(&mut self, ui: &mut Ui) {
+        let mut acts = vec![];
+        let Some(d) = self.mm() else { return };
+        let k = tk();
+        let fact = |ui: &mut Ui, n: &str, v: &str| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(n).color(k.muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(Label::new(v).truncate()));
+            });
+        };
+        if let Mode::Measure(v) = &d.mode {
+            section(ui, t("Messen", "Measure"));
+            if v.is_empty() {
+                hint(ui, t("Eine Fläche, Kante oder einen Körper anklicken. Mit einer zweiten Auswahl erscheinen Abstand und Winkel.", "Click a face, an edge or a body. A second pick shows distance and angle."));
+            }
+            for (i, (p, _)) in v.iter().enumerate() {
+                let n = match p {
+                    Pick::Body(b) => d.body_name(*b),
+                    Pick::Face(..) => t("Fläche", "Face").into(),
+                    Pick::Edge(..) => t("Kante", "Edge").into(),
+                    _ => String::new(),
+                };
+                section(ui, &format!("{} · {n}", i + 1));
+                view::facts(d, p).iter().for_each(|(n, v)| fact(ui, n, v));
+            }
+            if let [a, b] = &v[..] {
+                section(ui, t("Zwischen beiden", "Between both"));
+                view::between(d, &a.0, &b.0).iter().for_each(|(n, v)| fact(ui, n, v));
+            }
+            ui.add_space(6.0);
+            if ui.button(t("Messen beenden", "Stop measuring")).clicked() {
+                d.mode = Mode::Idle;
+                d.rev += 1;
+            }
+            return;
+        }
+        let st = d.design.state();
+        let bodies: Vec<BodyId> = d.sel.iter().filter_map(|s| if let Pick::Body(b) = s.0 { Some(b) } else { None }).collect();
+        let other: Vec<Pick> = d.sel.iter().map(|s| s.0.clone()).filter(|p| matches!(p, Pick::Face(..) | Pick::Edge(..))).collect();
+        if bodies.is_empty() && other.is_empty() {
+            // Überblick über das ganze Modell
+            section(ui, t("Modell", "Model"));
+            let seen: Vec<_> = st.bodies.iter().filter(|b| !d.hidden(b.id)).collect();
+            if seen.is_empty() {
+                hint(ui, t("Noch kein Körper. Zeichne eine Skizze und ziehe sie mit „Extrudieren“ in die Höhe.", "No body yet. Draw a sketch and pull it up with “Extrude”."));
+                ui.horizontal_wrapped(|ui| {
+                    for c in [CadCmd::Sketch, CadCmd::Extrude, CadCmd::Box, CadCmd::Cylinder] {
+                        if toggle(ui, c.icon(), c.name(), false) {
+                            acts.push(Act::Cmd(c));
+                        }
+                    }
+                });
+            } else {
+                let mut b = pixelflop_cad::math::Bounds::default();
+                seen.iter().for_each(|x| b.join(&x.solid.bounds()));
+                let s = b.size();
+                let (mut vol, mut g) = (0.0, 0.0);
+                for x in &seen {
+                    let v = x.solid.mass().volume;
+                    vol += v;
+                    g += grams(v, d.design.model.look(x.id).map_or(0, |l| l.material));
+                }
+                fact(ui, t("Körper", "Bodies"), &seen.len().to_string());
+                fact(ui, t("Größe", "Size"), &format!("{} × {} × {} mm", num(s[0]), num(s[1]), num(s[2])));
+                fact(ui, t("Volumen", "Volume"), &format!("{} cm³", num(vol / 1000.0)));
+                fact(ui, t("Gewicht", "Weight"), &format!("{} g", num(g)));
+            }
+        }
+        if let [b] = bodies[..] {
+            section(ui, t("Körper", "Body"));
+            let name = d.body_name(b);
+            if let Some(n) = commit(ui, Id::unique(("body-name", b.0, b.1)), &name, ui.available_width() - 14.0, t("Name", "Name"), false) {
+                acts.push(Act::Named(Pick::Body(b), n));
+            }
+        } else if bodies.len() > 1 {
+            section(ui, &t("{} Körper gewählt", "{} bodies selected").replace("{}", &bodies.len().to_string()));
+        }
+        if let Some(b) = bodies.first().copied() {
+            let (mut col, mut mat) = (d.color(b), d.design.model.look(b).map_or(0, |l| l.material));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("Farbe", "Color")).color(k.muted));
+                if color3_button(ui, &mut col, t("Farbe", "Color")) {
+                    let l = bodies.clone();
+                    d.design.tweak(t("Farbe", "Color"), |m| l.iter().for_each(|b| m.look_mut(*b).color = Some(col)));
+                    d.touch();
+                }
+                for c in [COLOR, [235, 236, 240], [52, 56, 66], [224, 74, 74], [246, 153, 63], [250, 204, 21], [62, 180, 110], [79, 140, 255], [168, 85, 247]] {
+                    if crate::widgets::swatch(ui, crate::widgets::rgb(c), Vec2::splat(15.0), &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])).clicked() {
+                        d.design.edit(t("Farbe", "Color"), |m| bodies.iter().for_each(|b| m.look_mut(*b).color = Some(c)));
+                        d.touch();
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("Werkstoff", "Material")).color(k.muted));
+                let list: Vec<(usize, &str)> = MATERIALS.iter().enumerate().map(|(i, m)| (i, loc(if de() { m.0 } else { m.1 }))).collect();
+                if choice(ui, "cad-material", &mut mat, &list, 130.0) {
+                    d.design.edit(t("Werkstoff", "Material"), |m| bodies.iter().for_each(|b| m.look_mut(*b).material = mat));
+                    d.touch();
+                }
+            });
+            for b in &bodies {
+                if bodies.len() > 1 {
+                    section(ui, &d.body_name(*b));
+                }
+                view::facts(d, &Pick::Body(*b)).iter().for_each(|(n, v)| fact(ui, n, v));
+            }
+        }
+        for p in &other {
+            section(ui, if matches!(p, Pick::Face(..)) { t("Fläche", "Face") } else { t("Kante", "Edge") });
+            view::facts(d, p).iter().for_each(|(n, v)| fact(ui, n, v));
+        }
+        // Naheliegende nächste Schritte zur Auswahl
+        let next: &[CadCmd] = match d.sel.first().map(|s| &s.0) {
+            Some(Pick::Face(..)) => &[CadCmd::Sketch, CadCmd::PushPull, CadCmd::Hole, CadCmd::Shell, CadCmd::LayFlat],
+            Some(Pick::Edge(..)) => &[CadCmd::Fillet, CadCmd::Chamfer],
+            Some(Pick::Region(..) | Pick::Sketch(_)) => &[CadCmd::Extrude, CadCmd::Revolve, CadCmd::EditSketch],
+            Some(Pick::Body(_)) => &[CadCmd::Move, CadCmd::Combine, CadCmd::ExportStl],
+            Some(Pick::Plane(_)) => &[CadCmd::Sketch],
+            _ => &[],
+        };
+        if !next.is_empty() {
+            section(ui, t("Damit weiterarbeiten", "Continue with"));
+            ui.horizontal_wrapped(|ui| {
+                for c in next {
+                    if toggle(ui, c.icon(), c.name(), false) {
+                        acts.push(Act::Cmd(*c));
+                    }
+                }
+            });
+        }
+        let checked = d.check.is_some();
+        if checked {
+            self.check_ui(ui);
+        }
+        acts.into_iter().for_each(|a| self.cad_do(a));
+    }
+
+    /// Ergebnis der Druckprüfung mit den Grenzwerten des Druckers.
+    fn check_ui(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let mut p = self.set.print3d;
+        ui.add_space(4.0);
+        ui.separator();
+        section(ui, t("Druckprüfung", "Print Check"));
+        let Some(c) = self.m().and_then(|d| d.check.as_ref().map(|c| (d, c))) else { return };
+        let line = |ui: &mut Ui, ok: bool, s: String| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                icons::paint(ui.painter(), r, if ok { Icon::Check } else { Icon::Warn }, if ok { k.ok } else { k.danger });
+                ui.add(Label::new(RichText::new(s).size(12.0)).wrap());
+            });
+        };
+        for (b, r, _) in &c.1.list {
+            if c.1.list.len() > 1 {
+                section(ui, &c.0.body_name(*b));
+            }
+            line(ui, r.closed, if r.closed { t("Netz ist geschlossen", "Mesh is closed").into() } else { t("Netz hat Löcher", "Mesh has holes").into() });
+            line(ui, r.fits, if r.fits { t("Passt in den Bauraum", "Fits the build volume").into() } else { t("Zu groß für den Bauraum", "Too large for the build volume").into() });
+            line(ui, r.overhang < 1.0, if r.overhang < 1.0 { t("Keine Überhänge", "No overhangs").into() } else { format!("{} {} mm²", t("Braucht Stützen:", "Needs supports:"), num(r.overhang)) });
+            line(ui, r.bed >= 20.0, format!("{} {} mm²", t("Auflage auf dem Druckbett:", "Contact with the print bed:"), num(r.bed)));
+            if r.thin.is_finite() {
+                line(ui, r.thin >= p.wall - 1e-6, format!("{} {} mm", t("Dünnste Wand:", "Thinnest wall:"), num(r.thin)));
+            }
+            if r.parts > 1 {
+                line(ui, false, t("{} getrennte Teile", "{} separate parts").replace("{}", &r.parts.to_string()));
+            }
+        }
+        section(ui, t("Drucker", "Printer"));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("Bauraum", "Build volume")).color(k.muted));
+            for v in &mut p.room {
+                ui.add(DragValue::new(v).range(20.0..=2000.0).speed(1.0).max_decimals(0));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("Überhang ab", "Overhang from")).color(k.muted));
+            ui.add(DragValue::new(&mut p.angle).range(20.0..=80.0).speed(0.5).max_decimals(0).suffix("°"));
+            ui.label(RichText::new(t("Wand ab", "Wall from")).color(k.muted));
+            ui.add(DragValue::new(&mut p.wall).range(0.1..=5.0).speed(0.05).max_decimals(2).suffix(" mm"));
+        });
+        if p != self.set.print3d {
+            self.set.print3d = p;
+            self.cad_check();
+        }
+    }
+
+    fn cad_params(&mut self, ui: &mut Ui) {
+        let k = tk();
+        hint(ui, t("Benannte Maße für jedes Zahlenfeld, zum Beispiel wand * 2 + 1. Einheiten wie cm oder in sind erlaubt.", "Named dimensions for every number field, for example wall * 2 + 1. Units such as cm or in are allowed."));
+        let Some(d) = self.mm() else { return };
+        let mut fail = false;
+        let mut remove = None;
+        for i in 0..d.design.model.params.len() {
+            let p = d.design.model.params[i].clone();
+            let bad = d.design.param_errors.get(i).cloned().flatten();
+            let id = Id::unique(("cad-param", d.uid, i));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if let Some(n) = commit(ui, id.with(0), &p.name, 78.0, t("Name", "Name"), false) {
+                    fail |= !d.design.rename_param(t("Parameter umbenennen", "Rename parameter"), i, n.trim());
+                    d.touch();
+                }
+                ui.label("=");
+                if let Some(n) = commit(ui, id.with(1), &p.expr.0, 74.0, &p.name, bad.is_some()) {
+                    d.design.edit(t("Parameter ändern", "Change parameter"), |m| m.params[i].expr = Num(n));
+                    d.touch();
+                }
+                let v = d.design.vars.0.get(&p.name).map_or("?".into(), |v| num(*v));
+                let x = ui.add_sized(vec2(48.0, 18.0), Label::new(RichText::new(v).size(11.5).color(if bad.is_some() { k.danger } else { k.muted })).truncate());
+                if let Some(e) = &bad {
+                    x.on_hover_text(msg(e.message(de())));
+                }
+                if icon_button(ui, Icon::Trash, 22.0, false, t("Parameter löschen", "Delete parameter")).clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            d.design.edit(t("Parameter löschen", "Delete parameter"), |m| m.params.remove(i));
+            d.touch();
+        }
+        ui.add_space(4.0);
+        if toggle(ui, Icon::Plus, t("Parameter hinzufügen", "Add parameter"), false) {
+            let n = (1..).map(|i| format!("{}{i}", t("mass", "size"))).find(|n| !d.design.model.params.iter().any(|p| p.name == *n)).unwrap_or_default();
+            d.design.edit(t("Parameter hinzufügen", "Add parameter"), |m| m.params.push(Param { name: n, expr: 10.0.into(), note: String::new() }));
+            d.touch();
+        }
+        let bad = d.design.errors.iter().filter(|e| e.is_some()).count();
+        if bad > 0 {
+            ui.label(RichText::new(t("{} Schritte haben einen Fehler, siehe Zeitleiste.", "{} steps have an error, see the timeline.").replace("{}", &bad.to_string())).size(12.0).color(k.danger));
+        }
+        if fail {
+            self.toast(t("Dieser Name ist nicht möglich oder schon vergeben.", "This name is not possible or already taken."));
+        }
+    }
+
+    /// Fenster im 3D-Bereich unterhalb von Menü und Statusleiste.
+    pub fn cad_layout(&mut self, ui: &mut Ui, busy: bool) {
+        use crate::layout::area_frame;
+        let k = tk();
+        let g = k.gap as i8;
+        let bar = Panel::top("cad-ribbon").resizable(false).show_separator_line(false).exact_size((40.0 * k.density + k.gap * 0.6).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: g / 2, bottom: 0 })).show(ui, |ui| {
+            if busy {
+                ui.disable();
+            }
+            ScrollArea::horizontal().auto_shrink(false).scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(10.0);
+                    self.cad_ribbon(ui);
+                });
+            });
+        });
+        if k.lines {
+            ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.max.y, Stroke::new(1.0, k.border));
+        }
+        if !self.ui.panels_hidden {
+            let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
+            Panel::bottom("cad-time").resizable(false).show_separator_line(k.lines).exact_size((44.0 * k.density + k.gap).round()).frame(area_frame(k.panel, Margin { left: g, right: g, top: 0, bottom: g })).show(ui, |ui| {
+                if busy || sketching {
+                    ui.disable();
+                }
+                self.cad_timeline(ui);
+            });
+        }
+        CentralPanel::default().frame(Frame::new().outer_margin(Margin::same(g))).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_enabled_ui(!busy, |ui| self.tabs(ui));
+            let r = ui.available_rect_before_wrap();
+            self.cad_view(ui);
+            self.cad_cards(ui, r, busy);
+        });
+    }
+
+    /// Schwebende Boxen über der Ansicht: links der Browser, rechts unter dem Würfel Eigenschaften und Parameter.
+    fn cad_cards(&mut self, ui: &mut Ui, r: Rect, busy: bool) {
+        self.cad.cards.clear();
+        if self.ui.panels_hidden {
+            return;
+        }
+        let Some(d) = self.m() else { return };
+        let sketching = matches!(d.mode, Mode::Sketch(_));
+        let task = matches!(d.mode, Mode::Form(_) | Mode::Place | Mode::Sketch(_));
+        let low = r.max.y - GAP;
+        self.card(ui, r, Side::Left, r.min.y + GAP, low, t("Browser", "Browser"), busy || sketching, |a, ui| a.cad_browser(ui));
+        let top = r.min.y + 128.0;
+        if task {
+            self.card(ui, r, Side::Right, top, low, "", busy, |a, ui| inset(ui, |ui| a.cad_task(ui)));
+            return;
+        }
+        let params = self.cad_shows(CadCmd::Params);
+        // Die Kopfzeile der Parameter bleibt immer erreichbar.
+        let end = self.card(ui, r, Side::Right, top, low - if params { 46.0 } else { 0.0 }, t("Eigenschaften", "Properties"), busy, |a, ui| {
+            inset(ui, |ui| {
+                ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    a.cad_props(ui);
+                });
+            });
+        });
+        if params {
+            self.card(ui, r, Side::Right, end + GAP, low, t("Parameter", "Parameters"), busy, |a, ui| {
+                inset(ui, |ui| {
+                    ScrollArea::vertical().id_salt("cad-params").auto_shrink([false, true]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        a.cad_params(ui);
+                    });
+                });
+            });
+        }
+    }
+    /// Eine Box, so hoch wie ihr Inhalt. Klick auf die Kopfzeile klappt sie zu, der innere Rand ändert die Breite.
+    #[allow(clippy::too_many_arguments)]
+    fn card(&mut self, ui: &mut Ui, r: Rect, side: Side, top: f32, low: f32, title: &str, off: bool, f: impl FnOnce(&mut Self, &mut Ui)) -> f32 {
+        let k = tk();
+        let left = side == Side::Left;
+        let wid = Id::unique(("cad-card-width", left));
+        let id = Id::unique(("cad-card", left, title));
+        let (least, most) = if left { (170.0, 380.0) } else { (256.0, 480.0_f32) };
+        let most = most.min((r.width() * 0.45).max(least));
+        let mut w = ui.data_mut(|d| *d.get_persisted_mut_or(wid, if left { 216.0 } else { 272.0_f32 })).clamp(least, most);
+        let edge = |w: f32| if left { r.min.x + GAP + w } else { r.max.x - GAP - w };
+        let old = ui.data(|d| d.get_temp::<Rect>(id));
+        if let Some(o) = old {
+            // Fängt Klicks ab, die sonst in der Ansicht landen würden.
+            ui.interact(o, id.with("back"), Sense::click_and_drag());
+            let x = ui.interact(Rect::from_x_y_ranges(edge(w) - 4.0..=edge(w) + 4.0, o.y_range()), id.with("edge"), Sense::drag());
+            if x.hovered() || x.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
+            if x.dragged() {
+                w = (w + x.drag_delta().x * if left { 1.0 } else { -1.0 }).clamp(least, most);
+                ui.data_mut(|d| d.insert_persisted(wid, w));
+            }
+        }
+        let x0 = if left { r.min.x + GAP } else { edge(w) };
+        let area = Rect::from_min_max(pos2(x0, top), pos2(x0 + w, low.max(top + 34.0)));
+        let params = title == t("Parameter", "Parameters");
+        let mut open = title.is_empty() || ui.data_mut(|d| *d.get_persisted_mut_or(id.with("open"), !params));
+        if !left && !title.is_empty() && self.cad.unfold == Some(usize::from(params)) {
+            self.cad.unfold = None;
+            open = true;
+            ui.data_mut(|d| d.insert_persisted(id.with("open"), true));
+        }
+        let mut c = ui.new_child(UiBuilder::new().id_salt(id).max_rect(area).layout(Layout::top_down(Align::Min)));
+        c.set_clip_rect(area.expand(12.0).intersect(ui.clip_rect()));
+        let shadow = Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(if k.dark { 90 } else { 36 }) };
+        let frame = Frame::new().fill(k.panel).stroke(Stroke::new(1.0, k.border)).corner_radius(k.rad(1.2)).shadow(shadow);
+        let done = frame.show(&mut c, |ui| {
+            ui.set_width(w - 2.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if !title.is_empty() {
+                let (h, x) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                x.widget_info(|| WidgetInfo::selected(Role::Button, true, open, title));
+                ui.painter().text(h.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, title, semibold(12.5), k.text);
+                fold(ui.painter(), h.right_center() - vec2(16.0, 0.0), open, if x.hovered() { k.text } else { k.muted });
+                if x.clicked() {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_persisted(id.with("open"), open));
+                }
+            }
+            if open {
+                if off {
+                    ui.disable();
+                }
+                f(self, ui);
+                ui.add_space(6.0);
+            }
+        });
+        let b = done.response.rect;
+        ui.data_mut(|d| d.insert_temp(id, b));
+        if old != Some(b) {
+            ui.ctx().request_repaint();
+        }
+        self.cad.cards.push(b);
+        b.max.y
+    }
+    /// Teil der Ansicht zwischen den Boxen.
+    pub fn free_rect(&self, r: Rect) -> Rect {
+        let mut f = r;
+        for c in &self.cad.cards {
+            if c.center().x < r.center().x { f.min.x = f.min.x.max(c.max.x) } else { f.max.x = f.max.x.min(c.min.x) }
+        }
+        if f.width() < 290.0 { r } else { f }
+    }
+    /// Text der Statusleiste.
+    pub fn cad_status(&self) -> Option<String> {
+        let d = self.m()?;
+        let st = d.design.state();
+        let tris: usize = st.bodies.iter().map(|b| b.solid.tris.len()).sum();
+        Some(t("{a} Körper · {b} Schritte · {c} Dreiecke · mm", "{a} bodies · {b} steps · {c} triangles · mm").replace("{a}", &st.bodies.len().to_string()).replace("{b}", &d.design.model.steps.len().to_string()).replace("{c}", &tris.to_string()))
+    }
+    /// Alle 3D-Befehle für die Befehlssuche.
+    pub fn cad_found(&self) -> Vec<CadCmd> {
+        CadCmd::ALL.iter().copied().filter(|c| c.group() != Group::Rule || matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)))).collect()
+    }
+}
+
+fn eye(ui: &Ui, r: Rect, on: bool, id: Id) -> bool {
+    let k = tk();
+    let x = ui.interact(r, id.with("eye"), Sense::click());
+    let name = if on { t("Ausblenden", "Hide") } else { t("Einblenden", "Show") };
+    x.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+    icons::paint(ui.painter(), r.shrink(3.5), if on { Icon::Eye } else { Icon::EyeOff }, if x.hovered() { k.text } else if on { k.muted } else { k.muted.gamma_multiply(0.6) });
+    x.on_hover_text(name).clicked()
+}
+/// Kleines Dreieck zum Auf- und Zuklappen.
+pub fn fold(p: &Painter, c: Pos2, open: bool, col: Color32) {
+    let v = if open { [vec2(-3.5, -2.0), vec2(3.5, -2.0), vec2(0.0, 2.5)] } else { [vec2(-2.0, -3.5), vec2(2.5, 0.0), vec2(-2.0, 3.5)] };
+    p.add(Shape::convex_polygon(v.map(|v| c + v).to_vec(), col, Stroke::NONE));
+}
+/// Abstand der Boxen zum Rand der Ansicht.
+const GAP: f32 = 10.0;
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+}
+fn inset(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
+    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 4 }).show(ui, f);
+}
+/// Runde Taste zum Abspielen und Anhalten, deutlich anders als die Tasten für einzelne Schritte.
+fn play_button(ui: &mut Ui, playing: bool) -> bool {
+    let k = tk();
+    let (r, x) = ui.allocate_exact_size(vec2(34.0, 30.0), Sense::click());
+    let name = if playing { t("Anhalten", "Stop") } else { CadCmd::Play.name() };
+    let able = ui.is_enabled();
+    x.widget_info(|| WidgetInfo::labeled(Role::Button, able, name));
+    let c = r.center();
+    let fill = if able { k.accent } else { k.panel3 };
+    ui.painter().circle_filled(c, if x.hovered() && able { 14.5 } else { 13.5 }, fill);
+    let light = k.accent.r() as u32 + k.accent.g() as u32 + k.accent.b() as u32 > 600;
+    let ink = if !able { k.muted } else if light { k.bg } else { Color32::WHITE };
+    if playing {
+        for o in [-3.2, 3.2] {
+            ui.painter().rect_filled(Rect::from_center_size(c + vec2(o, 0.0), vec2(3.2, 11.0)), 0.8, ink);
+        }
+    } else {
+        ui.painter().add(Shape::convex_polygon([vec2(-3.8, -6.0), vec2(6.2, 0.0), vec2(-3.8, 6.0)].map(|v| c + v).to_vec(), ink, Stroke::NONE));
+    }
+    x.on_hover_text(name).clicked()
+}
+fn marker(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(7.0, 34.0), Sense::hover());
+    let k = tk();
+    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(2.0, k.accent));
+    ui.painter().circle_filled(r.center_top() + vec2(0.0, 2.0), 3.0, k.accent);
+}

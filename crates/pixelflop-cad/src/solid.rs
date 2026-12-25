@@ -1,0 +1,656 @@
+//! Volumenkörper als geschlossenes Dreiecksnetz, dessen Dreiecke wissen, zu welcher Fläche sie gehören.
+//!
+//! Flächen behalten ihren Namen über Vereinigen und Abziehen hinweg. So finden spätere Schritte
+//! „die Oberseite“ wieder, auch wenn sich Maße geändert haben.
+
+use crate::Error;
+use crate::math::*;
+use manifold_rust::linalg::Vec3;
+use manifold_rust::manifold::Manifold;
+use manifold_rust::types::{MeshGL64, OpType};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+/// Herkunft einer Fläche: Schritt, Stelle darin und Kopie.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Name {
+    pub feat: u32,
+    pub part: u32,
+    #[serde(default)]
+    pub copy: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Surf {
+    /// `n · p = d`
+    Plane { n: V3, d: f64 },
+    Cylinder { o: V3, a: V3, r: f64 },
+    /// Spitze, Achse und Radius je Länge.
+    Cone { o: V3, a: V3, k: f64 },
+    Sphere { c: V3, r: f64 },
+    Torus { c: V3, a: V3, big: f64, small: f64 },
+    Free,
+}
+impl Surf {
+    pub fn plane(p: V3, n: V3) -> Surf {
+        let n = unit(n);
+        Surf::Plane { n, d: dot(n, p) }
+    }
+    /// Abstand mit Vorzeichen und Richtung, in der er wächst.
+    pub fn dist(&self, p: V3) -> Option<(f64, V3)> {
+        Some(match *self {
+            Surf::Plane { n, d } => (dot(n, p) - d, n),
+            Surf::Cylinder { o, a, r } => {
+                let v = sub(p, o);
+                let q = sub(v, mul(a, dot(v, a)));
+                (len(q) - r, unit(q))
+            }
+            Surf::Cone { o, a, k } => {
+                let v = sub(p, o);
+                let h = dot(v, a);
+                let q = sub(v, mul(a, h));
+                let c = 1.0 / (1.0 + k * k).sqrt();
+                ((len(q) - h.abs() * k) * c, unit(mad(unit(q), a, -k * h.signum())))
+            }
+            Surf::Sphere { c, r } => {
+                let v = sub(p, c);
+                (len(v) - r, unit(v))
+            }
+            Surf::Torus { c, a, big, small } => {
+                let v = sub(p, c);
+                let q = sub(v, mul(a, dot(v, a)));
+                let w = sub(v, mul(unit(q), big));
+                (len(w) - small, unit(w))
+            }
+            Surf::Free => return None,
+        })
+    }
+    pub fn map(&self, m: &Map) -> Surf {
+        if let Surf::Plane { n, d } = *self {
+            return Surf::plane(m.at(mul(n, d)), m.normal(n));
+        }
+        let Some(k) = m.uniform() else { return Surf::Free };
+        match *self {
+            Surf::Cylinder { o, a, r } => Surf::Cylinder { o: m.at(o), a: unit(m.dir(a)), r: r * k },
+            Surf::Cone { o, a, k } => Surf::Cone { o: m.at(o), a: unit(m.dir(a)), k },
+            Surf::Sphere { c, r } => Surf::Sphere { c: m.at(c), r: r * k },
+            Surf::Torus { c, a, big, small } => Surf::Torus { c: m.at(c), a: unit(m.dir(a)), big: big * k, small: small * k },
+            s => s,
+        }
+    }
+    /// Beschreiben beide dieselbe Fläche, auch wenn die Bezugspunkte verschieden sind?
+    fn same(&self, b: &Surf) -> bool {
+        let par = |a: V3, b: V3| len(cross(a, b)) < 1e-6;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
+        match (*self, *b) {
+            (Surf::Plane { n, d }, Surf::Plane { n: m, d: e }) => dist(n, m) < 1e-6 && near(d, e),
+            (Surf::Cylinder { o, a, r }, Surf::Cylinder { o: p, a: b, r: s }) => par(a, b) && near(r, s) && len(cross(sub(o, p), a)) < 1e-5,
+            (Surf::Sphere { c, r }, Surf::Sphere { c: d, r: s }) => dist(c, d) < 1e-5 && near(r, s),
+            (Surf::Cone { o, a, k }, Surf::Cone { o: p, a: b, k: l }) => par(a, b) && near(k, l) && dist(o, p) < 1e-5,
+            (Surf::Torus { c, a, big, small }, Surf::Torus { c: d, a: b, big: e, small: f }) => par(a, b) && dist(c, d) < 1e-5 && near(big, e) && near(small, f),
+            _ => false,
+        }
+    }
+    /// Achse runder Flächen.
+    pub fn axis(&self) -> Option<(V3, V3)> {
+        match *self {
+            Surf::Cylinder { o, a, .. } | Surf::Cone { o, a, .. } | Surf::Torus { c: o, a, .. } => Some((o, a)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Face {
+    pub name: Name,
+    pub surf: Surf,
+}
+
+/// Kante zwischen zwei Flächen als Folge von Ecken.
+#[derive(Clone, Debug)]
+pub struct Edge {
+    pub faces: [u32; 2],
+    pub pts: Vec<u32>,
+    pub closed: bool,
+    /// Zeigt die Kante nach außen?
+    pub convex: bool,
+    /// Gehen die Flächen ohne Knick ineinander über?
+    pub smooth: bool,
+}
+
+#[derive(Default)]
+pub struct Solid {
+    pub verts: Vec<V3>,
+    pub tris: Vec<[u32; 3]>,
+    /// Fläche jedes Dreiecks.
+    pub of: Vec<u32>,
+    pub faces: Vec<Face>,
+    edges: OnceLock<Vec<Edge>>,
+    normals: OnceLock<Vec<[V3; 3]>>,
+}
+impl Clone for Solid {
+    fn clone(&self) -> Self {
+        Self { verts: self.verts.clone(), tris: self.tris.clone(), of: self.of.clone(), faces: self.faces.clone(), ..Default::default() }
+    }
+}
+impl std::fmt::Debug for Solid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Solid({} Dreiecke, {} Flächen)", self.tris.len(), self.faces.len())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    #[default]
+    New,
+    Join,
+    Cut,
+    Intersect,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mass {
+    pub volume: f64,
+    pub area: f64,
+    pub center: V3,
+}
+
+/// Sammelt Dreiecke mit ihren Flächen.
+#[derive(Default)]
+pub struct Builder {
+    pub verts: Vec<V3>,
+    pub tris: Vec<[u32; 3]>,
+    pub of: Vec<u32>,
+    pub faces: Vec<Face>,
+    names: HashMap<Name, u32>,
+}
+impl Builder {
+    pub fn vert(&mut self, p: V3) -> u32 {
+        self.verts.push(p);
+        self.verts.len() as u32 - 1
+    }
+    pub fn face(&mut self, name: Name, surf: Surf) -> u32 {
+        *self.names.entry(name).or_insert_with(|| {
+            self.faces.push(Face { name, surf });
+            self.faces.len() as u32 - 1
+        })
+    }
+    pub fn tri(&mut self, f: u32, a: u32, b: u32, c: u32) {
+        if a != b && b != c && a != c {
+            self.tris.push([a, b, c]);
+            self.of.push(f);
+        }
+    }
+    pub fn quad(&mut self, f: u32, a: u32, b: u32, c: u32, d: u32) {
+        // Die kürzere Diagonale gibt ruhigere Netze.
+        let q = |i: u32| self.verts[i as usize];
+        if dist(q(a), q(c)) <= dist(q(b), q(d)) + 1e-9 {
+            self.tri(f, a, b, c);
+            self.tri(f, a, c, d);
+        } else {
+            self.tri(f, a, b, d);
+            self.tri(f, b, c, d);
+        }
+    }
+    /// Prüft das Netz, dreht es bei Bedarf nach außen und ordnet die Flächen.
+    pub fn done(mut self) -> Result<Solid, Error> {
+        if volume(&self.verts, &self.tris) < 0.0 {
+            self.tris.iter_mut().for_each(|t| t.swap(1, 2));
+        }
+        let s = Solid { verts: self.verts, tris: self.tris, of: self.of, faces: self.faces, ..Default::default() };
+        Solid::back(&s.manifold()?, &s.faces, &[])
+    }
+}
+fn volume(v: &[V3], t: &[[u32; 3]]) -> f64 {
+    t.iter().map(|t| dot(v[t[0] as usize], cross(v[t[1] as usize], v[t[2] as usize]))).sum::<f64>() / 6.0
+}
+
+impl Solid {
+    pub fn tri(&self, i: usize) -> [V3; 3] {
+        self.tris[i].map(|v| self.verts[v as usize])
+    }
+    pub fn tri_normal(&self, i: usize) -> V3 {
+        let [a, b, c] = self.tri(i);
+        unit(cross(sub(b, a), sub(c, a)))
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tris.is_empty()
+    }
+    pub fn bounds(&self) -> Bounds {
+        Bounds::of(self.verts.iter().copied())
+    }
+    pub fn mass(&self) -> Mass {
+        let (mut vol, mut area, mut c) = (0.0, 0.0, [0.0; 3]);
+        // Bezugspunkt nahe am Körper hält Rundungsfehler klein.
+        let o = self.verts.first().copied().unwrap_or_default();
+        for i in 0..self.tris.len() {
+            let [p, q, r] = self.tri(i).map(|p| sub(p, o));
+            let n = cross(sub(q, p), sub(r, p));
+            area += len(n) / 2.0;
+            let v = dot(p, cross(q, r)) / 6.0;
+            vol += v;
+            c = mad(c, add(add(p, q), r), v / 4.0);
+        }
+        Mass { volume: vol, area, center: if vol.abs() > 1e-12 { add(o, mul(c, 1.0 / vol)) } else { o } }
+    }
+    pub fn face_area(&self, f: u32) -> f64 {
+        self.of.iter().enumerate().filter(|x| *x.1 == f).map(|(i, _)| self.tri(i)).map(|[a, b, c]| len(cross(sub(b, a), sub(c, a))) / 2.0).sum()
+    }
+    /// Punkt in der Mitte einer Fläche, sicher auf ihr, mit Normale.
+    pub fn face_point(&self, f: u32) -> Option<(V3, V3)> {
+        let list = || (0..self.tris.len()).filter(|i| self.of[*i] == f);
+        let area = |i: usize| {
+            let [a, b, c] = self.tri(i);
+            len(cross(sub(b, a), sub(c, a)))
+        };
+        let mid = |i: usize| {
+            let [a, b, c] = self.tri(i);
+            mul(add(add(a, b), c), 1.0 / 3.0)
+        };
+        let sum: f64 = list().map(area).sum();
+        let c = list().fold([0.0; 3], |s, i| mad(s, mid(i), area(i) / sum.max(1e-300)));
+        // Liegt der Schwerpunkt in einem Loch, zählt das nächstgelegene Dreieck.
+        let i = list().min_by(|a, b| dist(near_tri(self.tri(*a), c), c).total_cmp(&dist(near_tri(self.tri(*b), c), c)))?;
+        Some((near_tri(self.tri(i), c), self.tri_normal(i)))
+    }
+    /// Kürzester Abstand eines Punkts zu einer Fläche.
+    pub fn face_dist(&self, f: u32, p: V3) -> f64 {
+        (0..self.tris.len()).filter(|i| self.of[*i] == f).map(|i| dist(near_tri(self.tri(i), p), p)).fold(f64::INFINITY, f64::min)
+    }
+    pub fn edge_pts(&self, e: &Edge) -> Vec<V3> {
+        let mut v: Vec<V3> = e.pts.iter().map(|i| self.verts[*i as usize]).collect();
+        if e.closed {
+            v.extend(v.first().copied());
+        }
+        v
+    }
+    pub fn edge_dist(&self, e: &Edge, p: V3) -> f64 {
+        self.edge_pts(e).windows(2).map(|w| dist(near_seg(w[0], w[1], p), p)).fold(f64::INFINITY, f64::min)
+    }
+
+    /// Normale der Fläche eines Dreiecks an einem Punkt, nach außen.
+    pub fn normal_at(&self, tri: usize, p: V3) -> V3 {
+        let n = self.tri_normal(tri);
+        match self.faces[self.of[tri] as usize].surf.dist(p) {
+            Some((_, g)) if len(g) > 0.5 => mul(g, if dot(g, n) < 0.0 { -1.0 } else { 1.0 }),
+            _ => n,
+        }
+    }
+
+    fn manifold(&self) -> Result<Manifold, Error> {
+        self.manifold_from(0)
+    }
+    /// Übergabe an die Mengenoperationen; `first` verschiebt die Flächennummern.
+    fn manifold_from(&self, first: u64) -> Result<Manifold, Error> {
+        let m = MeshGL64 {
+            num_prop: 3,
+            vert_properties: self.verts.iter().flatten().copied().collect(),
+            tri_verts: self.tris.iter().flatten().map(|v| *v as u64).collect(),
+            face_id: self.of.iter().map(|f| *f as u64 + first).collect(),
+            ..Default::default()
+        };
+        let m = Manifold::from_mesh_gl64(&m);
+        if m.status() != manifold_rust::types::Error::NoError {
+            return Err(Error::NotClosed);
+        }
+        Ok(m)
+    }
+    fn back(m: &Manifold, a: &[Face], b: &[Face]) -> Result<Solid, Error> {
+        if m.status() != manifold_rust::types::Error::NoError {
+            return Err(Error::Failed);
+        }
+        let g = m.get_mesh_gl64(-1);
+        let n = g.num_prop as usize;
+        let mut to: Vec<u32> = (0..g.vert_properties.len() as u32 / n.max(1) as u32).collect();
+        for (f, t) in g.merge_from_vert.iter().zip(&g.merge_to_vert) {
+            to[*f as usize] = to[*t as usize];
+        }
+        let mut s = Solid {
+            verts: g.vert_properties.chunks_exact(n.max(1)).map(|c| [c[0], c[1], c[2]]).collect(),
+            tris: g.tri_verts.chunks_exact(3).map(|c| [0, 1, 2].map(|i| to[c[i] as usize])).collect(),
+            of: g.face_id.iter().map(|f| *f as u32).collect(),
+            faces: a.iter().chain(b).cloned().collect(),
+            ..Default::default()
+        };
+        s.sort_faces();
+        Ok(s)
+    }
+
+    /// Jede zusammenhängende Fläche bekommt eine eigene Nummer; Teile derselben Fläche, die sich berühren, werden eine.
+    fn sort_faces(&mut self) {
+        let n = self.tris.len();
+        let mut up: Vec<u32> = (0..n as u32).collect();
+        fn root(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        let mut half: HashMap<(u32, u32), u32> = HashMap::with_capacity(n * 3);
+        let mut same: HashMap<(u32, u32), bool> = HashMap::new();
+        for (i, t) in self.tris.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                if let Some(&j) = half.get(&(b, a)) {
+                    let (f, g) = (self.of[i].min(self.of[j as usize]), self.of[i].max(self.of[j as usize]));
+                    if f == g || *same.entry((f, g)).or_insert_with(|| self.faces[f as usize].surf.same(&self.faces[g as usize].surf)) {
+                        let (p, q) = (root(&mut up, i as u32), root(&mut up, j));
+                        up[p.max(q) as usize] = p.min(q);
+                    }
+                } else {
+                    half.insert((a, b), i as u32);
+                }
+            }
+        }
+        // Namen von der ältesten beteiligten Fläche übernehmen.
+        let mut best: HashMap<u32, u32> = HashMap::new();
+        for i in 0..n {
+            let r = root(&mut up, i as u32);
+            let f = self.of[i];
+            best.entry(r).and_modify(|b| *b = (*b).min(f)).or_insert(f);
+        }
+        let (mut faces, mut number) = (vec![], HashMap::new());
+        for i in 0..n {
+            let r = root(&mut up, i as u32);
+            self.of[i] = *number.entry(r).or_insert_with(|| {
+                faces.push(self.faces[best[&r] as usize].clone());
+                faces.len() as u32 - 1
+            });
+        }
+        self.faces = faces;
+        // Unbenutzte Ecken entfernen.
+        let mut keep = vec![u32::MAX; self.verts.len()];
+        let mut verts = vec![];
+        for t in &mut self.tris {
+            for v in t {
+                let k = &mut keep[*v as usize];
+                if *k == u32::MAX {
+                    *k = verts.len() as u32;
+                    verts.push(self.verts[*v as usize]);
+                }
+                *v = *k;
+            }
+        }
+        self.verts = verts;
+    }
+
+    /// Kanten zwischen verschiedenen Flächen.
+    pub fn edges(&self) -> &[Edge] {
+        self.edges.get_or_init(|| self.find_edges())
+    }
+    fn find_edges(&self) -> Vec<Edge> {
+        let mut half: HashMap<(u32, u32), u32> = HashMap::with_capacity(self.tris.len() * 3);
+        for (i, t) in self.tris.iter().enumerate() {
+            for k in 0..3 {
+                half.insert((t[k], t[(k + 1) % 3]), i as u32);
+            }
+        }
+        let mut segs = vec![];
+        let mut count: HashMap<u32, u32> = HashMap::new();
+        for (i, t) in self.tris.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                let Some(&j) = half.get(&(b, a)) else { continue };
+                if self.of[i] < self.of[j as usize] {
+                    segs.push((a, b, i, j as usize));
+                    *count.entry(a).or_default() += 1;
+                    *count.entry(b).or_default() += 1;
+                }
+            }
+        }
+        let mut next: HashMap<(u32, u32, u32), usize> = HashMap::new();
+        let mut into: HashMap<(u32, u32, u32), usize> = HashMap::new();
+        for (s, x) in segs.iter().enumerate() {
+            let f = (self.of[x.2], self.of[x.3]);
+            next.insert((f.0, f.1, x.0), s);
+            into.insert((f.0, f.1, x.1), s);
+        }
+        let mut used = vec![false; segs.len()];
+        let mut out = vec![];
+        for s in 0..segs.len() {
+            if used[s] {
+                continue;
+            }
+            let f = [self.of[segs[s].2], self.of[segs[s].3]];
+            // Zum Anfang zurückgehen, dann vorwärts sammeln. An Kreuzungen endet die Kante.
+            let mut a = s;
+            while count[&segs[a].0] == 2 {
+                match into.get(&(f[0], f[1], segs[a].0)) {
+                    Some(&p) if p != s && !used[p] => a = p,
+                    _ => break,
+                }
+            }
+            let (mut pts, mut at) = (vec![segs[a].0], a);
+            loop {
+                used[at] = true;
+                pts.push(segs[at].1);
+                if count[&segs[at].1] != 2 {
+                    break;
+                }
+                match next.get(&(f[0], f[1], segs[at].1)) {
+                    Some(&n) if !used[n] => at = n,
+                    _ => break,
+                }
+            }
+            let closed = pts.len() > 2 && pts.first() == pts.last();
+            if closed {
+                pts.pop();
+            }
+            let (va, vb, ti, tj) = segs[a];
+            let m = lerp(self.verts[va as usize], self.verts[vb as usize], 0.5);
+            let (na, nb) = (self.normal_at(ti, self.verts[va as usize]), self.normal_at(tj, self.verts[va as usize]));
+            let free = |t: usize| self.faces[self.of[t] as usize].surf == Surf::Free;
+            // Liegt die Nachbarfläche hinter der eigenen Tangentialebene, ist die Kante erhaben.
+            let far = self.tris[tj].iter().find(|v| **v != va && **v != vb).map_or(m, |v| self.verts[*v as usize]);
+            let convex = dot(sub(far, m), self.tri_normal(ti)) < 0.0;
+            let limit = if free(ti) || free(tj) { 0.94 } else { 0.99985 };
+            out.push(Edge { faces: f, pts, closed, convex, smooth: dot(na, nb) > limit });
+        }
+        out
+    }
+
+    /// Normalen je Dreiecksecke für eine glatte Darstellung runder Flächen.
+    pub fn normals(&self) -> &[[V3; 3]] {
+        self.normals.get_or_init(|| {
+            // Freie Flächen: über Nachbardreiecke derselben Fläche mitteln, aber nicht über Knicke.
+            let mut round: HashMap<(u32, u32), Vec<V3>> = HashMap::new();
+            for (i, t) in self.tris.iter().enumerate() {
+                if self.faces[self.of[i] as usize].surf == Surf::Free {
+                    let [a, b, c] = self.tri(i);
+                    let n = cross(sub(b, a), sub(c, a));
+                    t.iter().for_each(|v| round.entry((*v, self.of[i])).or_default().push(n));
+                }
+            }
+            (0..self.tris.len())
+                .map(|i| {
+                    let n = self.tri_normal(i);
+                    if self.faces[self.of[i] as usize].surf != Surf::Free {
+                        return self.tri(i).map(|p| self.normal_at(i, p));
+                    }
+                    self.tris[i].map(|v| {
+                        let s = round[&(v, self.of[i])].iter().filter(|m| dot(unit(**m), n) > 0.8).fold([0.0; 3], |s, m| add(s, *m));
+                        if len(s) > 0.0 { unit(s) } else { n }
+                    })
+                })
+                .collect()
+        })
+    }
+
+    pub fn mapped(&self, m: &Map, copy: impl Fn(Name) -> Name) -> Solid {
+        let mut s = self.clone();
+        s.verts.iter_mut().for_each(|p| *p = m.at(*p));
+        if m.det() < 0.0 {
+            s.tris.iter_mut().for_each(|t| t.swap(1, 2));
+        }
+        for f in &mut s.faces {
+            f.surf = f.surf.map(m);
+            f.name = copy(f.name);
+        }
+        s
+    }
+    /// Zusammenhängende Teile.
+    pub fn parts(&self) -> usize {
+        self.manifold().map_or(0, |m| m.decompose().len())
+    }
+    pub fn split_parts(&self) -> Result<Vec<Solid>, Error> {
+        self.manifold()?.decompose().iter().map(|m| Solid::back(m, &self.faces, &[])).collect()
+    }
+    /// Trennt an einer Ebene; zuerst der Teil auf der Seite der Normalen.
+    pub fn cut_plane(&self, f: &Frame, name: Name) -> Result<[Solid; 2], Error> {
+        let b = self.bounds();
+        let r = len(b.size()) + dist(b.center(), f.o) + 1.0;
+        let half = |up: bool| crate::make::slab(f, r, if up { [0.0, r] } else { [-r, 0.0] }, name);
+        Ok([boolean(self, &half(true), Op::Intersect)?, boolean(self, &half(false), Op::Intersect)?])
+    }
+    /// Ist das Netz geschlossen und frei von umgestülpten Stellen?
+    pub fn check(&self) -> Result<(), Error> {
+        self.manifold().map(|_| ())
+    }
+    /// Fertiges Netz übernehmen, sofern es geschlossen ist.
+    pub fn from_parts(verts: Vec<V3>, tris: Vec<[u32; 3]>, of: Vec<u32>, faces: Vec<Face>) -> Result<Solid, Error> {
+        let s = Solid { verts, tris, of, faces, ..Default::default() };
+        s.check().map(|_| s)
+    }
+    /// Baut aus losen Dreiecken einen Körper; gleiche Ecken werden verbunden, Flächen an Knicken getrennt.
+    pub fn from_soup(verts: Vec<V3>, tris: Vec<[u32; 3]>, feat: u32) -> Result<Solid, Error> {
+        let size = len(Bounds::of(verts.iter().copied()).size()).max(1e-9);
+        let grid = (size * 1e-7).max(1e-9);
+        let mut seen: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut keep: Vec<V3> = vec![];
+        let to: Vec<u32> = verts
+            .iter()
+            .map(|p| {
+                *seen.entry(p.map(|v| (v / grid).round() as i64)).or_insert_with(|| {
+                    keep.push(*p);
+                    keep.len() as u32 - 1
+                })
+            })
+            .collect();
+        let tris: Vec<[u32; 3]> = tris.iter().map(|t| t.map(|v| to[v as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).collect();
+        if tris.is_empty() {
+            return Err(Error::Empty);
+        }
+        let mut s = Solid { verts: keep, tris, ..Default::default() };
+        if volume(&s.verts, &s.tris) < 0.0 {
+            s.tris.iter_mut().for_each(|t| t.swap(1, 2));
+        }
+        s.paint(feat);
+        let faces = s.faces.clone();
+        Solid::back(&s.manifold()?, &faces, &[])
+    }
+    /// Teilt ein Netz ohne Flächen an Knicken auf; ebene Bereiche werden als Ebenen erkannt.
+    fn paint(&mut self, feat: u32) {
+        let n = self.tris.len();
+        let ns: Vec<V3> = (0..n).map(|i| self.tri_normal(i)).collect();
+        let mut half: HashMap<(u32, u32), u32> = HashMap::with_capacity(n * 3);
+        for (i, t) in self.tris.iter().enumerate() {
+            (0..3).for_each(|k| _ = half.insert((t[k], t[(k + 1) % 3]), i as u32));
+        }
+        self.of = vec![u32::MAX; n];
+        self.faces.clear();
+        for flat in [true, false] {
+            for s in 0..n {
+                if self.of[s] != u32::MAX {
+                    continue;
+                }
+                let (mut list, mut k) = (vec![s], 0);
+                let id = self.faces.len() as u32;
+                self.of[s] = id;
+                while k < list.len() {
+                    let t = self.tris[list[k]];
+                    for e in 0..3 {
+                        if let Some(&j) = half.get(&(t[(e + 1) % 3], t[e])) {
+                            let j = j as usize;
+                            let ok = if flat { dot(ns[s], ns[j]) > 0.999_999 } else { dot(ns[list[k]], ns[j]) > 0.85 };
+                            if self.of[j] == u32::MAX && ok {
+                                self.of[j] = id;
+                                list.push(j);
+                            }
+                        }
+                    }
+                    k += 1;
+                }
+                // Einzelne ebene Dreiecke gehören meist zu einer runden Fläche.
+                if flat && list.len() < 2 && n > 12 {
+                    list.iter().for_each(|i| self.of[*i] = u32::MAX);
+                    continue;
+                }
+                let surf = if flat { Surf::plane(self.tri(s)[0], ns[s]) } else { Surf::Free };
+                self.faces.push(Face { name: Name { feat, part: id, copy: 0 }, surf });
+            }
+        }
+    }
+}
+
+/// Verknüpft zwei Körper. `Op::New` gibt den ersten zurück.
+pub fn boolean(a: &Solid, b: &Solid, op: Op) -> Result<Solid, Error> {
+    let op = match op {
+        Op::New => return Ok(a.clone()),
+        Op::Join => OpType::Add,
+        Op::Cut => OpType::Subtract,
+        Op::Intersect => OpType::Intersect,
+    };
+    if a.is_empty() || b.is_empty() {
+        return Ok(match op {
+            OpType::Add if a.is_empty() => b.clone(),
+            OpType::Intersect => Solid::default(),
+            _ => a.clone(),
+        });
+    }
+    let r = a.manifold()?.boolean(&b.manifold_from(a.faces.len() as u64)?, op);
+    Solid::back(&r, &a.faces, &b.faces)
+}
+/// Vereinigt viele Körper in einem Zug.
+pub fn unite(list: &[Arc<Solid>]) -> Result<Solid, Error> {
+    let mut faces = vec![];
+    let mut ms = vec![];
+    for s in list {
+        ms.push(s.manifold_from(faces.len() as u64)?);
+        faces.extend(s.faces.iter().cloned());
+    }
+    match ms.len() {
+        0 => Ok(Solid::default()),
+        _ => Solid::back(&Manifold::batch_boolean(&ms, OpType::Add), &faces, &[]),
+    }
+}
+/// Konvexe Hülle, als Werkzeug für Rundungen an Ecken.
+pub fn hull(p: &[V3]) -> Vec<V3> {
+    let m = Manifold::hull(&p.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect::<Vec<_>>());
+    m.get_mesh_gl64(-1).vert_properties.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+pub fn near_seg(a: V3, b: V3, p: V3) -> V3 {
+    let d = sub(b, a);
+    let l = dot(d, d);
+    mad(a, d, if l > 0.0 { (dot(sub(p, a), d) / l).clamp(0.0, 1.0) } else { 0.0 })
+}
+/// Nächster Punkt eines Dreiecks.
+pub fn near_tri([a, b, c]: [V3; 3], p: V3) -> V3 {
+    let n = cross(sub(b, a), sub(c, a));
+    let l = dot(n, n);
+    if l > 1e-300 {
+        let q = mad(p, n, -dot(sub(p, a), n) / l);
+        if [(a, b), (b, c), (c, a)].iter().all(|(u, v)| dot(cross(sub(*v, *u), sub(q, *u)), n) >= 0.0) {
+            return q;
+        }
+    }
+    [near_seg(a, b, p), near_seg(b, c, p), near_seg(c, a, p)].into_iter().min_by(|x, y| dist(*x, p).total_cmp(&dist(*y, p))).unwrap_or(a)
+}
+/// Schnitt eines Strahls mit einem Dreieck: Strecke auf dem Strahl.
+pub fn ray_tri(o: V3, d: V3, [a, b, c]: [V3; 3]) -> Option<f64> {
+    let (e, f) = (sub(b, a), sub(c, a));
+    let h = cross(d, f);
+    let det = dot(e, h);
+    if det.abs() < 1e-14 {
+        return None;
+    }
+    let s = sub(o, a);
+    let u = dot(s, h) / det;
+    let q = cross(s, e);
+    let v = dot(d, q) / det;
+    let t = dot(f, q) / det;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 1e-9).then_some(t)
+}

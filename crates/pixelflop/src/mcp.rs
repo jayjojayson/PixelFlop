@@ -5,7 +5,7 @@
 
 use crate::actions::{Step, Stroke};
 use crate::app::App;
-use crate::bridge::Poster;
+use crate::bridge::{Poster, Stop};
 use crate::cli::commands;
 use crate::commands::Cmd;
 use crate::dialogs::Op;
@@ -28,12 +28,17 @@ use serde_json::{Map, Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-const MODERN: &str = "2026-07-28";
-const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
-const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
-pub const INTRO: &str = "PixelFlop is a layered image editor. Open or create an image first; every other tool takes its `document` number. \
+pub const MODERN: &str = "2026-07-28";
+pub const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+pub const INTRO: &str = "PixelFlop is a layered image editor with a second area for parametric 3D models. \
+For images: open or create an image first; every other tool takes its `document` number. \
 Coordinates are pixels from the top left corner. Colors are \"#rrggbb\" or \"#rrggbbaa\". Look at the result with view_image after changes. \
-Files are only written by save_image. Use list_options to see available commands, filters, adjustments, blend modes and fonts.";
+Use list_options to see available commands, filters, adjustments, blend modes and fonts. \
+For 3D objects: create a model with new_model; the 3D tools take its `model` number. Units are millimeters and degrees, z points up, the print bed is z = 0. \
+Define the main sizes with set_parameter, draw a sketch with add_sketch, then extrude it with add_feature and refine it; list_options shows the form of all features and shapes. \
+Check sizes with describe_model, look with view_model and use check_model before exporting STL with save_model. \
+Files are only written by save_image and save_model.";
 
 /// Liest Anfragen Zeile für Zeile, bis die Eingabe endet.
 pub fn serve() {
@@ -58,6 +63,9 @@ pub fn serve() {
 pub struct Server {
     own: Option<Box<App>>,
     live: Option<Poster>,
+    /// Vor Zugriffen auf Dateien im Fenster nachfragen.
+    ask: bool,
+    stop: Stop,
 }
 
 struct Fault(i64, String, Option<Value>);
@@ -67,11 +75,15 @@ fn fault(code: i64, m: impl Into<String>) -> Fault {
 
 impl Server {
     pub fn live(p: Poster) -> Self {
-        Self { own: None, live: Some(p) }
+        Self { live: Some(p), ..Self::default() }
+    }
+    /// Client von einem anderen Rechner.
+    pub fn guest(p: Poster, ask: bool, stop: Stop) -> Self {
+        Self { own: None, live: Some(p), ask, stop }
     }
     fn exec(&mut self, name: &str, args: Value) -> Res<Out> {
         match &self.live {
-            Some(p) => p.call(name, args, false, &Default::default()),
+            Some(p) => p.call(name, args, self.ask, &self.stop),
             None => exec(self.own.get_or_insert_with(|| Box::new(headless())), name, args),
         }
     }
@@ -145,9 +157,9 @@ pub fn exec(app: &mut App, name: &str, args: Value) -> Res<Out> {
 pub fn is_tool(name: &str) -> bool {
     TOOLS.iter().any(|t| t.0 == name)
 }
-/// Namen aller Werkzeuge und ob sie die Nummer eines Bildes erwarten.
-pub fn tool_names() -> impl Iterator<Item = (&'static str, bool)> {
-    TOOLS.iter().map(|t| (t.0, t.2.iter().any(|a| a.0 == DOC.0)))
+/// Namen aller Werkzeuge und welche Nummer sie zuerst erwarten: `document`, `model` oder keine.
+pub fn tool_names() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    TOOLS.iter().map(|t| (t.0, t.2.first().filter(|a| [DOC.0, MODEL.0].contains(&a.0)).map(|a| a.0.trim_end_matches('*'))))
 }
 
 pub fn unbase64(s: &str) -> Option<Vec<u8>> {
@@ -193,6 +205,7 @@ pub enum Out {
 /// Name, Beschreibung, Angaben, nur lesend. `*` kennzeichnet Pflichtangaben.
 type Row = (&'static str, &'static str, &'static [(&'static str, &'static str, &'static str)], bool);
 const DOC: (&str, &str, &str) = ("document*", "integer", "Number of the open image");
+const MODEL: (&str, &str, &str) = ("model*", "integer", "Number of the open model");
 const LAYER: (&str, &str, &str) = ("layer", "integer", "Layer id from describe_image; default is the active layer");
 #[rustfmt::skip]
 const TOOLS: &[Row] = &[
@@ -204,8 +217,8 @@ const TOOLS: &[Row] = &[
     ("describe_image", "Size, color mode, selection and all layers (topmost first) with id, type, bounds [x, y, width, height], opacity and blend mode.", &[DOC], true),
     ("view_image", "Render the image, or a single layer, as a PNG to look at.",
         &[DOC, ("max_size", "integer", "Longest side in pixels, default 1024"), ("layer", "integer", "Only this layer"), ("region", "rect", "Only this part: [x, y, width, height]")], true),
-    ("list_options", "List valid values: commands for run_command, filters and adjustments with their parameters, blend modes, fonts, saved actions, painting tools, or examples of the steps that run_steps accepts.",
-        &[("kind*", "string:commands|filters|adjustments|blend_modes|fonts|actions|paint_tools|steps", "")], true),
+    ("list_options", "List valid values: commands for run_command, filters and adjustments with their parameters, blend modes, fonts, saved actions, painting tools, examples of the steps that run_steps accepts, or for 3D models examples of all features and sketch shapes.",
+        &[("kind*", "string:commands|filters|adjustments|blend_modes|fonts|actions|paint_tools|steps|features|shapes", "")], true),
     ("run_command", "Run a menu command on the image, such as Flatten, Inverse, FlipH, Undo or NewLayer. See list_options.",
         &[DOC, ("command*", "string", "Command id"), LAYER], false),
     ("run_steps", "Run several steps in order, in the same form that recorded actions use. See list_options with kind steps for examples. Stops at the first step that fails; earlier steps stay applied.",
@@ -234,6 +247,30 @@ const TOOLS: &[Row] = &[
     ("save_image", "Save to a file. The extension decides the format; pixelflop, psd, psb, tiff, kra, ora and xcf keep layers.",
         &[DOC, ("path*", "string", ""), ("overwrite", "boolean", "Replace an existing file, default false"), ("quality", "integer", "JPEG quality 1 to 100, default 90"), ("depth", "integer:8|16|32", "Highest bit depth"), ("srgb", "boolean", "Convert colors to sRGB")], false),
     ("close_image", "Close an image without saving.", &[DOC], false),
+    ("new_model", "Create an empty parametric 3D model for construction and 3D printing.", &[("name", "string", "")], false),
+    ("open_model", "Open a 3D file: PixelFlop 3D model (pixelflop3d), STL, 3MF or OBJ. Returns the model number.", &[("path*", "string", "Path of the file")], true),
+    ("list_models", "List the open 3D models.", &[], true),
+    ("describe_model", "Parameters, all steps, bodies with size, volume and weight, and the profiles and dimensions of the sketches.",
+        &[MODEL, ("details", "boolean", "Also list faces and edges with a point on each, to refer to them in features")], true),
+    ("view_model", "Render the model as a PNG to look at.",
+        &[MODEL, ("view", "string:current|iso|iso_back|front|back|left|right|top|bottom", "Default current"), ("max_size", "integer", "Width in pixels, default 1024")], true),
+    ("add_sketch", "Draw closed shapes on a plane, as the base for features. A shape inside another one becomes a hole. Sizes may be expressions with parameters and then follow them. See list_options with kind shapes.",
+        &[MODEL, ("plane", "any", "\"xy\" (default, the print bed), \"xz\", \"yz\", the step number of a plane, or {\"at\": [x, y, z]} for a flat face at this point. On xz and yz, y of the sketch is up"), ("shapes*", "steps", "Shapes, coordinates in mm on the plane"), ("name", "string", "")], false),
+    ("add_feature", "Add a step that builds or changes bodies: extrude, revolve, sweep, loft, primitive, hole, fillet, chamfer, shell, pattern, mirror and more. See list_options with kind features for the form of each. Faces and edges are given by a point on them. If the step fails, the model stays as it was.",
+        &[MODEL, ("feature*", "object", "Feature with its type"), ("name", "string", "")], false),
+    ("edit_step", "Change, rename, suppress or delete an earlier step; later steps are recalculated.",
+        &[MODEL, ("step*", "integer", "Step number"), ("changes", "object", "New values for a feature, or for a sketch {\"dimension number\": value}"), ("name", "string", ""), ("suppress", "boolean", ""), ("delete", "boolean", "")], false),
+    ("set_parameter", "Create or change a named size that expressions can use, such as width or wall.",
+        &[MODEL, ("name*", "string", ""), ("value", "string", "Number or expression, for example 40, 2.5 cm or width / 2"), ("note", "string", ""), ("delete", "boolean", "")], false),
+    ("set_body", "Name, color, material or visibility of a body.",
+        &[MODEL, ("body*", "pair", "Body from describe_model"), ("name", "string", ""), ("color", "string", "#rrggbb"), ("material", "string", "Such as PLA, PETG, ABS or Steel"), ("visible", "boolean", "")], false),
+    ("check_model", "Check for 3D printing: watertight, overhangs, thinnest wall, print bed contact, printer size and overlapping bodies.", &[MODEL], true),
+    ("to_relief", "Turn an open image into a printable relief in a new model; bright areas become high.",
+        &[DOC, ("width", "string", "Width in mm"), ("base", "string", "Thickness of the plate in mm"), ("height", "string", "Height of the relief in mm")], false),
+    ("undo_model", "Undo steps in a model.", &[MODEL, ("steps", "integer", "Default 1")], false),
+    ("save_model", "Save to a file. The extension decides: pixelflop3d stays editable; stl, 3mf, obj and ply are for printing and other programs; dxf and svg write the last sketch.",
+        &[MODEL, ("path*", "string", ""), ("overwrite", "boolean", "Replace an existing file, default false"), ("body", "pair", "Only this body")], false),
+    ("close_model", "Close a model without saving.", &[MODEL], false),
 ];
 
 pub fn tools() -> Vec<Value> {
@@ -253,6 +290,9 @@ pub fn tools() -> Vec<Value> {
                     "point" => json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}),
                     "points" => json!({"type": "array", "items": {"type": "array", "items": {"type": "number"}}}),
                     "steps" => json!({"type": "array", "items": {"type": "object"}}),
+                    "pair" => json!({"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}),
+                    // Manche Dienste verlangen immer einen Typ.
+                    "any" => json!({"type": ["string", "integer", "object"]}),
                     b => json!({"type": b}),
                 };
                 let mut about = (*about).to_string();
@@ -267,7 +307,7 @@ pub fn tools() -> Vec<Value> {
                 }
                 props.insert(key.into(), s);
             }
-            let writes = matches!(*name, "save_image" | "close_image");
+            let writes = matches!(*name, "save_image" | "close_image" | "save_model" | "close_model");
             json!({
                 "name": name,
                 "description": text,
@@ -278,7 +318,7 @@ pub fn tools() -> Vec<Value> {
         .collect()
 }
 
-fn color(s: &str) -> Res<[u8; 4]> {
+pub fn color(s: &str) -> Res<[u8; 4]> {
     let h = s.trim().trim_start_matches('#');
     let bad = || format!("Not a color: {s}. Use #rrggbb or #rrggbbaa.");
     if !h.is_ascii() {
@@ -292,7 +332,7 @@ fn color(s: &str) -> Res<[u8; 4]> {
         _ => Err(bad()),
     }
 }
-fn read<T: DeserializeOwned>(v: Value) -> Res<T> {
+pub fn read<T: DeserializeOwned>(v: Value) -> Res<T> {
     serde_json::from_value(v).map_err(|e| format!("Invalid arguments: {e}"))
 }
 /// Ersetzt in den Vorgaben, was angegeben ist. Unbekannte Namen sind ein Fehler.
@@ -380,6 +420,9 @@ fn tool(r: &mut Remote, name: &str, v: Value) -> Res<Out> {
         if let Some(k) = given.keys().find(|k| !args.iter().any(|a| a.0.trim_end_matches('*') == *k)) {
             return Err(format!("Unknown argument: {k}"));
         }
+    }
+    if crate::cad::tools::NAMES.contains(&name) {
+        return crate::cad::tools::run(r.app, name, v);
     }
     let a: Args = read(v)?;
     let doc = a.document;
@@ -673,6 +716,8 @@ fn options(r: &mut Remote, kind: &str) -> Res<Value> {
             ];
             examples.iter().map(|s| serde_json::to_value(s).unwrap_or_default()).collect()
         }
+        "features" => crate::cad::tools::features(),
+        "shapes" => crate::cad::tools::shapes(),
         _ => return Err(format!("Unknown kind {kind}")),
     })
     .map(|v: Value| json!({ kind: v }))

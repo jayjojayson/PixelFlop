@@ -139,10 +139,10 @@ impl App {
                 Talk::new(link)
             }
         };
-        let now = self.d().map_or("[No image is open]".to_string(), |d| {
+        let now = if let Some(d) = self.m() { format!("[Current 3D model: model {} \"{}\", {} bodies, {} steps]", d.uid, d.title, d.design.state().bodies.len(), d.design.model.steps.len()) } else { self.d().map_or("[No image is open]".to_string(), |d| {
             let l = d.doc.active_layer().map_or(String::new(), |l| format!(", active layer {} \"{}\"", l.id, l.name));
             format!("[Current image: document {} \"{}\", {} x {} px{l}{}]", d.uid, d.title, d.doc.width, d.doc.height, if d.doc.selection.is_some() { ", with a selection" } else { "" })
-        });
+        }) };
         self.assist_run(move |p, stop| {
             let tool = |n: &str, v: Value| p.call(n, v, true, stop);
             let say = |e: Event| {
@@ -178,11 +178,11 @@ impl App {
             self.assist_run(move |p, stop| outer(&w, p, stop));
             return;
         }
-        match script::console(line, self.d().map(|d| d.uid)) {
+        match script::console(line, self.d().map(|d| d.uid), self.m().map(|d| d.uid)) {
             Err(e) => self.help.lines.push(Line::Error(e)),
             Ok((name, args)) => self.assist_run(move |p, stop| {
                 let r = p.call(&name, args, false, stop)?;
-                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image");
+                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model");
                 p.post(move |a| match r {
                     Out::Image(b) => {
                         let c = a.ctx.clone();
@@ -295,9 +295,10 @@ impl App {
         let k = tk();
         let Some(c) = &self.asked else { return };
         let what = match c.name.as_str() {
-            "open_image" => t("Das Modell möchte eine Datei öffnen:", "The model wants to open a file:"),
+            "open_image" | "open_model" => t("Das Modell möchte eine Datei öffnen:", "The model wants to open a file:"),
             "place_image" => t("Das Modell möchte eine Datei einfügen:", "The model wants to insert a file:"),
-            "save_image" => t("Das Modell möchte eine Datei speichern:", "The model wants to save a file:"),
+            "save_image" | "save_model" => t("Das Modell möchte eine Datei speichern:", "The model wants to save a file:"),
+            "close_model" => t("Das Modell möchte ein 3D-Modell schließen. Ungesichertes geht verloren.", "The model wants to close a 3D model. Unsaved changes are lost."),
             _ => t("Das Modell möchte ein Bild schließen. Ungesichertes geht verloren.", "The model wants to close an image. Unsaved changes are lost."),
         };
         let path = c.args["path"].as_str().unwrap_or_default().to_string();
@@ -450,6 +451,7 @@ impl App {
             self.set.ai.live = on;
             self.sync_live();
         }
+        self.net_ui(ui);
         ui.horizontal(|ui| {
             if ui.button(t("MCP-Eintrag kopieren", "Copy MCP Entry")).on_hover_text(t("Für die Einstellungen des MCP-Clients, etwa LM Studio", "For the settings of the MCP client, such as LM Studio")).clicked() {
                 ui.ctx().copy_text(mcp_entry());
@@ -461,6 +463,61 @@ impl App {
                     Err(e) => self.error(e),
                 }
             }
+        });
+    }
+    pub fn net_problem(&self) -> String {
+        format!("{} {}: {}", t("Netzwerkzugang nicht möglich, Port", "Network access failed, port"), self.set.ai.net_port, self.net_error.as_deref().unwrap_or_default())
+    }
+    /// Zugang für Clients auf anderen Rechnern: Port, Adresse und Schlüssel.
+    fn net_ui(&mut self, ui: &mut Ui) {
+        let mut on = self.set.ai.net;
+        if ui.checkbox(&mut on, t("Zugang über das Netzwerk (MCP über HTTP)", "Network access (MCP over HTTP)")).on_hover_text(t("Für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine. Sie arbeitet im offenen Fenster und braucht den Schlüssel.", "For an AI on another computer or in a virtual machine. It works in the open window and needs the key.")).changed() {
+            self.set.ai.net = on;
+            self.sync_net();
+        }
+        if !on {
+            return;
+        }
+        let k = tk();
+        ui.indent("net", |ui| {
+            crate::dialogs::field(ui, t("Port", "Port"), |ui| {
+                let e = ui.add(DragValue::new(&mut self.set.ai.net_port).range(1024..=65535).speed(0.2));
+                e.widget_info(|| WidgetInfo::labeled(Role::SpinButton, true, t("Port", "Port")));
+                if (e.lost_focus() || e.drag_stopped()) && self.net.as_ref().is_none_or(|n| n.port != self.set.ai.net_port) {
+                    self.sync_net();
+                }
+                if self.net_error.is_some() {
+                    ui.label(RichText::new(self.net_problem()).size(11.5).color(k.danger));
+                }
+            });
+            if ui.checkbox(&mut self.set.ai.net_ask, t("Vor dem Öffnen und Speichern von Dateien nachfragen", "Ask before opening and saving files")).changed() {
+                self.sync_net();
+            }
+            let Some(n) = &self.net else { return };
+            let url = format!("http://{}:{}/mcp", crate::net::own_address().unwrap_or_else(|| "127.0.0.1".into()), n.port);
+            crate::dialogs::field(ui, t("Adresse", "Address"), |ui| _ = ui.add(Label::new(RichText::new(&url).monospace().size(12.0).color(k.accent2)).selectable(true)));
+            ui.horizontal(|ui| {
+                let copied = t("Kopiert. Der Eintrag enthält den Schlüssel, gib ihn nur an deine KI weiter.", "Copied. The entry contains the key, only pass it on to your AI.");
+                if ui.button(t("Eintrag mit Schlüssel kopieren", "Copy Entry with Key")).clicked() {
+                    match crate::net::key(false) {
+                        Ok(key) => {
+                            ui.ctx().copy_text(net_entry(&url, &key));
+                            self.toast(copied);
+                        }
+                        Err(e) => self.error(e.to_string()),
+                    }
+                }
+                if ui.button(t("Neuer Schlüssel", "New Key")).on_hover_text(t("Der alte gilt danach nicht mehr", "The old one stops working")).clicked() {
+                    match crate::net::key(true) {
+                        Ok(_) => {
+                            self.sync_net();
+                            self.toast(t("Neuer Schlüssel angelegt. Kopiere den Eintrag noch einmal.", "New key created. Copy the entry again."));
+                        }
+                        Err(e) => self.error(e.to_string()),
+                    }
+                }
+            });
+            hint(ui, t("Die Verbindung ist nicht verschlüsselt, nutze sie nur im eigenen Netz. Befehle laufen, sobald die Einstellungen geschlossen sind.", "The connection is not encrypted, use it only in your own network. Commands run once the settings are closed."));
         });
     }
     fn conn_ui(&mut self, ui: &mut Ui, p: Provider, paint: bool) {
@@ -561,6 +618,11 @@ fn console_help() -> String {
 /list_options kind=commands      auch filters, adjustments, fonts …
 /describe_image
 
+Im 3D-Bereich:
+/set_parameter name=breite value=40
+/add_feature feature={\"type\":\"primitive\",\"shape\":\"box\",\"size\":[\"breite\",20,10]}
+/save_model path=/Pfad/teil.stl
+
 Wie auf der Kommandozeile:
 /convert a.psd b.png --to Ordner --format jpg
 /info Datei
@@ -575,6 +637,11 @@ Wie auf der Kommandozeile:
 /save_image path=/path/image.png
 /list_options kind=commands      also filters, adjustments, fonts …
 /describe_image
+
+In the 3D area:
+/set_parameter name=width value=40
+/add_feature feature={\"type\":\"primitive\",\"shape\":\"box\",\"size\":[\"width\",20,10]}
+/save_model path=/path/part.stl
 
 As on the command line:
 /convert a.psd b.png --to folder --format jpg
@@ -595,6 +662,10 @@ fn exe() -> std::path::PathBuf {
 }
 pub fn mcp_entry() -> String {
     serde_json::to_string_pretty(&serde_json::json!({"mcpServers": {"pixelflop": {"command": exe().display().to_string(), "args": ["mcp"]}}})).unwrap_or_default()
+}
+/// Eintrag für einen Client auf einem anderen Rechner.
+pub fn net_entry(url: &str, key: &str) -> String {
+    serde_json::to_string_pretty(&serde_json::json!({"mcpServers": {"pixelflop": {"type": "http", "url": url, "headers": {"Authorization": format!("Bearer {key}")}}}})).unwrap_or_default()
 }
 /// Führt einen Befehl der Kommandozeile als eigenes Programm aus und zeigt, was es schreibt.
 fn outer(args: &[String], p: &Poster, stop: &Stop) -> Res<()> {

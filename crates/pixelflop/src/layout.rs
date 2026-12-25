@@ -3,10 +3,10 @@
 use crate::app::App;
 use crate::commands::Cmd;
 use crate::icons::{self, Icon};
-use crate::lang::{de, loc, t};
+use crate::lang::{loc, t};
 use crate::theme::{BRAND, semibold, tk};
 use crate::tools::{BREAKS, GROUPS, Tool};
-use crate::widgets::{c32, icon_button, paint_icon_button, primary, wordmark};
+use crate::widgets::{c32, icon_button, paint_icon_button, wordmark};
 use eframe::egui::*;
 
 /// Fläche eines Bereichs: angedockt oder, im Theme „modern“, schwebend.
@@ -53,13 +53,16 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0 * k.density.max(0.92)), Sense::hover());
                 icons::logo(ui.painter(), r);
                 wordmark(ui, 15.0);
-                ui.add_space(10.0);
+                ui.add_space(6.0);
+                self.space_switch(ui);
+                ui.add_space(4.0);
                 self.menu_bar(ui);
                 self.top_right(ui);
             });
         });
         line(ui, top.response.rect, true);
-        if self.d().is_some() {
+        let cad = self.m().is_some();
+        if self.d().is_some() && !cad {
             let bar = Panel::top("options").resizable(false).show_separator_line(false).exact_size((40.0 * k.density + k.gap * 0.6).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: g / 2, bottom: 0 })).show(ui, |ui| {
                 if busy {
                     ui.disable();
@@ -75,6 +78,9 @@ impl App {
         }
         let st = Panel::bottom("status").resizable(false).show_separator_line(false).exact_size((26.0 * k.density + k.gap).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: 0, bottom: g })).show(ui, |ui| self.status_bar(ui));
         line(ui, st.response.rect, false);
+        if cad {
+            return self.cad_layout(ui, busy);
+        }
         if self.d().is_none() {
             CentralPanel::default().frame(Frame::new()).show(ui, |ui| self.welcome(ui));
             return;
@@ -124,8 +130,11 @@ impl App {
                 go = Some(Cmd::X(crate::more::Extra::Assistant));
             }
             self.update_badge(ui);
-            if let Some(d) = self.d() {
-                let (u, r) = (d.hist.can_undo(), d.hist.can_redo());
+            let steps = match self.m() {
+                Some(d) => Some(d.can_undo()),
+                None => self.d().map(|d| (d.hist.can_undo(), d.hist.can_redo())),
+            };
+            if let Some((u, r)) = steps {
                 for (on, i, c) in [(r, Icon::Redo, Cmd::Redo), (u, Icon::Undo, Cmd::Undo)] {
                     ui.add_enabled_ui(on, |ui| {
                         if icon_button(ui, i, 28.0, false, &format!("{} ({})", c.name(), c.shortcut_text())).clicked() {
@@ -140,7 +149,44 @@ impl App {
         });
     }
 
-    fn tabs(&mut self, ui: &mut Ui) {
+    /// Umschalter zwischen Bildbearbeitung und 3D, sobald etwas offen ist.
+    fn space_switch(&mut self, ui: &mut Ui) {
+        if self.docs.is_empty() && self.cad.docs.is_empty() || self.dialog.is_some() {
+            return;
+        }
+        let k = tk();
+        let on = self.m().is_some();
+        let names = [t("Bild", "Image"), "3D"];
+        let g = names.map(|n| ui.painter().layout_no_wrap(n.into(), semibold(12.0), Color32::PLACEHOLDER));
+        let h = 26.0 * k.density;
+        let (r, _) = ui.allocate_exact_size(vec2(g[0].size().x + g[1].size().x + 48.0, h), Sense::hover());
+        ui.painter().rect(r, k.rad(0.8), k.panel3, Stroke::new(1.0, k.border), StrokeKind::Inside);
+        let mut x = r.min.x;
+        for (i, g) in g.into_iter().enumerate() {
+            let b = Rect::from_min_size(pos2(x, r.min.y), vec2(g.size().x + 24.0, h));
+            x = b.max.x;
+            let cur = on == (i == 1);
+            let tip = if i == 0 { t("Zur Bildbearbeitung", "To image editing") } else { t("Zum 3D-Bereich", "To the 3D area") };
+            let s = ui.interact(b, ui.scope_id().with(("space", i)), Sense::click()).on_hover_text(tip);
+            s.widget_info(|| WidgetInfo::selected(Role::Button, true, cur, tip));
+            if cur {
+                ui.painter().rect_filled(b.shrink(2.0), k.rad(0.65), k.soft);
+            }
+            ui.painter().galley_with_override_text_color(b.center() - g.size() / 2.0, g, if cur { k.accent2 } else if s.hovered() { k.text } else { k.muted });
+            if s.clicked() && !cur {
+                if i == 1 && self.cad.docs.is_empty() {
+                    self.cad_new();
+                } else if i == 0 && self.docs.is_empty() {
+                    self.dialog = Some(crate::dialogs::Dialog::new_doc(self));
+                } else {
+                    self.set_space(i == 1);
+                }
+            }
+        }
+    }
+
+    /// Tabs für Bilder und 3D-Modelle.
+    pub fn tabs(&mut self, ui: &mut Ui) {
         let k = tk();
         let h = 32.0 * k.density;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
@@ -148,13 +194,17 @@ impl App {
         let mut ui = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
         ui.spacing_mut().item_spacing.x = 0.0;
         let (mut close, mut pick) = (None, None);
+        let cad = self.m().is_some();
+        let both = !self.cad.docs.is_empty();
+        let pics = self.docs.iter().enumerate().map(|(i, d)| ((false, i), format!("{} · {:.0} %", d.title, d.view.map_or(100.0, |v| v.zoom * 100.0)), d.title.clone(), d.dirty()));
+        let list: Vec<_> = pics.chain(self.cad.docs.iter().enumerate().map(|(i, d)| ((true, i), crate::cad::cad_stem(&d.title), d.title.clone(), d.dirty()))).collect();
         ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut ui, |ui| {
-            for (i, d) in self.docs.iter().enumerate() {
-                let on = i == self.cur;
-                let zoom = d.view.map_or(100.0, |v| v.zoom * 100.0);
-                let name = format!("{} · {zoom:.0} %", d.title);
+            for (who, name, title, dirty) in list {
+                let on = who == if cad { (true, self.cad.cur) } else { (false, self.cur) };
                 let g = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(12.0), if on { k.text } else { k.muted });
-                let (tr, resp) = ui.allocate_exact_size(vec2(g.size().x + 50.0, h), Sense::click());
+                // Das Symbol unterscheidet Bild und Modell, sobald beides vorkommen kann.
+                let lead = if both { 34.0 } else { 14.0 };
+                let (tr, resp) = ui.allocate_exact_size(vec2(g.size().x + 36.0 + lead, h), Sense::click());
                 resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &name));
                 let p = ui.painter();
                 if on || resp.hovered() {
@@ -164,32 +214,45 @@ impl App {
                     let u = Rect::from_min_max(pos2(tr.min.x + if k.gap > 0.0 { 12.0 } else { 0.0 }, tr.max.y - 2.0), pos2(tr.max.x - if k.gap > 0.0 { 12.0 } else { 0.0 }, tr.max.y));
                     if k.gradient { crate::widgets::h_gradient(p, u, &BRAND) } else { p.rect_filled(u, 0.0, k.accent); }
                 }
-                p.galley(pos2(tr.min.x + 14.0, tr.center().y - g.size().y / 2.0), g, k.text);
+                if both {
+                    icons::paint(p, Rect::from_center_size(pos2(tr.min.x + 20.0, tr.center().y), Vec2::splat(14.0)), if who.0 { Icon::CadBox } else { Icon::Image }, if on { k.accent2 } else { k.muted });
+                }
+                p.galley(pos2(tr.min.x + lead, tr.center().y - g.size().y / 2.0), g, k.text);
                 let xr = Rect::from_center_size(pos2(tr.max.x - 17.0, tr.center().y), Vec2::splat(20.0));
                 let x = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text(t("Schließen", "Close"));
-                let label = format!("{} {}", t("Schließen:", "Close:"), d.title);
+                let label = format!("{} {}", t("Schließen:", "Close:"), title);
                 x.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-                if d.dirty() && !x.hovered() {
+                if dirty && !x.hovered() {
                     ui.painter().circle_filled(xr.center(), 3.5, k.accent2);
                 } else {
                     paint_icon_button(ui, xr, &x, Icon::Close, false);
                 }
                 if x.clicked() || resp.middle_clicked() {
-                    close = Some(i);
-                } else if resp.clicked() {
-                    pick = Some(i);
+                    close = Some(who);
+                } else if resp.clicked() && !on {
+                    pick = Some(who);
                 }
             }
         });
-        if let Some(i) = pick.filter(|i| *i != self.cur) {
-            self.finish_modes();
-            self.cur = i;
-            if self.tool == Tool::Crop {
-                self.start_crop();
+        match pick {
+            Some((true, i)) => {
+                self.set_space(true);
+                self.cad.cur = i;
             }
+            Some((false, i)) => {
+                self.finish_modes();
+                self.set_space(false);
+                self.cur = i;
+                if self.tool == Tool::Crop {
+                    self.start_crop();
+                }
+            }
+            None => {}
         }
-        if let Some(i) = close {
-            self.close(i);
+        match close {
+            Some((true, i)) => self.cad_close(i),
+            Some((false, i)) => self.close(i),
+            None => {}
         }
     }
 
@@ -307,6 +370,17 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.add_space(12.0);
             let small = |s: String| RichText::new(s).size(11.5).color(k.muted);
+            if let Some(s) = self.cad_status() {
+                ui.label(small(s));
+                crate::widgets::vline(ui);
+                if let Some(b) = self.busy.first() {
+                    ui.add(Spinner::new().size(13.0).color(k.accent2));
+                    ui.label(small(format!("{b} …")));
+                } else {
+                    ui.add(Label::new(small(crate::cad::cmd::nav_text().replace('\n', "   ·   "))).truncate());
+                }
+                return;
+            }
             let Some(d) = self.d() else {
                 ui.label(small(format!("PixelFlop {}", env!("CARGO_PKG_VERSION"))));
                 return;
@@ -374,40 +448,61 @@ impl App {
         });
     }
 
-    /// Startbild ohne geöffnetes Dokument.
+    /// Startbild: Auswahl zwischen Bildbearbeitung und 3D.
     fn welcome(&mut self, ui: &mut Ui) {
         let k = tk();
         let r = ui.available_rect_before_wrap();
         backdrop(ui.painter(), r);
         let mut go = None;
-        let h = 372.0 + 26.0 * self.set.recent.len().min(6) as f32;
-        let area = Rect::from_center_size(r.center(), vec2(480.0f32.min(r.width() - 40.0), h.min(r.height())));
+        let h = 470.0 + 26.0 * self.set.recent.len().min(6) as f32;
+        let area = Rect::from_center_size(r.center(), vec2(620.0f32.min(r.width() - 40.0), h.min(r.height())));
         let mut ui = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)));
-        let (lr, _) = ui.allocate_exact_size(Vec2::splat(84.0), Sense::hover());
+        let (lr, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
         icons::logo(ui.painter(), lr);
-        ui.add_space(12.0);
-        wordmark(&mut ui, 30.0);
+        ui.add_space(8.0);
+        wordmark(&mut ui, 28.0);
         ui.add_space(4.0);
-        ui.label(RichText::new(t("Bildbearbeitung mit Ebenen", "Layered image editing")).size(14.0).color(k.muted));
-        ui.add_space(22.0);
-        ui.horizontal(|ui| {
-            // Breite der beiden Knöpfe aus dem letzten Bild, damit sie genau mittig stehen.
-            let id = Id::unique("welcome-buttons");
-            let w = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(214.0);
-            ui.add_space((ui.available_width() - w) / 2.0 - ui.spacing().item_spacing.x);
-            let x0 = ui.cursor().min.x;
-            if primary(ui, t("Neues Bild", "New Image")).clicked() {
-                go = Some(Cmd::New);
+        ui.label(RichText::new(t("Was möchtest du machen?", "What would you like to do?")).size(14.0).color(k.muted));
+        ui.add_space(18.0);
+        let gap = 16.0;
+        let w = (ui.available_width() - gap) / 2.0;
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 190.0), Sense::hover());
+        let cards = [
+            (Icon::Image, t("Bild", "Image"), t("Fotos bearbeiten, malen und gestalten, mit Ebenen, Masken und Filtern", "Edit photos, paint and design with layers, masks and filters"), t("Neues Bild", "New Image"), Cmd::New),
+            (Icon::CadBox, t("3D-Modell", "3D Model"), t("Skizze zeichnen, in die Höhe ziehen und als STL für den 3D-Druck sichern", "Draw a sketch, pull it into shape and save it as STL for 3D printing"), t("Neues 3D-Modell", "New 3D Model"), Cmd::X(crate::more::Extra::NewModel)),
+        ];
+        for (i, (icon, title, text, button, c)) in cards.into_iter().enumerate() {
+            let b = Rect::from_min_size(row.min + vec2(i as f32 * (w + gap), 0.0), vec2(w, row.height()));
+            let s = ui.interact(b, ui.scope_id().with(("start", i)), Sense::click());
+            s.widget_info(|| WidgetInfo::labeled(Role::Button, true, button));
+            let hot = s.hovered() || s.has_focus();
+            let p = ui.painter();
+            p.rect(b, k.rad(1.4), if hot { k.panel2 } else { k.panel }, Stroke::new(if hot { 1.6 } else { 1.0 }, if hot { k.accent } else { k.border2 }), StrokeKind::Inside);
+            icons::paint(p, Rect::from_center_size(b.center_top() + vec2(0.0, 40.0), Vec2::splat(40.0)), icon, if hot { k.accent2 } else { k.text });
+            p.text(b.center_top() + vec2(0.0, 79.0), Align2::CENTER_CENTER, title, semibold(16.0), k.text);
+            let mut job = text::LayoutJob::simple(text.into(), FontId::proportional(12.0), k.muted, w - 40.0);
+            job.halign = Align::Center;
+            let g = p.layout_job(job);
+            p.galley(b.center_top() + vec2(0.0, 97.0), g, k.muted);
+            let g = p.layout_no_wrap(button.into(), semibold(12.5), if k.gradient || hot { Color32::WHITE } else { k.accent2 });
+            let q = Rect::from_center_size(b.center_bottom() - vec2(0.0, 28.0), g.size() + vec2(32.0, 14.0));
+            if k.gradient {
+                crate::widgets::brand_rect(p, q, k.rad(0.8), if hot { 1.0 } else { 0.92 });
+            } else {
+                p.rect(q, k.rad(0.8), if hot { k.accent } else { k.soft }, Stroke::new(1.0, k.accent), StrokeKind::Inside);
             }
-            if ui.add(Button::new(t("Öffnen …", "Open…")).min_size(vec2(120.0, 29.0))).clicked() {
-                go = Some(Cmd::Open);
+            p.galley(q.center() - g.size() / 2.0, g, k.text);
+            if s.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                go = Some(c);
             }
-            let used = ui.min_rect().max.x - x0;
-            ui.data_mut(|d| d.insert_temp(id, used));
-        });
-        ui.add_space(14.0);
-        ui.label(RichText::new(t("oder Bilder hierher ziehen", "or drop images here")).size(12.0).color(k.muted));
+        }
         ui.add_space(16.0);
+        if ui.add(Button::new(t("Öffnen …", "Open…")).min_size(vec2(140.0, 29.0))).clicked() {
+            go = Some(Cmd::Open);
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new(t("oder Bilder und 3D-Dateien hierher ziehen", "or drop images and 3D files here")).size(12.0).color(k.muted));
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
             let id = Id::unique("welcome-view");
             let w = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(130.0);
@@ -418,7 +513,7 @@ impl App {
             ui.data_mut(|d| d.insert_temp(id, used));
         });
         if !self.set.recent.is_empty() {
-            ui.add_space(24.0);
+            ui.add_space(16.0);
             ui.label(RichText::new(t("Zuletzt verwendet", "Recent")).font(semibold(12.5)).color(k.text));
             ui.add_space(4.0);
             for (i, p) in self.set.recent.iter().take(6).enumerate() {
@@ -429,7 +524,6 @@ impl App {
                 }
             }
         }
-        let _ = de();
         if let Some(c) = go {
             self.run(c);
         }

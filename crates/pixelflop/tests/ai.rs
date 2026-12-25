@@ -321,3 +321,110 @@ fn scripts_run_in_the_window_and_on_the_command_line() {
     // Ein zweites Mal wird nichts überschrieben.
     assert_eq!(run(&["run", "schwarz", "eins.png"]).status.code(), Some(2));
 }
+
+/// Schickt eine Anfrage und gibt Statuscode und Inhalt zurück.
+fn http(port: u16, key: &str, target: &str, head: &str, body: &str) -> (u16, Value) {
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let auth = if key.is_empty() { String::new() } else { format!("Authorization: Bearer {key}\r\n") };
+    write!(c, "{target} HTTP/1.1\r\nHost: x\r\n{auth}{head}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut s = String::new();
+    let _ = c.read_to_string(&mut s);
+    let (h, b) = s.split_once("\r\n\r\n").unwrap_or_default();
+    (h.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), serde_json::from_str(b).unwrap_or_else(|_| Value::String(b.into())))
+}
+
+#[test]
+fn clients_connect_over_the_network() {
+    home("net");
+    let mut a = headless();
+    with_image(&mut a);
+    a.set.ai.net = true;
+    a.set.ai.net_port = 0;
+    a.sync_net();
+    let port = a.net.as_ref().unwrap().port;
+    let key = pixelflop::net::key(false).unwrap();
+    assert_eq!(key.len(), 48);
+    let ask = |method: &str, p: Value| json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": p}).to_string();
+    let list = ask("tools/list", json!({}));
+
+    // Ohne Schlüssel, mit falschem Schlüssel oder aus einer Webseite heraus geht nichts.
+    assert_eq!(http(port, "", "POST /mcp", "", &list).0, 401);
+    assert_eq!(http(port, &"0".repeat(48), "POST /mcp", "", &list).0, 401);
+    assert_eq!(http(port, &key, "POST /mcp", "Origin: http://x\r\n", &list).0, 403);
+    assert_eq!(http(port, &key, "GET /mcp", "", "").0, 405);
+    assert_eq!(http(port, &key, "POST /anders", "", &list).0, 404);
+    assert_eq!(http(port, &key, "POST /mcp", "", "{").0, 400);
+    assert_eq!(http(port, &key, "POST /mcp", "MCP-Protocol-Version: 1999-01-01\r\n", &list).0, 400);
+
+    // Ablauf der Fassungen mit initialize
+    let (code, r) = http(port, &key, "POST /mcp", "Accept: application/json, text/event-stream\r\n", &ask("initialize", json!({"protocolVersion": "2025-03-26"})));
+    assert_eq!((code, r["result"]["protocolVersion"].as_str()), (200, Some("2025-03-26")));
+    assert_eq!(http(port, &key, "POST /mcp", "", r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), (202, Value::String(String::new())));
+    let (code, r) = http(port, &key, "POST /mcp", "MCP-Protocol-Version: 2025-11-25\r\n", &list);
+    assert!(code == 200 && r["result"]["tools"].as_array().unwrap().len() > 30);
+
+    // Zustandslose Fassung: Kopf und Inhalt müssen zusammenpassen.
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28"});
+    let modern = ask("tools/list", json!({"_meta": meta}));
+    let v = "MCP-Protocol-Version: 2026-07-28\r\n";
+    assert_eq!(http(port, &key, "POST /mcp", &format!("{v}Mcp-Method: tools/list\r\n"), &modern).0, 200);
+    let (code, r) = http(port, &key, "POST /mcp", v, &modern);
+    assert_eq!((code, r["error"]["code"].as_i64()), (400, Some(-32020)));
+    let (code, r) = http(port, &key, "POST /mcp", &format!("{v}Mcp-Method: gibt/es/nicht\r\n"), &ask("gibt/es/nicht", json!({"_meta": meta})));
+    assert_eq!((code, r["error"]["code"].as_i64()), (404, Some(-32601)));
+
+    // Werkzeuge arbeiten im offenen Fenster.
+    let doc = a.d().unwrap().uid;
+    let call = |name: &str, args: Value| {
+        let (key, body) = (key.clone(), json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": args}}).to_string());
+        std::thread::spawn(move || http(port, &key, "POST /mcp", "", &body))
+    };
+    let t = call("run_command", json!({"document": doc, "command": "NewLayer"}));
+    until(&mut a, "Aufruf", |_| t.is_finished());
+    assert_eq!(t.join().unwrap().1["result"]["isError"], false);
+    assert_eq!(a.d().unwrap().doc.layers.len(), 2);
+
+    // Vor Dateizugriffen fragt das Fenster nach.
+    let f = std::env::temp_dir().join(format!("pixelflop-net-{}.png", std::process::id()));
+    let t = call("save_image", json!({"document": doc, "path": f}));
+    until(&mut a, "Nachfrage", |a| a.asked.is_some());
+    a.allow(false);
+    until(&mut a, "Ablehnung", |_| t.is_finished());
+    assert!(t.join().unwrap().1["result"]["isError"] == true && !f.exists());
+    // Legt der Client auf, verschwindet die Nachfrage.
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let b = json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "save_image", "arguments": {"document": doc, "path": f}}}).to_string();
+    write!(c, "POST /mcp HTTP/1.1\r\nAuthorization: Bearer {key}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{b}\r\n0\r\n\r\n", b.len()).unwrap();
+    until(&mut a, "Nachfrage", |a| a.asked.is_some());
+    drop(c);
+    until(&mut a, "Aufgelegt", |a| a.asked.is_none());
+
+    // Ältere Clients: Ereignisstrom und getrennte Adresse für Anfragen
+    let c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(&c, "GET /sse HTTP/1.1\r\nAuthorization: Bearer {key}\r\n\r\n").unwrap();
+    let mut r = BufReader::new(c);
+    let mut data = move || loop {
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        if let Some(d) = l.strip_prefix("data: ") {
+            return d.trim().to_string();
+        }
+    };
+    let to = data();
+    assert_eq!(http(port, &key, &format!("POST {to}"), "", &list).0, 202);
+    assert!(serde_json::from_str::<Value>(&data()).unwrap()["result"]["tools"].is_array());
+
+    // Ein neuer Schlüssel sperrt den alten aus, Abschalten schließt den Anschluss.
+    let new = pixelflop::net::key(true).unwrap();
+    a.sync_net();
+    let port = a.net.as_ref().unwrap().port;
+    assert_eq!((http(port, &key, "POST /mcp", "", &list).0, http(port, &new, "POST /mcp", "", &list).0), (401, 200));
+    a.set.ai.net_port = port;
+    a.sync_net();
+    assert!(a.net.is_some(), "{:?}", a.net_error);
+    a.set.ai.net = false;
+    a.sync_net();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+}

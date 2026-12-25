@@ -6,6 +6,7 @@ use crate::commands::Cmd;
 use crate::doc::Target;
 use crate::icons::Icon;
 use crate::lang::{de, loc, t};
+use crate::more::Extra;
 use crate::optbar::{gradient_kinds, stroke_positions};
 use crate::theme::tk;
 use crate::widgets::*;
@@ -116,10 +117,13 @@ impl App {
         let old = spec.look_at(sel.map_or(0, |s| s.0));
         let mut v = spec.clone();
         v.set_look(old.clone());
+        let par = spec.par_at(spec.par_of(sel.map_or(0, |s| s.0)));
+        v.set_par(par.clone());
         if !self.text_fields(ui, &mut v, bar) {
             return false;
         }
-        (spec.align, spec.leading, spec.box_width, spec.dir) = (v.align, v.leading, v.box_width, v.dir);
+        (spec.box_width, spec.dir, spec.flow) = (v.box_width, v.dir, v.flow.clone());
+        spec.restyle_pars(sel, &par, &v.par());
         (spec.warp, spec.warp_amount) = (v.warp, v.warp_amount);
         spec.restyle(sel, &old, &v.look());
         true
@@ -192,6 +196,19 @@ impl App {
             }
             if let Some(w) = &mut s.box_width {
                 ui.horizontal(|ui| ch |= drag(ui, t("Absatzbreite", "Paragraph width"), w, 10.0..=30000.0, " px", 0));
+            }
+            let mut cmd = None;
+            ch |= crate::typeset::fine_ui(ui, s, &mut cmd);
+            ui.horizontal_wrapped(|ui| {
+                for (x, n) in [(Extra::Styles, t("Formate", "Styles")), (Extra::Glyphs, t("Glyphen", "Glyphs"))] {
+                    if ui.button(n).on_hover_text(x.name()).clicked() {
+                        cmd = Some(x);
+                    }
+                }
+            });
+            if let Some(x) = cmd {
+                self.run(crate::commands::Cmd::X(x));
+                return false;
             }
         }
         ch

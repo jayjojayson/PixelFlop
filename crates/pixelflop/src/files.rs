@@ -62,12 +62,17 @@ impl Session {
         }
         self.dir.clone()
     }
+    /// Wie `files`, für Modelle des 3D-Bereichs.
+    pub fn files3d(&self, uid: u64) -> Option<[PathBuf; 2]> {
+        let d = self.dir.as_ref()?;
+        Some([d.join(format!("{uid}.{}", pixelflop_cad::io::EXT)), d.join(format!("{uid}.json"))])
+    }
     fn files(&self, uid: u64) -> Option<[PathBuf; 2]> {
         let d = self.dir.as_ref()?;
         Some([d.join(format!("{uid}.pixelflop")), d.join(format!("{uid}.json"))])
     }
     pub fn forget(&self, uid: u64) {
-        for f in self.files(uid).into_iter().flatten() {
+        for f in self.files(uid).into_iter().chain(self.files3d(uid)).flatten() {
             let _ = std::fs::remove_file(f);
         }
     }
@@ -89,7 +94,7 @@ fn orphans() -> (Vec<Backup>, Vec<PathBuf>) {
             continue;
         }
         for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
-            if io::extension(&f) == "pixelflop" {
+            if ["pixelflop", pixelflop_cad::io::EXT].contains(&io::extension(&f).as_str()) {
                 let info = std::fs::read(f.with_extension("json")).ok().and_then(|b| serde_json::from_slice::<Backup>(&b).ok());
                 let mut b = info.unwrap_or(Backup { title: file_name(&f), path: None, file: PathBuf::new() });
                 b.file = f;
@@ -179,7 +184,7 @@ pub fn encode_file(doc: &Document, comp: &Compositor, ext: &str, o: &io::flat::E
 
 impl App {
     pub fn picker(&self) -> rfd::FileDialog {
-        let dir = self.d().and_then(|d| d.path.as_ref()).or(self.set.recent.first()).and_then(|p| p.parent()).filter(|p| p.is_dir());
+        let dir = self.m().map_or_else(|| self.d().and_then(|d| d.path.as_ref()), |m| m.path.as_ref()).or(self.set.recent.first()).and_then(|p| p.parent()).filter(|p| p.is_dir());
         let f = rfd::FileDialog::new();
         match dir {
             Some(d) => f.set_directory(d),
@@ -188,10 +193,14 @@ impl App {
     }
 
     pub fn open_dialog(&mut self) {
+        let models = [&[pixelflop_cad::io::EXT][..], &pixelflop_cad::io::IN[..]].concat();
+        let all = [io::OPEN_EXT, &models[..]].concat();
         let files = self
             .picker()
-            .set_title(t("Bilder öffnen", "Open Images"))
+            .set_title(t("Öffnen", "Open"))
+            .add_filter(t("Bilder und 3D-Modelle", "Images and 3D models"), &all)
             .add_filter(t("Alle Bildformate", "All image formats"), io::OPEN_EXT)
+            .add_filter(t("3D-Modelle", "3D models"), &models)
             .add_filter("PixelFlop", &["pixelflop"])
             .add_filter("PSD, PSB", &["psd", "psb"])
             .add_filter(t("Rohdaten von Kameras", "Camera raw files"), io::raw::EXT)
@@ -206,7 +215,11 @@ impl App {
     /// Lädt im Hintergrund und öffnet einen neuen Tab. Ist die Datei schon offen, wird nur gewechselt.
     pub fn open_path(&mut self, p: PathBuf) {
         let p = std::path::absolute(&p).unwrap_or(p);
+        if self.cad_open(&p) {
+            return;
+        }
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(&p)) {
+            self.set_space(false);
             self.finish_modes();
             self.cur = i;
             return;
@@ -227,6 +240,7 @@ impl App {
                         let s: Vec<_> = o.notes.iter().map(|n| loc(n.text(de()))).collect();
                         a.toast(s.join("\n"));
                     }
+                    a.check_fonts();
                 }
                 Err(e) => {
                     a.set.recent.retain(|r| *r != p || p.exists());
@@ -236,6 +250,7 @@ impl App {
         });
     }
     pub fn add_doc(&mut self, doc: Document, title: String, path: Option<PathBuf>, first: &str) {
+        self.set_space(false);
         self.finish_modes();
         let steps = self.set.history_steps;
         let mut d = Doc::new(doc, title, path, first, steps);
@@ -368,6 +383,7 @@ impl App {
         let Some(d) = self.docs.get(i) else { return };
         if d.dirty() {
             let uid = d.uid;
+            self.set_space(false);
             self.cur = i;
             self.dialog = Some(Dialog::Unsaved { uid, after: After::One });
             return;
@@ -388,6 +404,9 @@ impl App {
         self.ui.hist = None;
         (self.xf, self.text) = (None, None);
         self.crop = None;
+        if self.docs.is_empty() && !self.cad.docs.is_empty() {
+            self.cad.on = true;
+        }
         if self.tool == crate::tools::Tool::Crop {
             self.start_crop();
         }
@@ -401,7 +420,15 @@ impl App {
         if after == After::One {
             return;
         }
+        if let Some(i) = self.cad.docs.iter().position(crate::cad::CadDoc::dirty) {
+            self.set_space(true);
+            self.cad.cur = i;
+            let uid = self.cad.docs[i].uid;
+            self.dialog = Some(Dialog::Unsaved { uid, after });
+            return;
+        }
         if let Some(i) = self.docs.iter().position(Doc::dirty) {
+            self.set_space(false);
             self.cur = i;
             let uid = self.docs[i].uid;
             self.dialog = Some(Dialog::Unsaved { uid, after });
@@ -412,6 +439,9 @@ impl App {
             After::All => {
                 while !self.docs.is_empty() {
                     self.drop_doc(0);
+                }
+                while !self.cad.docs.is_empty() {
+                    self.cad_drop(0);
                 }
             }
             After::Quit => self.exit(),
@@ -429,14 +459,20 @@ impl App {
     pub fn leave(&mut self) {
         self.finish_modes();
         let dirty: Vec<_> = self.docs.iter().filter(|d| d.dirty()).collect();
-        if self.quit || dirty.is_empty() {
+        if self.quit || dirty.is_empty() && !self.cad.docs.iter().any(crate::cad::CadDoc::dirty) {
             self.session.close();
             return;
         }
         if self.session.open().is_none() {
             return;
         }
-        for d in dirty {
+        for d in self.cad.docs.iter().filter(|d| d.dirty()) {
+            if let Some([file, info]) = self.session.files3d(d.uid) {
+                let b = Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() };
+                let _ = crate::cad::backup(&d.to_save(), &b, &file, &info);
+            }
+        }
+        for d in self.docs.iter().filter(|d| d.dirty()) {
             if let Some([file, info]) = self.session.files(d.uid) {
                 let b = Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() };
                 let _ = project::encode(&d.doc).and_then(|x| write_atomic(&file, &x)).and_then(|()| write_atomic(&info, &serde_json::to_vec(&b).unwrap_or_default()));
@@ -541,6 +577,18 @@ impl App {
     pub fn recover(&mut self, v: Vec<Backup>, dirs: Vec<PathBuf>) {
         let mut failed = 0;
         for b in v {
+            if io::extension(&b.file) == pixelflop_cad::io::EXT {
+                match std::fs::read(&b.file).ok().and_then(|x| pixelflop_cad::io::load(&x).ok()) {
+                    Some(m) => {
+                        self.cad_add(m, b.title, b.path);
+                        if let Some(d) = self.mm() {
+                            d.mark_lost();
+                        }
+                    }
+                    None => failed += 1,
+                }
+                continue;
+            }
             match io::open(&b.file) {
                 Ok(o) => {
                     self.add_doc(o.doc, b.title, b.path, t("Wiederhergestellt", "Recovered"));
@@ -562,6 +610,14 @@ impl App {
         self.autosave_tick();
         self.old_backups = dirs;
     }
+    /// Räumt Sicherungen früherer Läufe weg, sobald alles Wiederhergestellte neu gesichert ist.
+    pub fn clear_backups(&mut self) {
+        if self.docs.iter().all(|d| d.autosaved != u64::MAX) && self.cad.docs.iter().all(|d| d.autosaved != u64::MAX) {
+            for d in std::mem::take(&mut self.old_backups) {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
     pub fn autosave_tick(&mut self) {
         self.update_tick();
         let now = self.ctx.time();
@@ -572,12 +628,13 @@ impl App {
         self.last_autosave = now;
         self.ctx.request_repaint_after_secs(every as f32 + 1.0);
         let due: Vec<_> = self.docs.iter().filter(|d| d.dirty() && d.autosaved != d.hist.current().id).map(|d| (d.uid, d.hist.current().id, d.hist.current().doc.clone(), d.title.clone(), d.path.clone())).collect();
-        if due.is_empty() {
+        if due.is_empty() && !self.cad.docs.iter().any(crate::cad::CadDoc::dirty) {
             return;
         }
         if self.session.open().is_none() {
             return;
         }
+        self.cad_autosave();
         for (uid, id, doc, title, path) in due {
             let Some([file, info]) = self.session.files(uid) else { continue };
             self.spawn(t("Sichere", "Backing up"), move || {
@@ -590,11 +647,7 @@ impl App {
                         (Ok(()), None) => a.session.forget(uid),
                         (Err(e), _) => a.error(format!("{} {}", t("Die automatische Sicherung ist fehlgeschlagen.", "The automatic backup failed."), msg(e.message(de())))),
                     }
-                    if a.docs.iter().all(|d| d.autosaved != u64::MAX) {
-                        for d in std::mem::take(&mut a.old_backups) {
-                            let _ = std::fs::remove_dir_all(d);
-                        }
-                    }
+                    a.clear_backups();
                 })
             });
         }

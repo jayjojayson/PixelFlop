@@ -1481,6 +1481,16 @@ fn assistant_window_and_its_settings() {
     h.state_mut().open_prefs(2);
     h.run_steps(3);
     shot(&mut h, "einstellungen-ki");
+    h.state_mut().set.ai.net_port = 20_000 + (std::process::id() % 20_000) as u16;
+    h.get_by_label("Zugang über das Netzwerk (MCP über HTTP)").click();
+    h.run_steps(4);
+    assert!(h.state().net.is_some(), "{:?}", h.state().net_error);
+    h.get_by_label("Eintrag mit Schlüssel kopieren").click();
+    h.run_steps(3);
+    shot(&mut h, "einstellungen-netz");
+    h.get_by_label("Zugang über das Netzwerk (MCP über HTTP)").click();
+    h.run_steps(3);
+    assert!(h.state().net.is_none());
     h.state_mut().dialog = None;
     h.state_mut().run(Cmd::SelAll);
     h.state_mut().run(Cmd::X(Extra::MakeFill));
@@ -1746,4 +1756,203 @@ fn sky_focus_hair_and_scans() {
     assert_eq!(h.state().docs.len(), 4);
     let w = h.state().docs[2].doc.width;
     assert!((w as i32 - 330).abs() < 12, "{w}");
+}
+
+fn text_of(h: &H) -> TextSpec {
+    match &h.state().d().unwrap().doc.active_layer().unwrap().kind {
+        LayerKind::Text(s) => s.clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn text_runs_along_paths_and_into_shapes() {
+    use pixelflop::more::Extra;
+    use pixelflop_core::text::Flow;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 900, 600);
+    // Form aufziehen, dann Text hinein
+    h.state_mut().set_tool(Tool::ShapeEllipse);
+    h.state_mut().fg = [225, 235, 255, 255];
+    drag(&mut h, &[[480.0, 100.0], [600.0, 300.0], [860.0, 480.0]], Modifiers::NONE);
+    h.state_mut().fg = [30, 40, 90, 255];
+    h.state_mut().run(Cmd::X(Extra::InShape));
+    h.run_steps(4);
+    assert!(h.state().text.is_some());
+    h.event(Event::Text("Text füllt jede Form. Er bricht so um, dass jede Zeile genau in die Breite passt, die gerade frei ist. Oben schmal, in der Mitte breit.".into()));
+    h.run_steps(3);
+    let s = text_of(&h);
+    assert!(matches!(s.flow, Some(Flow::In { .. })) && s.text.starts_with("Text füllt"));
+    h.state_mut().end_text();
+    h.run_steps(2);
+    // Ein Klick mit dem Textwerkzeug auf den Arbeitspfad
+    h.state_mut().set_tool(Tool::Pen);
+    drag(&mut h, &[[60.0, 400.0], [140.0, 240.0]], Modifiers::NONE);
+    drag(&mut h, &[[400.0, 400.0], [480.0, 560.0]], Modifiers::NONE);
+    h.state_mut().set_tool(Tool::Text);
+    let d = h.state().d().unwrap();
+    let on = pixelflop_core::text::nearest(&d.path_work, [70.0, 380.0]).unwrap();
+    assert!(on.0 < 10.0, "{}", on.0);
+    click(&mut h, [62.0, 397.0]);
+    h.run_steps(3);
+    h.event(Event::Text("Schrift folgt der Kurve".into()));
+    h.run_steps(3);
+    assert!(matches!(text_of(&h).flow, Some(Flow::On { at, .. }) if at < 0.05));
+    shot(&mut h, "text-pfad");
+    // Feinheiten aufklappen und einen Wert ändern
+    h.get_by_label("Zeichen").scroll_to_me();
+    h.run_steps(10);
+    h.get_by_label("Zeichen").click();
+    h.run_steps(20);
+    h.get_by_label("x₂").scroll_to_me();
+    h.run_steps(10);
+    h.get_by_label("x²").click();
+    h.run_steps(3);
+    assert_eq!(text_of(&h).fine.script, 1);
+    shot(&mut h, "text-zeichen");
+    h.state_mut().end_text();
+    h.state_mut().run(Cmd::X(Extra::Unflow));
+    h.run_steps(2);
+    assert!(text_of(&h).flow.is_none());
+    h.state_mut().run(Cmd::X(Extra::ToBox));
+    assert!(text_of(&h).box_width.is_some());
+    h.state_mut().run(Cmd::X(Extra::ToPoint));
+    assert!(text_of(&h).box_width.is_none());
+}
+
+#[test]
+fn styles_glyphs_and_search_change_text() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 900, 600);
+    let id = h.state_mut().dm().unwrap().doc.insert_above_active(Layer::text("A", TextSpec { text: "Haus und Garten\nHausboot".into(), size: 60.0, matrix: [1.0, 0.0, 0.0, 1.0, 60.0, 120.0], ..Default::default() }));
+    h.state_mut().dm().unwrap().commit("Text");
+    h.state_mut().run(Cmd::X(Extra::Styles));
+    h.run_steps(3);
+    h.get_by_label("Neues Zeichenformat aus dem Text").click();
+    h.run_steps(3);
+    assert_eq!(text_of(&h).fine.style.as_deref(), Some("Zeichenformat 1"));
+    // Text ändern, Format nachziehen: Ein zweiter Text mit dem Format folgt.
+    let mut two = text_of(&h);
+    (two.text, two.matrix[5]) = ("Zweiter".into(), 400.0);
+    h.state_mut().dm().unwrap().doc.insert_above_active(Layer::text("B", two));
+    h.state_mut().dm().unwrap().commit("Text");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let mut s = text_of(&h);
+    s.color = [220, 40, 40, 255];
+    s.fine.shift = 20.0;
+    h.state_mut().set_text_spec(s);
+    h.run_steps(3);
+    shot(&mut h, "text-formate");
+    h.get_by_label("Format an den Text anpassen").click();
+    h.run_steps(3);
+    let d = &h.state().d().unwrap().doc;
+    assert!(matches!(&d.layer(id).unwrap().kind, LayerKind::Text(s) if s.color == [220, 40, 40, 255] && s.fine.shift == 20.0));
+
+    // Suchen, einzeln und alles ersetzen
+    h.state_mut().run(Cmd::X(Extra::FindText));
+    h.run_steps(3);
+    let f = h.get_by(|n| n.placeholder() == Some("Suchen nach"));
+    f.click();
+    h.run_steps(2);
+    h.event(Event::Text("Haus".into()));
+    h.run_steps(2);
+    h.get_by(|n| n.placeholder() == Some("Ersetzen durch")).click();
+    h.run_steps(2);
+    h.event(Event::Text("Heim".into()));
+    h.run_steps(2);
+    h.get_by_label("Weitersuchen").click();
+    h.run_steps(4);
+    assert_eq!((h.state().text, h.state().text_sel), (Some(id), Some((0, 4))));
+    shot(&mut h, "text-suchen");
+    h.get_by_label("Ersetzen").click();
+    h.run_steps(4);
+    assert_eq!(text_of(&h).text, "Heim und Garten\nHausboot");
+    h.get_by_label("Alle ersetzen").click();
+    h.run_steps(4);
+    assert!(matches!(&h.state().d().unwrap().doc.layer(id).unwrap().kind, LayerKind::Text(s) if s.text == "Heim und Garten\nHeimboot"));
+
+    // Glyphe an der Schreibmarke
+    h.state_mut().dm().unwrap().select_layer(id);
+    h.state_mut().run(Cmd::X(Extra::Glyphs));
+    h.run_steps(4);
+    shot(&mut h, "text-glyphen");
+    h.get_by_label("&").click();
+    h.run_steps(3);
+    assert!(text_of(&h).text.ends_with('&'));
+    h.state_mut().run(Cmd::X(Extra::Spelling));
+    h.run_steps(20);
+    settle(&mut h);
+    shot(&mut h, "text-rechtschreibung");
+}
+#[test]
+fn own_shapes_and_missing_fonts() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Light);
+    blank(&mut h, 600, 400);
+    h.state_mut().ui.tabs[1] = 3;
+    h.run_steps(3);
+    h.get_by_label("Zahnrad").scroll_to_me();
+    h.run_steps(10);
+    h.get_by_label("Zahnrad").click();
+    h.run_steps(2);
+    assert_eq!(h.state().tool, Tool::ShapeOwn);
+    drag(&mut h, &[[50.0, 50.0], [200.0, 150.0], [250.0, 210.0]], Modifiers::SHIFT);
+    let r = h.state().d().unwrap().doc.active_layer().unwrap().rect();
+    assert!((r.w() - r.h()).abs() < 5 && r.w() > 150, "{r:?}");
+    let n = h.state().set.shapes.len();
+    h.state_mut().run(Cmd::X(Extra::KeepShape));
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().set.shapes.len(), n + 1);
+    // Auswahl wird Form
+    h.state_mut().set_tool(Tool::MarqueeRect);
+    drag(&mut h, &[[300.0, 100.0], [420.0, 200.0]], Modifiers::NONE);
+    h.state_mut().run(Cmd::X(Extra::SelShape));
+    let l = h.state().d().unwrap().doc.active_layer().unwrap();
+    assert!(matches!(l.kind, LayerKind::Shape(_)) && (l.content_bounds().w() - 120).abs() <= 1);
+    for x in [Extra::CopyCss, Extra::CopySvg] {
+        h.state_mut().run(Cmd::X(x));
+    }
+    shot(&mut h, "formen");
+    // Datei mit fremder Schrift
+    let p = std::env::temp_dir().join(format!("pixelflop-schrift-{}.pixelflop", std::process::id()));
+    let mut d = Document::new(300, 200, 72.0, Some([255; 4]), "H");
+    d.insert_above_active(Layer::text("T", TextSpec { text: "Fremd".into(), family: "Gibt es nicht".into(), matrix: [1.0, 0.0, 0.0, 1.0, 20.0, 90.0], ..Default::default() }));
+    std::fs::write(&p, pixelflop_core::io::project::encode(&d).unwrap()).unwrap();
+    h.state_mut().open_path(p.clone());
+    settle(&mut h);
+    assert!(h.state().dialog.is_some());
+    shot(&mut h, "schriften");
+    h.get_by_label("Ersetzen").click();
+    h.run_steps(3);
+    assert_eq!(text_of(&h).family, pixelflop_core::text::default_family());
+    let _ = std::fs::remove_file(p);
+}
+
+#[test]
+fn spelling_finds_and_corrects_words() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    let dir = pixelflop::settings::dirs().unwrap().data.join("dictionaries");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("de_Test.aff"), "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzäöü\n").unwrap();
+    std::fs::write(dir.join("de_Test.dic"), "3\nHaus\nund\nGarten\n").unwrap();
+    blank(&mut h, 900, 600);
+    h.state_mut().set.dictionary = "de_Test".into();
+    h.state_mut().dm().unwrap().doc.insert_above_active(Layer::text("A", TextSpec { text: "Huas und Garten Pixelo".into(), size: 60.0, matrix: [1.0, 0.0, 0.0, 1.0, 60.0, 120.0], ..Default::default() }));
+    h.state_mut().dm().unwrap().commit("Text");
+    h.state_mut().run(Cmd::X(Extra::Spelling));
+    h.run_steps(3);
+    settle(&mut h);
+    shot(&mut h, "text-rechtschreibung");
+    h.get_by_label("Haus").click();
+    h.run_steps(4);
+    assert_eq!(text_of(&h).text, "Haus und Garten Pixelo");
+    h.get_by_label("Wort merken").click();
+    h.run_steps(4);
+    assert!(h.state().set.words.contains("Pixelo"));
+    h.get_by_label("Keine Fehler gefunden.");
 }

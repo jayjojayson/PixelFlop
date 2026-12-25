@@ -974,7 +974,25 @@ impl App {
                 return;
             }
         }
-        // Größe und Schrift vom zuletzt bearbeiteten Text übernehmen.
+        let mut s = self.next_text();
+        s.box_width = width;
+        let up = if width.is_some() { s.size } else { 0.0 };
+        s.matrix = [1.0, 0.0, 0.0, 1.0, p[0].round(), (p[1] + up).round()];
+        // Ein Klick auf den Arbeitspfad setzt den Text darauf.
+        if let (None, Some(d)) = (width, self.d()) {
+            let near = d.view.map_or(1.0, |v| v.zoom).max(0.01);
+            if let Some((_, at)) = pixelflop_core::text::nearest(&d.path_work, p).filter(|n| n.0 < 7.0 / near) {
+                (s.matrix, s.flow) = ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], Some(at));
+            }
+        }
+        let Some(d) = self.dm() else { return };
+        let id = d.doc.insert_above_active(Layer::text("Text", s));
+        d.target = Target::Pixels;
+        self.text = Some(id);
+        self.text_focus = true;
+    }
+    /// Leerer Text mit Größe und Schrift des zuletzt bearbeiteten.
+    pub fn next_text(&self) -> TextSpec {
         let last = self.ctx.data(|m| m.get_temp::<TextSpec>(Id::unique("last-text")));
         let h = self.d().map_or(1000, |d| d.doc.height) as f32;
         let mut s = last.unwrap_or_else(|| TextSpec { size: (h / 14.0).clamp(12.0, 400.0).round(), ..Default::default() });
@@ -983,14 +1001,9 @@ impl App {
         s.spans.clear();
         s.text = String::new();
         s.color = self.fg;
-        s.box_width = width;
-        let up = if width.is_some() { s.size } else { 0.0 };
-        s.matrix = [1.0, 0.0, 0.0, 1.0, p[0].round(), (p[1] + up).round()];
-        let Some(d) = self.dm() else { return };
-        let id = d.doc.insert_above_active(Layer::text("Text", s));
-        d.target = Target::Pixels;
-        self.text = Some(id);
-        self.text_focus = true;
+        (s.box_width, s.flow) = (None, None);
+        s.pars.clear();
+        s
     }
     pub fn end_text(&mut self) {
         let Some(id) = self.text.take() else { return };
@@ -1044,6 +1057,22 @@ impl App {
         let (mut changed, mut done) = (false, false);
         let old_sel = self.text_sel;
         let mut sel = old_sel;
+        // Unterschneiden von Hand: Alt und Pfeil rücken das Zeichen vor der Schreibmarke oder die Markierung.
+        let push = ctx.input_mut(|i| {
+            let mut n = 0.0;
+            for (k, d) in [(Key::ArrowLeft, -10.0), (Key::ArrowRight, 10.0)] {
+                n += d * i.count_and_consume_key(Modifiers::ALT, k) as f32;
+            }
+            n
+        });
+        let cur = self.typo.cursor;
+        if let (true, Some(r)) = (push != 0.0, old_sel.or(cur.checked_sub(1).map(|a| (a, cur)))) {
+            let old = s.look_at(r.0);
+            let mut new = old.clone();
+            new.tracking = (new.tracking + push).clamp(-200.0, 800.0);
+            s.restyle(Some(r), &old, &new);
+            changed = true;
+        }
         let mut typed = s.text.clone();
         // Das Feld zeigt die Formate an, soweit die Oberflächenschrift das kann.
         let segs = s.segments();
@@ -1080,9 +1109,19 @@ impl App {
                 if focus {
                     e.request_focus();
                 }
-                changed = e.changed();
+                changed |= e.changed();
+                if let Some((a, b)) = self.typo.pick.take() {
+                    let mut st = o.state.clone();
+                    st.cursor.set_char_range(Some(text::CCursorRange::two(text::CCursor::new(a), text::CCursor::new(b))));
+                    st.store(ctx, e.id);
+                    e.request_focus();
+                    sel = (a < b).then_some((a, b));
+                    self.typo.cursor = b;
+                    return;
+                }
                 // Ohne Tastaturfokus bleibt die Markierung stehen, damit sich Formate wählen lassen.
                 if let (true, Some(r)) = (e.has_focus(), o.cursor_range) {
+                    self.typo.cursor = usize::from(r.primary.index);
                     let r = r.as_sorted_char_range();
                     sel = (r.start < r.end).then_some((usize::from(r.start), usize::from(r.end)));
                 }
@@ -1120,20 +1159,30 @@ impl App {
             Tool::ShapeArrow => ShapeKind::Arrow,
             Tool::ShapeHeart => ShapeKind::Heart,
             Tool::ShapeBubble => ShapeKind::Bubble,
+            Tool::ShapeOwn => ShapeKind::Path(vec![]),
             _ => return None,
         };
         let fill = if o.shape_fill_fg { Some(self.fg) } else { o.shape_fill };
+        let own = if self.tool == Tool::ShapeOwn { Some(self.figure()?) } else { None };
         let (x, y, w, h) = if self.tool == Tool::ShapeLine {
             let b = if m.shift { snap45(a, b) } else { b };
             (a[0], a[1], b[0] - a[0], b[1] - a[1])
         } else {
-            let r = drag_rect(a, b, m.shift.then_some(1.0), m.alt).map(f32::round);
+            let ratio = own.as_ref().map_or(1.0, |o| o.1 / o.2);
+            let r = drag_rect(a, b, m.shift.then_some(ratio), m.alt).map(f32::round);
             (r[0], r[1], r[2] - r[0], r[3] - r[1])
         };
         if w.abs().max(h.abs()) < 1.0 {
             return None;
         }
         let line = self.tool == Tool::ShapeLine;
+        let kind = match own {
+            Some((mut p, pw, ph)) => {
+                pixelflop_core::shape::map_subs(&mut p, &|q| [q[0] / pw * w, q[1] / ph * h]);
+                ShapeKind::Path(p)
+            }
+            None => kind,
+        };
         Some(ShapeSpec {
             kind,
             w,

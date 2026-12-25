@@ -1,0 +1,255 @@
+//! Aushöhlen, Flächen verschieben und Formschräge: Die Ecken wandern, bis sie wieder auf allen Flächen liegen.
+
+use crate::Error;
+use crate::math::*;
+use crate::solid::{Face, Name, Op, Solid, Surf, boolean};
+use manifold_rust::linalg::Vec2;
+use std::collections::HashMap;
+
+/// Neue Lage einer Fläche: `(n + k·a) · x` steigt um `d`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shift {
+    Stay,
+    By(f64),
+    /// Um den Winkel (als Tangens) gegen die Richtung `a` geneigt, fest auf Höhe von `o`.
+    Tilt { o: V3, a: V3, k: f64 },
+}
+
+/// Verschiebt Flächen. Die Form der übrigen bleibt, sie werden nur länger oder kürzer.
+pub fn shift_faces(s: &Solid, shift: &dyn Fn(u32) -> Shift) -> Result<Solid, Error> {
+    // Je Ecke die beteiligten Flächen mit ihrer Normale.
+    let mut at: Vec<Vec<(u32, V3)>> = vec![vec![]; s.verts.len()];
+    for (i, t) in s.tris.iter().enumerate() {
+        let [a, b, c] = s.tri(i);
+        let n = cross(sub(b, a), sub(c, a));
+        for v in t {
+            let l = &mut at[*v as usize];
+            match l.iter_mut().find(|x| x.0 == s.of[i]) {
+                Some(x) => x.1 = add(x.1, n),
+                None => l.push((s.of[i], n)),
+            }
+        }
+    }
+    let mut o = s.clone();
+    for (v, list) in at.iter().enumerate() {
+        let p = s.verts[v];
+        let mut rows: Vec<(V3, f64, bool)> = list
+            .iter()
+            .map(|(f, n)| {
+                let n = match s.faces[*f as usize].surf.dist(p) {
+                    Some((_, g)) if len(g) > 0.5 => mul(g, if dot(g, *n) < 0.0 { -1.0 } else { 1.0 }),
+                    _ => unit(*n),
+                };
+                match shift(*f) {
+                    Shift::Stay => (n, dot(n, p), false),
+                    Shift::By(d) => (n, dot(n, p) + d, true),
+                    Shift::Tilt { o, a, k } => (mad(n, a, k), dot(n, p) + k * dot(a, o), true),
+                }
+            })
+            .collect();
+        // Bewegte Flächen zuerst: Glatt anschließende Nachbarn ziehen mit.
+        rows.sort_by_key(|r| !r.2);
+        // Kleinste Bewegung: vom alten Ort aus lösen.
+        let rel: Vec<(V3, f64)> = rows.iter().map(|(n, d, _)| (*n, d - dot(*n, p))).collect();
+        o.verts[v] = add(p, meet(&rel));
+    }
+    for (f, face) in o.faces.iter_mut().enumerate() {
+        face.surf = moved(s, f as u32, face, shift(f as u32));
+    }
+    refill(s, &mut o)?;
+    o.check().map_err(|_| Error::Thickness)?;
+    let v = o.mass().volume;
+    if v <= 1e-9 {
+        return Err(Error::Thickness);
+    }
+    // Einmal durch die Mengenoperation: ordnet Flächen und entfernt entartete Dreiecke.
+    Ok(o)
+}
+fn moved(s: &Solid, f: u32, face: &Face, by: Shift) -> Surf {
+    let Some(i) = s.of.iter().position(|x| *x == f) else { return face.surf };
+    let p = s.tri(i)[0];
+    let sign = face.surf.dist(p).map_or(1.0, |(_, g)| if dot(g, s.tri_normal(i)) < 0.0 { -1.0 } else { 1.0 });
+    match (by, face.surf) {
+        (Shift::Stay, x) => x,
+        (Shift::By(d), Surf::Plane { n, d: e }) => Surf::Plane { n, d: e + d * sign },
+        (Shift::By(d), Surf::Cylinder { o, a, r }) => Surf::Cylinder { o, a, r: r + d * sign },
+        (Shift::By(d), Surf::Sphere { c, r }) => Surf::Sphere { c, r: r + d * sign },
+        (Shift::By(d), Surf::Torus { c, a, big, small }) => Surf::Torus { c, a, big, small: small + d * sign },
+        (Shift::By(d), Surf::Cone { o, a, k }) => {
+            // Der Mantel liegt auf einer Seite der Spitze.
+            let up = dot(sub(p, o), a).signum();
+            Surf::Cone { o: mad(o, a, -up * d * sign * (1.0 + k * k).sqrt() / k), a, k }
+        }
+        (Shift::Tilt { o, a, k }, Surf::Plane { n, d }) => {
+            let m = mad(mul(n, sign), a, k);
+            let l = len(m);
+            Surf::Plane { n: mul(m, 1.0 / l), d: (d * sign + k * dot(a, o)) / l }
+        }
+        (Shift::Tilt { o, a, k }, Surf::Cylinder { o: c, a: b, r }) if len(cross(a, b)) < 1e-9 && k != 0.0 => {
+            // Radius r − sign·k·h wird bei h = r/(sign·k) null.
+            let base = mad(c, a, dot(sub(o, c), a));
+            Surf::Cone { o: mad(base, a, r / (sign * k)), a, k: k.abs() }
+        }
+        _ => Surf::Free,
+    }
+}
+/// Füllt ebene Flächen neu aus und prüft, dass sich keine umgestülpt hat.
+fn refill(old: &Solid, s: &mut Solid) -> Result<(), Error> {
+    let mut tris: Vec<Vec<[u32; 3]>> = vec![vec![]; s.faces.len()];
+    s.tris.iter().zip(&s.of).for_each(|(t, f)| tris[*f as usize].push(*t));
+    let normal = |v: &[V3], t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| v[i as usize]);
+        cross(sub(b, a), sub(c, a))
+    };
+    let (mut out, mut of) = (vec![], vec![]);
+    for (f, list) in tris.iter().enumerate() {
+        let Surf::Plane { n, .. } = s.faces[f].surf else {
+            for t in list {
+                let (a, b) = (normal(&old.verts, t), normal(&s.verts, t));
+                if dot(unit(a), unit(b)) < 0.2 && len(a) > 1e-9 && len(b) > 1e-9 {
+                    return Err(Error::Thickness);
+                }
+            }
+            out.extend(list);
+            of.extend(vec![f as u32; list.len()]);
+            continue;
+        };
+        let n = if dot(n, list.iter().fold([0.0; 3], |v, t| add(v, normal(&old.verts, t)))) < 0.0 { mul(n, -1.0) } else { n };
+        let frame = Frame::on([0.0; 3], n);
+        let loops = rim(list);
+        let flat: Vec<Vec<Vec2>> = loops.iter().map(|l| l.iter().map(|v| frame.to2(s.verts[*v as usize])).map(|p| Vec2::new(p[0], p[1])).collect()).collect();
+        let area = |v: &[V3], l: &[u32]| crate::make::area2(&l.iter().map(|i| frame.to2(v[*i as usize])).collect::<Vec<_>>());
+        for l in &loops {
+            let (a, b) = (area(&old.verts, l), area(&s.verts, l));
+            if a * b <= 0.0 && a.abs() > 1e-9 {
+                return Err(Error::Thickness);
+            }
+        }
+        // Dreht eine Randstrecke um, hat sich der Rand überschlagen.
+        for l in &loops {
+            for i in 0..l.len() {
+                let (a, b) = (l[i] as usize, l[(i + 1) % l.len()] as usize);
+                if dot(unit(sub(old.verts[b], old.verts[a])), unit(sub(s.verts[b], s.verts[a]))) < -0.5 {
+                    return Err(Error::Thickness);
+                }
+            }
+        }
+        let ids: Vec<u32> = loops.concat();
+        let new = manifold_rust::polygon::triangulate(&flat, -1.0, true);
+        let want: f64 = loops.iter().map(|l| area(&s.verts, l)).sum();
+        let new: Vec<[u32; 3]> = new.into_iter().map(|t| [ids[t.x as usize], ids[t.y as usize], ids[t.z as usize]]).collect();
+        let got: f64 = new.iter().map(|t| area(&s.verts, t).abs()).sum();
+        if (got - want).abs() > 1e-4 * want.abs().max(1e-3) {
+            return Err(Error::Thickness);
+        }
+        of.extend(vec![f as u32; new.len()]);
+        out.extend(new);
+    }
+    (s.tris, s.of) = (out, of);
+    Ok(())
+}
+/// Ränder einer Fläche als Eckenfolgen.
+pub fn rim(list: &[[u32; 3]]) -> Vec<Vec<u32>> {
+    let mut half: HashMap<(u32, u32), ()> = HashMap::new();
+    for t in list {
+        (0..3).for_each(|k| _ = half.insert((t[k], t[(k + 1) % 3]), ()));
+    }
+    let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut order = vec![];
+    for t in list {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            if !half.contains_key(&(b, a)) {
+                next.entry(a).or_default().push(b);
+                order.push(a);
+            }
+        }
+    }
+    let mut out = vec![];
+    for s in order {
+        let mut l = vec![];
+        let mut at = s;
+        while let Some(n) = next.get_mut(&at).and_then(Vec::pop) {
+            l.push(at);
+            at = n;
+            if at == s {
+                break;
+            }
+        }
+        if l.len() > 2 {
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// Höhlt aus. `open` bleiben offen, positive Dicke liegt innen, negative außen.
+pub fn shell(s: &Solid, open: &[u32], t: f64, feat: u32) -> Result<Solid, Error> {
+    if t.abs() < 1e-4 {
+        return Err(Error::Size);
+    }
+    let name = |s: &mut Solid| s.faces.iter_mut().for_each(|f| f.name = Name { feat, part: crate::make::SIDE + f.name.part, copy: f.name.copy.wrapping_mul(256).wrapping_add(f.name.feat) });
+    let lid = t.abs().max(1.0);
+    if t > 0.0 {
+        // Offene Seiten des Hohlraums ragen heraus, damit der Schnitt sauber wird.
+        let small = s.faces.iter().any(|f| matches!(f.surf, Surf::Cylinder { r, .. } | Surf::Sphere { r, .. } | Surf::Torus { small: r, .. } if r <= t));
+        let mut hole = shift_faces(s, &|f| Shift::By(if open.contains(&f) { lid } else { -t })).map_err(|e| if small { Error::ShellRound } else { e })?;
+        name(&mut hole);
+        if hole.mass().volume >= s.mass().volume + 1e-9 && open.is_empty() {
+            return Err(Error::Thickness);
+        }
+        return boolean(s, &hole, Op::Cut);
+    }
+    let mut out = shift_faces(s, &|f| if open.contains(&f) { Shift::Stay } else { Shift::By(-t) })?;
+    name(&mut out);
+    let hole = if open.is_empty() { s.clone() } else { shift_faces(s, &|f| if open.contains(&f) { Shift::By(lid) } else { Shift::Stay })? };
+    boolean(&out, &hole, Op::Cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blend::{Cut, blend};
+    use crate::make::*;
+
+    fn near(a: f64, b: f64, tol: f64) {
+        assert!((a - b).abs() <= tol * b.abs(), "{a} statt {b}");
+    }
+    fn face(s: &Solid, n: V3) -> u32 {
+        (0..s.faces.len() as u32).find(|f| matches!(s.faces[*f as usize].surf, Surf::Plane { n: m, .. } if dist(n, m) < 1e-6)).unwrap()
+    }
+    #[test]
+    fn shells() {
+        let s = primitive(Prim::Box, [20.0, 30.0, 10.0], &Frame::XY, 1).unwrap();
+        let top = face(&s, [0.0, 0.0, 1.0]);
+        near(shell(&s, &[top], 2.0, 2).unwrap().mass().volume, 6000.0 - 16.0 * 26.0 * 8.0, 1e-9);
+        near(shell(&s, &[], 2.0, 2).unwrap().mass().volume, 6000.0 - 16.0 * 26.0 * 6.0, 1e-9);
+        near(shell(&s, &[top], -2.0, 2).unwrap().mass().volume, 24.0 * 34.0 * 12.0 - 6000.0, 1e-9);
+        assert_eq!(shell(&s, &[top], 11.0, 2).unwrap_err(), Error::Thickness);
+        // Gerundete Dose mit Loch im Boden.
+        let up: Vec<usize> = (0..12).filter(|e| { let p = s.edge_pts(&s.edges()[*e]); (p[0][2] - p[1][2]).abs() > 1.0 }).collect();
+        let r = blend(&s, &up, Cut::Round(5.0), 3).unwrap();
+        let v = shell(&r, &[face(&r, [0.0, 0.0, 1.0])], 2.0, 4).unwrap();
+        let area = |a: f64, b: f64, r: f64| a * b - (4.0 - PI) * r * r;
+        near(v.mass().volume, area(20.0, 30.0, 5.0) * 10.0 - area(16.0, 26.0, 3.0) * 8.0, 2e-3);
+    }
+    #[test]
+    fn push_pull_and_draft() {
+        let s = primitive(Prim::Box, [20.0, 20.0, 10.0], &Frame::XY, 1).unwrap();
+        let hole = primitive(Prim::Cylinder, [6.0, 30.0, 0.0], &Frame::XY.shifted(-5.0), 2).unwrap();
+        let s = boolean(&s, &hole, Op::Cut).unwrap();
+        let top = face(&s, [0.0, 0.0, 1.0]);
+        let a = shift_faces(&s, &|f| if f == top { Shift::By(5.0) } else { Shift::Stay }).unwrap();
+        near(a.mass().volume, s.mass().volume * 1.5, 1e-9);
+        let h = (0..s.faces.len() as u32).find(|f| s.faces[*f as usize].surf.axis().is_some()).unwrap();
+        let a = shift_faces(&s, &|f| if f == h { Shift::By(1.0) } else { Shift::Stay }).unwrap();
+        near(a.mass().volume, 4000.0 - PI * 4.0 * 10.0, 1e-3);
+        assert!(matches!(a.faces[h as usize].surf, Surf::Cylinder { r, .. } if (r - 2.0).abs() < 1e-9));
+        let k = 5f64.to_radians().tan();
+        let flat = |f: u32| matches!(s.faces[f as usize].surf, Surf::Plane { n, .. } if n[2].abs() < 0.1);
+        let d = shift_faces(&s, &|f| if flat(f) { Shift::Tilt { o: [0.0; 3], a: [0.0, 0.0, 1.0], k } } else { Shift::Stay }).unwrap();
+        let w = 20.0 - 20.0 * k;
+        near(d.mass().volume, 10.0 / 3.0 * (400.0 + w * w + 20.0 * w) - PI * 90.0, 1e-3);
+        assert!(d.check().is_ok());
+    }
+}

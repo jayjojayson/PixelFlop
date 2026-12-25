@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Jan"]
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 pixelflop-core = { path = "crates/pixelflop-core" }
+pixelflop-cad = { path = "crates/pixelflop-cad" }
 pixelflop-update = { path = "crates/pixelflop-update" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -23,6 +24,7 @@ unsafe_code = "forbid"
 # Reine Stilfragen, die den Code hier nicht lesbarer machen.
 chunks_exact_to_as_chunks = "allow"
 collapsible_if = "allow"
+needless_range_loop = "allow"
 too_many_arguments = "allow"
 type_complexity = "allow"
 
@@ -31,6 +33,8 @@ type_complexity = "allow"
 opt-level = 1
 debug = "line-tables-only"
 [profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.pixelflop-cad]
 opt-level = 3
 [profile.dev.package.pixelflop-core]
 opt-level = 3

@@ -19,9 +19,9 @@ run() {
     printf '::error title=cargo test %s (Code %s)::%s\n' "$*" "$code" "${why//$'\n'/%0A}"
   fi
 }
-run -p pixelflop-core -p pixelflop-update
+run -p pixelflop-core -p pixelflop-cad -p pixelflop-update
 run -p pixelflop --lib --bins --test remote --test ai
 # Jeder Oberflächentest öffnet ein eigenes Grafikgerät. Nacheinander, denn der Vulkan-Treiber
 # ohne Grafikkarte belegt für jedes alle Kerne und viel Speicher.
-for t in ui i18n gpu; do run -p pixelflop --test "$t" -- --test-threads=1; done
+for t in ui cad i18n gpu; do run -p pixelflop --test "$t" -- --test-threads=1; done
 exit "$fail"

@@ -230,7 +230,7 @@ impl App {
         let Some(dir) = dirs().map(|d| d.data) else { return };
         match launch_installer(&detect(), pkg, &dir) {
             Ok(()) => {
-                self.set.reopen = self.docs.iter().filter_map(|d| d.path.clone()).collect();
+                self.set.reopen = self.docs.iter().filter_map(|d| d.path.clone()).chain(self.cad.docs.iter().filter_map(|d| d.path.clone())).collect();
                 self.set.save();
                 self.exit();
             }

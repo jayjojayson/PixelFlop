@@ -366,6 +366,11 @@ impl Cmd {
         let n = Adjustment::catalog().len();
         Cmd::all().into_iter().chain((0..n).map(Cmd::AdjLayer)).chain((0..32).map(Cmd::LoadSel)).find(|c| c.records() && c.key() == k)
     }
+    /// Geht ohne offenes Bild, ergibt aber nur für Bilder Sinn.
+    pub fn pictures(self) -> bool {
+        use Cmd::*;
+        matches!(self, Paste | Rulers | Grid | Guides | Snap | PixelGrid | Batch | Record | Shortcuts)
+    }
     pub fn needs_doc(self) -> bool {
         use Cmd::*;
         !matches!(self, X(x) if x.free()) && !matches!(self, New | Open | Batch | Record | Quit | Recent(_) | Prefs | Paste | Rulers | Grid | Guides | Snap | PixelGrid | HidePanels | Fullscreen | SetTheme(_) | FollowSystem | Language(_) | Palette | Shortcuts | CheckUpdate | Website | About)
@@ -431,6 +436,9 @@ impl App {
     pub fn shortcuts(&mut self, ctx: &Context) {
         if self.dialog.is_some() || ctx.any_popup_open() {
             return;
+        }
+        if self.m().is_some() {
+            return self.cad_keys(ctx);
         }
         let typing = ctx.text_edit_focused();
         let events = ctx.input(|i| i.events.clone());
@@ -540,7 +548,7 @@ impl App {
         self.nested += 1;
         self.execute(c);
         self.nested -= 1;
-        if self.nested == 0 && c.records() && self.d().is_some() && !matches!(self.dialog, Some(Dialog::Tone(_))) {
+        if self.nested == 0 && !self.cad.on && c.records() && self.d().is_some() && !matches!(self.dialog, Some(Dialog::Tone(_))) {
             if matches!(c, Cmd::FillFg | Cmd::FillBg | Cmd::FillLayer(_)) {
                 self.note_colors();
             }
@@ -549,7 +557,7 @@ impl App {
     }
     fn execute(&mut self, c: Cmd) {
         use Cmd::*;
-        if c.needs_doc() && self.d().is_none() {
+        if self.cad_takes(c) || c.needs_doc() && self.d().is_none() {
             return;
         }
         // Befehle, die nur die Ansicht betreffen, lassen laufende Modi in Ruhe.
@@ -1262,6 +1270,9 @@ impl App {
 
     pub fn menu_bar(&mut self, ui: &mut Ui) {
         use Cmd::*;
+        if self.m().is_some() {
+            return self.cad_menu(ui);
+        }
         let mut go = None;
         let has = self.d().is_some();
         let toggled = |c: Cmd, s: &App| match c {
@@ -1295,6 +1306,7 @@ impl App {
             ui.menu_button(t("Datei", "File"), |ui| {
                 wide(ui);
                 menu_item(ui, New, New.name(), has, None, &mut go);
+                menu_item(ui, X(Extra::NewModel), X(Extra::NewModel).name(), has, None, &mut go);
                 menu_item(ui, Open, Open.name(), has, None, &mut go);
                 let names: Vec<String> = self.set.recent.iter().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())).collect();
                 ui.add_enabled_ui(!names.is_empty(), |ui| {
@@ -1321,6 +1333,10 @@ impl App {
                         }
                     });
                 });
+                ui.separator();
+                for c in [X(Extra::ToRelief), X(Extra::ToCanvas)] {
+                    item(ui, c);
+                }
                 ui.separator();
                 item(ui, Print);
                 ui.separator();
@@ -1428,10 +1444,18 @@ impl App {
                 });
                 ui.separator();
                 items!(ui, Merge, MergeVisible, Stamp, Flatten);
+                ui.separator();
+                items!(ui, X(Extra::CopyCss), X(Extra::CopySvg), X(Extra::KeepShape));
             });
             ui.menu_button(t("Text", "Type"), |ui| {
                 wide(ui);
-                items!(ui, X(Extra::TextShape), X(Extra::TextPath), Rasterize);
+                items!(ui, X(Extra::Styles), X(Extra::Glyphs));
+                ui.separator();
+                items!(ui, X(Extra::OnPath), X(Extra::InShape), X(Extra::Unflow));
+                ui.separator();
+                items!(ui, X(Extra::ToPoint), X(Extra::ToBox), X(Extra::TextShape), X(Extra::TextPath), Rasterize);
+                ui.separator();
+                items!(ui, X(Extra::FindText), X(Extra::Spelling), X(Extra::FixFonts));
                 ui.separator();
                 ui.menu_button(t("Groß- und Kleinschreibung", "Change Case"), |ui| items!(ui, X(Extra::Upper), X(Extra::Lower), X(Extra::Title)));
                 items!(ui, X(Extra::Lorem));
@@ -1448,7 +1472,7 @@ impl App {
                 ui.separator();
                 ui.menu_button(t("Ebenen", "Layers"), |ui| items!(ui, X(Extra::AllLayers), X(Extra::SameKind), X(Extra::Linked), X(Extra::LayerAbove), X(Extra::LayerBelow)));
                 ui.separator();
-                items!(ui, QuickMask, SaveSel);
+                items!(ui, X(Extra::SelShape), QuickMask, SaveSel);
             });
             ui.menu_button(t("Filter", "Filter"), |ui| {
                 wide(ui);

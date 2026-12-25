@@ -51,6 +51,7 @@ impl<'a> Remote<'a> {
     }
     pub fn focus(&mut self, uid: u64) -> Res<()> {
         let i = self.app.docs.iter().position(|d| d.uid == uid).ok_or_else(|| format!("{} {uid}.", t("Es gibt kein offenes Bild mit der Nummer", "There is no open image with the number")))?;
+        self.app.set_space(false);
         self.app.cur = i;
         Ok(())
     }

@@ -51,6 +51,29 @@ pub struct Settings {
     /// Nur das Nötigste zeigen statt aller Werkzeuge und Befehle.
     pub simple: bool,
     pub ai: crate::ai::AiSettings,
+    /// Grenzwerte der Druckprüfung im 3D-Bereich.
+    pub print3d: Print3d,
+    /// Eigene Formen, die längere Seite misst 100.
+    pub shapes: Vec<(String, Vec<pixelflop_core::shape::SubPath>)>,
+    /// Zuletzt benutztes Wörterbuch und gemerkte Wörter.
+    pub dictionary: String,
+    pub words: std::collections::BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Print3d {
+    /// Überhang gegen die Senkrechte in Grad, der ohne Stützen hält.
+    pub angle: f64,
+    /// Bauraum in mm.
+    pub room: [f64; 3],
+    /// Dünnste druckbare Wand in mm.
+    pub wall: f64,
+}
+impl Default for Print3d {
+    fn default() -> Self {
+        Self { angle: 45.0, room: [220.0, 220.0, 250.0], wall: 0.8 }
+    }
 }
 
 impl Default for Settings {
@@ -87,6 +110,10 @@ impl Default for Settings {
             bg: [255, 255, 255, 255],
             simple: false,
             ai: Default::default(),
+            print3d: Default::default(),
+            shapes: vec![],
+            dictionary: String::new(),
+            words: Default::default(),
         }
     }
 }

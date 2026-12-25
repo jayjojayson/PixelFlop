@@ -1,0 +1,1078 @@
+//! Ansicht des Modells: Kamera, Auswahl mit der Maus, Griffe, Blickwürfel und Einblendungen.
+
+use super::cmd::{CadCmd, Group};
+use super::form::{self, Part, Want, adapt};
+use super::{CadDoc, Mode, Pick, num};
+use crate::app::App;
+use crate::commands::Cmd;
+use crate::icons::Icon;
+use crate::lang::t;
+use crate::theme::{Tokens, semibold, tk};
+use crate::widgets::icon_button;
+use eframe::egui::*;
+use pixelflop_cad::inspect::{self, Thing};
+use pixelflop_cad::math::{self, Bounds, Frame, V2, V3, dot, mad, sub};
+use pixelflop_cad::model::{Blob, Kind, State};
+use pixelflop_cad::refs::{AxisRef, PlaneRef};
+use pixelflop_cad::solid::{Surf, ray_tri};
+use pixelflop_cad::view::{Camera, Item, Line, Scene, edge_lines, render};
+use rayon::prelude::*;
+
+/// Alles, wovon das gezeichnete Bild abhängt.
+#[derive(Clone, PartialEq)]
+pub struct Shown {
+    cam: Camera,
+    size: [usize; 2],
+    fine: usize,
+    rev: u64,
+    hover: Option<Pick>,
+    sel: Vec<Pick>,
+    look: Tokens,
+    section: Option<super::Section>,
+    play: Option<usize>,
+}
+
+/// Umrechnung zwischen Fenster und Raum.
+#[derive(Clone, Copy)]
+pub struct Eye {
+    pub cam: Camera,
+    pub r: Rect,
+}
+impl Eye {
+    pub fn to(&self, p: V3) -> Option<Pos2> {
+        self.cam.project(p, self.r.width() as f64, self.r.height() as f64).map(|(q, _)| self.r.min + vec2(q[0] as f32, q[1] as f32))
+    }
+    fn local(&self, p: Pos2) -> V2 {
+        [(p.x - self.r.min.x) as f64, (p.y - self.r.min.y) as f64]
+    }
+    pub fn ray(&self, p: Pos2) -> (V3, V3) {
+        self.cam.ray(self.local(p), self.r.width() as f64, self.r.height() as f64)
+    }
+    pub fn on(&self, p: Pos2, f: &Frame) -> Option<V2> {
+        self.cam.on_plane(self.local(p), self.r.width() as f64, self.r.height() as f64, f)
+    }
+    /// Millimeter je Bildpunkt auf Höhe des Ziels.
+    pub fn px(&self) -> f64 {
+        self.cam.span / self.r.height().max(1.0) as f64
+    }
+}
+/// Runder Schritt aus 1, 2 oder 5, der mindestens `v` groß ist.
+pub fn nice(v: f64) -> f64 {
+    let e = 10f64.powf(v.max(1e-9).log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * e).find(|s| *s >= v * 0.999_999).unwrap_or(e * 10.0)
+}
+
+fn rgb(c: Color32) -> [f32; 3] {
+    [c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0)
+}
+fn rgba(c: Color32, a: f32) -> [f32; 4] {
+    let c = rgb(c);
+    [c[0], c[1], c[2], a]
+}
+
+/// Baut aus dem Stand eines Modells, was zu zeichnen ist. Ohne `extras` nur die Körper.
+pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
+    let mut s = Scene { cap: rgb(BRAND_CAP), clip: d.section.filter(|_| extras).map(|s| s.plane()), wire: d.wire && extras, ..Default::default() };
+    let sketching = extras && matches!(d.mode, Mode::Sketch(_));
+    let ink = if k.dark { Color32::from_rgb(12, 13, 16) } else { Color32::from_rgb(38, 42, 52) };
+    let accent = rgb(k.accent);
+    for b in st.bodies.iter().filter(|b| !d.hidden(b.id)) {
+        let mut color = d.color(b.id).map(|v| v as f32 / 255.0);
+        let mut tint = vec![];
+        if extras {
+            for (p, w) in d.sel.iter().map(|p| (&p.0, 0.6)).chain(d.hover.iter().map(|p| (&p.0, 0.28))) {
+                match p {
+                    Pick::Body(x) if *x == b.id => color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * w * 0.8),
+                    Pick::Face(x, f) if *x == b.id && (*f as usize) < b.solid.faces.len() => tint.push((*f, accent, w)),
+                    _ => {}
+                }
+            }
+        }
+        let paint = d.check.as_ref().filter(|c| extras && c.rev == d.rev && d.play.is_none()).and_then(|c| c.list.iter().find(|x| x.0 == b.id)).map(|x| x.2.clone());
+        s.items.push(Item { solid: b.solid.clone(), color, tint, paint, ghost: sketching });
+        if d.edges || d.wire || !extras {
+            let c = if s.wire || sketching { rgba(k.muted, 0.8) } else { rgba(ink, 0.85) };
+            s.lines.extend(edge_lines(&b.solid, c, if sketching { 1.0 } else { 1.25 }, true));
+        }
+        if extras {
+            for (p, w) in d.sel.iter().map(|p| (&p.0, 3.0)).chain(d.hover.iter().map(|p| (&p.0, 2.5))) {
+                if let Pick::Edge(x, e) = p {
+                    if let Some(e) = b.solid.edges().get(*e).filter(|_| *x == b.id) {
+                        s.lines.extend(b.solid.edge_pts(e).windows(2).map(|q| Line { a: q[0], b: q[1], color: rgba(k.accent2, 1.0), width: w, over: true }));
+                    }
+                }
+            }
+        }
+    }
+    if !extras {
+        return s;
+    }
+    // Raster auf der Grundebene oder der Skizze, mit einem Abstand passend zum Zoom.
+    let f = match &d.mode {
+        Mode::Sketch(e) => e.frame,
+        _ => Frame::XY,
+    };
+    let step = nice(d.cam.span / 24.0);
+    let mid = f.to2(d.cam.target).map(|v| (v / (step * 10.0)).round() * step * 10.0);
+    let n = 40;
+    let soft = if k.dark { Color32::WHITE } else { Color32::BLACK };
+    for i in -n..=n {
+        for turn in [false, true] {
+            let o = i as f64 * step;
+            let w = n as f64 * step;
+            let at = |u: f64| f.at(if turn { [mid[0] + u, mid[1] + o] } else { [mid[0] + o, mid[1] + u] });
+            let c = mid[usize::from(turn)] + o;
+            let big = (c / step).round() as i64 % 10 == 0;
+            // Nach außen verblassen.
+            let fade = 1.0 - (i as f32 / n as f32).abs();
+            for (a, b) in [(-w, 0.0), (0.0, w)] {
+                s.lines.push(Line { a: at(a), b: at(b), color: rgba(soft, (if big { 0.13 } else { 0.055 }) * fade), width: 1.0, over: false });
+            }
+        }
+    }
+    let far = 40.0 * step;
+    for (v, c) in [([1.0, 0.0, 0.0], AXES[0]), ([0.0, 1.0, 0.0], AXES[1]), ([0.0, 0.0, 1.0], AXES[2])] {
+        if sketching && dot(v, f.n()).abs() > 0.5 {
+            continue;
+        }
+        let up = v[2] > 0.5 && !sketching;
+        s.lines.push(Line { a: if up { [0.0; 3] } else { math::mul(v, -far) }, b: math::mul(v, if up { step * 3.0 } else { far }), color: rgba(c, 0.55), width: 1.3, over: false });
+    }
+    // Sichtbare Skizzen außer der offenen.
+    for (id, p) in &st.sketches {
+        if !d.seen(*id) || matches!(&d.mode, Mode::Sketch(e) if e.id == Some(*id)) {
+            continue;
+        }
+        for (c, v) in &p.sketch.curves {
+            let on = |l: &Pick| matches!(l, Pick::Sketch(x) if x == id) || matches!(l, Pick::Curve(x, y) if x == id && y == c);
+            let hot = d.sel.iter().any(|x| on(&x.0)) || d.hover.as_ref().is_some_and(|x| on(&x.0));
+            let color = rgba(if hot { k.accent2 } else if v.aux { k.muted } else { k.accent }, if v.aux { 0.6 } else { 1.0 });
+            for l in p.sketch.strokes(*c) {
+                for q in l.windows(2) {
+                    s.lines.push(Line { a: p.frame.at(q[0]), b: p.frame.at(q[1]), color, width: if hot { 2.6 } else { 1.7 }, over: false });
+                }
+            }
+        }
+    }
+    s
+}
+const BRAND_CAP: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
+pub const AXES: [Color32; 3] = [Color32::from_rgb(0xe5, 0x53, 0x4b), Color32::from_rgb(0x3e, 0xb8, 0x6a), Color32::from_rgb(0x4f, 0x8c, 0xff)];
+
+/// Größe der gezeigten Ebenen.
+fn plane_size(b: &Bounds) -> f64 {
+    (math::len(b.size()) * 0.3).clamp(5.0, 1e5)
+}
+fn quad(f: &Frame, r: f64) -> [V3; 4] {
+    [[-r, -r], [r, -r], [r, r], [-r, r]].map(|p| f.at(p))
+}
+/// Ebenen und Achsen, die gerade zu sehen und zu treffen sind.
+fn planes(d: &CadDoc, st: &State, b: &Bounds) -> Vec<(PlaneRef, Frame, f64)> {
+    let want = matches!(d.mode, Mode::Place) || active_want(d) == Some(Want::Plane);
+    let r = plane_size(b);
+    let mut v = vec![];
+    if want || (d.origin && !matches!(d.mode, Mode::Sketch(_))) {
+        v.extend([(PlaneRef::Xy, Frame::XY, r), (PlaneRef::Xz, Frame::XZ, r), (PlaneRef::Yz, Frame::YZ, r)]);
+    }
+    if !matches!(d.mode, Mode::Sketch(_)) {
+        v.extend(st.planes.iter().filter(|(i, _)| d.seen(**i) && d.design.model.step(**i).is_some_and(|s| !matches!(s.kind, Kind::Canvas { .. }))).map(|(i, f)| (PlaneRef::Made(*i), *f, r * 0.8)));
+    }
+    v
+}
+fn axes(d: &CadDoc, st: &State, b: &Bounds) -> Vec<(AxisRef, V3, V3)> {
+    let r = plane_size(b) * 1.25;
+    let mut v = vec![];
+    if active_want(d) == Some(Want::Axis) {
+        v.extend([(AxisRef::X, [-r, 0.0, 0.0], [r, 0.0, 0.0]), (AxisRef::Y, [0.0, -r, 0.0], [0.0, r, 0.0]), (AxisRef::Z, [0.0, 0.0, -r * 0.4], [0.0, 0.0, r])]);
+    }
+    if !matches!(d.mode, Mode::Sketch(_)) {
+        v.extend(st.axes.iter().filter(|(i, _)| d.seen(**i)).map(|(i, (o, a))| (AxisRef::Made(*i), mad(*o, *a, -r), mad(*o, *a, r))));
+    }
+    v
+}
+fn active_want(d: &CadDoc) -> Option<Want> {
+    match &d.mode {
+        Mode::Form(f) => form::slots(&f.kind).into_iter().find(|s| s.0 == f.part).map(|s| s.2),
+        _ => None,
+    }
+}
+pub fn measurable(p: &Pick) -> bool {
+    matches!(p, Pick::Body(_) | Pick::Face(..) | Pick::Edge(..))
+}
+
+/// Alles unter dem Mauszeiger, das Naheliegendste zuerst.
+pub fn hits(d: &CadDoc, st: &State, eye: &Eye, at: Pos2) -> Vec<(Pick, V3)> {
+    let (o, dir) = eye.ray(at);
+    let clip = d.section.map(|s| s.plane());
+    let seen = |p: V3| clip.is_none_or(|(n, h)| dot(n, p) <= h + 1e-6);
+    let bodies: Vec<_> = st.bodies.iter().filter(|b| !d.hidden(b.id)).collect();
+    let face = bodies
+        .iter()
+        .filter_map(|b| {
+            let s = &b.solid;
+            (0..s.tris.len()).into_par_iter().with_min_len(4096).filter_map(|i| ray_tri(o, dir, s.tri(i)).filter(|t| *t > 0.0 && seen(mad(o, dir, *t))).map(|t| (t, i))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(t, i)| (t, b.id, s.of[i]))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let front = face.map_or(f64::INFINITY, |f| f.0);
+    let slack = eye.px() * 9.0;
+    let near = |a: V3, b: V3| -> Option<(f32, V3)> {
+        let (p, q) = (eye.to(a)?, eye.to(b)?);
+        let v = q - p;
+        let k = if v.length_sq() > 0.0 { ((at - p).dot(v) / v.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+        let w = math::lerp(a, b, k as f64);
+        (dot(sub(w, o), dir) <= front + slack && seen(w)).then_some(((p + v * k).distance(at), w))
+    };
+    let best = |v: Option<(f32, V3, Pick)>, n: Option<(f32, V3)>, p: &dyn Fn() -> Pick, reach: f32| match n {
+        Some((x, w)) if x <= reach && v.as_ref().is_none_or(|v| x < v.0) => Some((x, w, p())),
+        _ => v,
+    };
+    let mut out = vec![];
+    let bounds = d.bounds();
+    let mut a = None;
+    for (r, p, q) in axes(d, st, &bounds) {
+        a = best(a, near(p, q), &|| Pick::Axis(r.clone()), 6.0);
+    }
+    let mut e = None;
+    for b in &bodies {
+        for (i, x) in b.solid.edges().iter().enumerate().filter(|e| !e.1.smooth) {
+            for w in b.solid.edge_pts(x).windows(2) {
+                e = best(e, near(w[0], w[1]), &|| Pick::Edge(b.id, i), 6.0);
+            }
+        }
+    }
+    let mut c = None;
+    let mut reg = None;
+    for (id, s) in st.sketches.iter().filter(|(id, _)| d.design.model.step(**id).is_some_and(|x| !x.hidden || active_want(d).is_some_and(|w| matches!(w, Want::Profile | Want::Path | Want::Spot)))) {
+        for cu in s.sketch.curves.keys() {
+            for w in s.sketch.strokes(*cu).iter().flat_map(|l| l.windows(2)) {
+                c = best(c, near(s.frame.at(w[0]), s.frame.at(w[1])), &|| Pick::Curve(*id, *cu), 6.0);
+            }
+        }
+        if let Some(q) = eye.on(at, &s.frame) {
+            let w = s.frame.at(q);
+            let t = dot(sub(w, o), dir);
+            if t <= front + slack && reg.as_ref().is_none_or(|r: &(f64, Pick, V3)| t < r.0) {
+                if let Some(i) = s.regions.iter().position(|r| r.contains(q)) {
+                    reg = Some((t, Pick::Region(*id, i), w));
+                }
+            }
+        }
+    }
+    for x in [a, c, e].into_iter().flatten() {
+        out.push((x.2, x.1));
+    }
+    if let Some((_, p, w)) = reg {
+        out.push((p, w));
+    }
+    if let Some((t, b, f)) = face {
+        out.push((Pick::Face(b, f), mad(o, dir, t)));
+    }
+    let mut pl: Vec<(f64, Pick, V3)> = planes(d, st, &bounds)
+        .into_iter()
+        .filter_map(|(r, f, s)| {
+            let q = eye.on(at, &f)?;
+            let w = f.at(q);
+            (q[0].abs() <= s && q[1].abs() <= s).then(|| (dot(sub(w, o), dir), Pick::Plane(r), w))
+        })
+        .collect();
+    pl.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.extend(pl.into_iter().map(|p| (p.1, p.2)));
+    out
+}
+fn thing<'a>(p: &Pick, st: &'a State) -> Option<Thing<'a>> {
+    Some(match p {
+        Pick::Body(b) => Thing::Body(&st.body(*b).ok()?.solid),
+        Pick::Face(b, f) => Thing::Face(&st.body(*b).ok()?.solid, *f),
+        Pick::Edge(b, e) => Thing::Edge(&st.body(*b).ok()?.solid, *e),
+        _ => return None,
+    })
+}
+/// Zeilen mit den Maßen einer Auswahl.
+pub fn facts(d: &CadDoc, p: &Pick) -> Vec<(&'static str, String)> {
+    let st = d.design.state();
+    let mut v = vec![];
+    match p {
+        Pick::Edge(b, e) => {
+            if let Ok(b) = st.body(*b) {
+                let (l, r) = inspect::edge_size(&b.solid, *e);
+                v.push((t("Länge", "Length"), format!("{} mm", num(l))));
+                if let Some(r) = r {
+                    v.push((t("Radius", "Radius"), format!("{} mm", num(r))));
+                    v.push((t("Durchmesser", "Diameter"), format!("{} mm", num(r * 2.0))));
+                }
+            }
+        }
+        Pick::Face(b, f) => {
+            if let Ok(b) = st.body(*b) {
+                v.push((t("Fläche", "Area"), format!("{} mm²", num(b.solid.face_area(*f)))));
+                match b.solid.faces[*f as usize].surf {
+                    Surf::Cylinder { r, .. } | Surf::Sphere { r, .. } => v.push((t("Durchmesser", "Diameter"), format!("{} mm", num(r * 2.0)))),
+                    Surf::Torus { small, .. } => v.push((t("Radius", "Radius"), format!("{} mm", num(small)))),
+                    _ => {}
+                }
+            }
+        }
+        Pick::Body(b) => {
+            if let Ok(b) = st.body(*b) {
+                let (m, s) = (b.solid.mass(), b.solid.bounds().size());
+                let mat = d.design.model.look(b.id).map_or(0, |l| l.material);
+                v.push((t("Größe", "Size"), format!("{} × {} × {} mm", num(s[0]), num(s[1]), num(s[2]))));
+                v.push((t("Volumen", "Volume"), format!("{} cm³", num(m.volume / 1000.0))));
+                v.push((t("Oberfläche", "Surface"), format!("{} cm²", num(m.area / 100.0))));
+                v.push((t("Gewicht", "Weight"), format!("{} g", num(super::grams(m.volume, mat)))));
+            }
+        }
+        _ => {}
+    }
+    v
+}
+
+/// Abstand und Winkel zwischen zwei Auswahlen.
+pub fn between(d: &CadDoc, a: &Pick, b: &Pick) -> Vec<(&'static str, String)> {
+    let st = d.design.state();
+    let (Some(x), Some(y)) = (thing(a, &st), thing(b, &st)) else { return vec![] };
+    let g = inspect::gap(x, y);
+    let mut v = vec![(t("Abstand", "Distance"), format!("{} mm", num(g.d)))];
+    for (i, n) in ["X", "Y", "Z"].into_iter().enumerate() {
+        v.push((n, format!("{} mm", num((g.b[i] - g.a[i]).abs()))));
+    }
+    if let Some(w) = g.angle {
+        v.push((t("Winkel", "Angle"), format!("{}°", num(w))));
+    }
+    v
+}
+
+fn blend(a: &Camera, b: &Camera, k: f64) -> Camera {
+    let m = |a: f64, b: f64| a + (b - a) * k;
+    let turn = (b.yaw - a.yaw + math::PI).rem_euclid(math::TAU) - math::PI;
+    Camera { target: math::lerp(a.target, b.target, k), yaw: a.yaw + turn * k, pitch: m(a.pitch, b.pitch), span: a.span * (b.span / a.span).powf(k), persp: b.persp }
+}
+
+enum Do {
+    Run(CadCmd),
+    Cmd(Cmd),
+    Sketch(PlaneRef),
+    Edit(u32),
+    Toast(&'static str),
+}
+
+impl App {
+    pub fn cad_view(&mut self, ui: &mut Ui) {
+        let k = tk();
+        let r = ui.available_rect_before_wrap();
+        crate::layout::backdrop(ui.painter(), r);
+        let blocked = self.dialog.is_some();
+        let resp = ui.interact(r, Id::unique("cad-view"), if blocked { Sense::hover() } else { Sense::click_and_drag() });
+        self.ui.canvas = Some(r);
+        let simple = self.set.simple;
+        let mut todo = vec![];
+        self.form_apply();
+        let still = k.still;
+        let free = self.free_rect(r);
+        let on_card = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| self.cad.cards.iter().any(|c| c.contains(p)));
+        let Some(d) = self.mm() else { return };
+        let ctx = ui.ctx().clone();
+        d.play_tick(ctx.input(|i| i.time), &ctx);
+        let playing = d.play.is_some();
+        let shown = d.shown();
+
+        // Kamera
+        let (space, alt, shift, delta) = ui.input(|i| (i.key_down(Key::Space), i.modifiers.alt, i.modifiers.shift, i.pointer.delta()));
+        let sketching = matches!(d.mode, Mode::Sketch(_));
+        let cube = Rect::from_min_size(pos2(r.max.x - 112.0, r.min.y + 12.0), Vec2::splat(100.0));
+        let on_cube = resp.hover_pos().is_some_and(|p| cube.contains(p));
+        let grabbed = matches!(&d.mode, Mode::Form(f) if f.grab.is_some());
+        let eye = Eye { cam: d.cam, r };
+        let (mut orbit, mut pan) = (false, false);
+        if resp.dragged_by(PointerButton::Secondary) {
+            orbit = true;
+        } else if resp.dragged_by(PointerButton::Middle) {
+            (orbit, pan) = (shift, !shift);
+        } else if resp.dragged_by(PointerButton::Primary) && !grabbed {
+            if space {
+                pan = true;
+            } else if alt || (!sketching && !on_handle(d, &eye, &resp)) {
+                (orbit, pan) = (!shift || alt, shift && !alt);
+            }
+        }
+        if (orbit || pan) && delta != Vec2::ZERO {
+            d.goal = None;
+            if orbit {
+                d.cam.yaw -= delta.x as f64 * 0.008;
+                d.cam.pitch = (d.cam.pitch + delta.y as f64 * 0.008).clamp(-math::PI / 2.0, math::PI / 2.0);
+            } else {
+                let [x, y, _] = d.cam.axes();
+                let s = eye.px();
+                d.cam.target = mad(mad(d.cam.target, x, -delta.x as f64 * s), y, delta.y as f64 * s);
+            }
+        }
+        if resp.contains_pointer() && !blocked && !on_card {
+            let (wheel, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
+            let f = pinch as f64 * (wheel as f64 * 0.004).exp();
+            if (f - 1.0).abs() > 1e-4 {
+                d.goal = None;
+                zoom_at(&mut d.cam, r, resp.hover_pos().unwrap_or(r.center()), 1.0 / f);
+            }
+        }
+        if let Some(g) = d.goal {
+            let n = blend(&d.cam, &g, if still { 1.0 } else { 0.28 });
+            let done = still || (math::dist(n.target, g.target) < g.span * 1e-3 && (n.span / g.span - 1.0).abs() < 1e-3 && (n.pitch - g.pitch).abs() < 1e-3 && ((n.yaw - g.yaw).sin()).abs() < 1e-3);
+            d.cam = if done { g } else { n };
+            if done {
+                d.goal = None;
+            }
+            ctx.request_repaint();
+        }
+        let eye = Eye { cam: d.cam, r };
+        let moving = orbit || pan || d.goal.is_some();
+
+        // Treffen
+        let base = match &d.mode {
+            Mode::Form(f) => d.design.before(f.id),
+            _ => shown.clone(),
+        };
+        let pointer = resp.hover_pos().filter(|_| !on_cube && !blocked && !moving && !playing && !on_card);
+        if !sketching {
+            let found = pointer.map(|p| hits(d, &base, &eye, p)).unwrap_or_default();
+            let want = active_want(d);
+            let pick = match &d.mode {
+                Mode::Form(_) => want.and_then(|w| found.into_iter().find(|h| adapt(&h.0, w, &base).is_some())),
+                Mode::Place => found.into_iter().find(|h| adapt(&h.0, Want::Plane, &base).is_some() && !matches!(h.0, Pick::Region(..))),
+                Mode::Measure(_) => found.into_iter().find(|h| measurable(&h.0)),
+                _ => found.into_iter().next(),
+            };
+            d.hover = pick.map(|(p, w)| match (&d.mode, p) {
+                // Kurven stehen für ihre ganze Skizze, außer ein Schritt fragt genau danach.
+                (Mode::Idle, Pick::Curve(s, _)) => (Pick::Sketch(s), w),
+                (Mode::Form(_), p @ (Pick::Face(b, _) | Pick::Edge(b, _))) => (if matches!(want, Some(Want::Body | Want::Item)) { Pick::Body(b) } else { p }, w),
+                (_, p) => (p, w),
+            });
+        } else {
+            d.hover = None;
+        }
+        if d.hover.is_some() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        // Klicken
+        let clicked = resp.clicked_by(PointerButton::Primary) && !on_cube && !playing;
+        let double = resp.double_clicked_by(PointerButton::Primary) && !on_cube && !playing;
+        let hover = d.hover.clone();
+        match &mut d.mode {
+            Mode::Sketch(_) => {}
+            Mode::Place if clicked => {
+                if let Some(Pick::Plane(p)) = hover.as_ref().and_then(|h| adapt(&h.0, Want::Plane, &base)) {
+                    todo.push(Do::Sketch(p));
+                }
+            }
+            Mode::Form(f) => {
+                if let (true, Some((p, w))) = (clicked, &hover) {
+                    form::take(f, p, *w, &base);
+                }
+            }
+            Mode::Measure(v) if clicked => {
+                if let Some(h) = hover {
+                    if v.len() >= 2 {
+                        v.clear();
+                    }
+                    v.push(h);
+                } else {
+                    v.clear();
+                }
+                d.rev += 1;
+            }
+            Mode::Idle if double => {
+                if let Some((p, w)) = hover {
+                    match p {
+                        Pick::Sketch(s) | Pick::Curve(s, _) | Pick::Region(s, _) => todo.push(Do::Edit(s)),
+                        Pick::Face(b, _) | Pick::Edge(b, _) => d.sel = vec![(Pick::Body(b), w)],
+                        Pick::Plane(PlaneRef::Made(i)) => todo.push(Do::Edit(i)),
+                        _ => {}
+                    }
+                }
+            }
+            Mode::Idle if clicked => {
+                let more = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                match hover {
+                    Some(h) => {
+                        let at = d.sel.iter().position(|s| s.0 == h.0);
+                        if !more {
+                            d.sel.clear();
+                        }
+                        match at {
+                            Some(i) if more => _ = d.sel.remove(i),
+                            _ => d.sel.push(h),
+                        }
+                    }
+                    None if !more => d.sel.clear(),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        // Rechtsklick öffnet die passenden Befehle.
+        if !sketching {
+            let any = !d.sel.is_empty();
+            let list: Vec<CadCmd> = context_list(d);
+            resp.context_menu(|ui| {
+                ui.set_min_width(200.0);
+                for c in list.iter().filter(|c| !simple || c.simple()) {
+                    if ui.button(c.name()).clicked() {
+                        todo.push(Do::Run(*c));
+                        ui.close();
+                    }
+                }
+                if any {
+                    ui.separator();
+                    if ui.button(t("Löschen", "Delete")).clicked() {
+                        todo.push(Do::Cmd(Cmd::Clear));
+                        ui.close();
+                    }
+                }
+            });
+        }
+
+        // Bild
+        let ppp = ctx.pixels_per_point() as f64;
+        let size = [(r.width() as f64 * ppp).round().max(1.0) as usize, (r.height() as f64 * ppp).round().max(1.0) as usize];
+        let shades: Vec<Pick> = match &d.mode {
+            _ if playing => vec![],
+            Mode::Form(f) => form::slots(&f.kind).iter().flat_map(|s| form::held(&f.kind, s.0, &base)).collect(),
+            Mode::Measure(v) => v.iter().map(|p| p.0.clone()).collect(),
+            _ => d.sel.iter().map(|p| p.0.clone()).collect(),
+        };
+        let fine = if moving { 1 } else { 2 };
+        let key = Shown { cam: d.cam, size, fine, rev: d.rev, hover: d.hover.as_ref().map(|h| h.0.clone()), sel: shades.clone(), look: k, section: d.section, play: d.play.map(|p| p.at) };
+        if d.key.as_ref() != Some(&key) || d.tex.is_none() {
+            // Beim Einstellen eines Schritts zählt seine Auswahl, nicht die alte.
+            let keep = std::mem::take(&mut d.sel);
+            let form = matches!(d.mode, Mode::Form(_));
+            d.sel = if form { vec![] } else { shades.iter().map(|p| (p.clone(), [0.0; 3])).collect() };
+            let hover = d.hover.clone().filter(|_| form);
+            if form {
+                d.hover = None;
+            }
+            let mut s = scene(d, &shown, &k, true);
+            if form {
+                // Flächen und Kanten gehören zum Stand vor dem Schritt; ihre Umrisse liegen über der Vorschau.
+                d.hover = hover;
+                for (p, w) in shades.iter().map(|p| (p, 3.0)).chain(d.hover.iter().map(|h| (&h.0, 2.2))) {
+                    outline(&mut s, p, &base, &k, w);
+                }
+            }
+            d.sel = keep;
+            let p = render(&s, &d.cam, size[0], size[1], fine);
+            let img = ColorImage::from_rgba_premultiplied(size, &p.rgba);
+            match &mut d.tex {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => d.tex = Some(ctx.load_texture("cad", img, TextureOptions::LINEAR)),
+            }
+            d.pic = p;
+            d.key = Some(key);
+        }
+        if fine == 1 {
+            // Nach der Bewegung noch einmal fein.
+            ctx.request_repaint();
+        }
+        let p = ui.painter().with_clip_rect(r);
+        canvases(d, &shown, &eye, &p, &ctx);
+        if let Some(t) = &d.tex {
+            p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        overlays(d, &base, &eye, &p, &shades);
+        handles_ui(d, &base, &eye, &p, &resp, ui);
+        if let Some(b) = cube_ui(&d.cam, cube, &p, resp.hover_pos(), clicked || resp.clicked_by(PointerButton::Primary)) {
+            let mut g = d.cam;
+            g.look(b);
+            d.goal = Some(g);
+        }
+        if !playing {
+            measure_ui(d, &shown, &eye, &p);
+        }
+        if sketching {
+            self.sketch_view(ui, &resp, &eye, moving);
+        }
+        self.view_bar(ui, free, &mut todo);
+        for x in todo {
+            match x {
+                Do::Run(c) => self.cad_run(c),
+                Do::Cmd(c) => self.run(c),
+                Do::Sketch(p) => self.sketch_new(p),
+                Do::Edit(i) => self.form_edit(i),
+                Do::Toast(s) => self.toast(s),
+            }
+        }
+    }
+
+    /// Rechnet den offenen Schritt neu, wenn sich eine Angabe geändert hat.
+    pub fn form_apply(&mut self) {
+        let Some(d) = self.mm() else { return };
+        let Mode::Form(f) = &mut d.mode else { return };
+        if !std::mem::take(&mut f.stale) {
+            return;
+        }
+        let base = d.design.before(f.id);
+        form::auto_op(f, &base);
+        if let Some(s) = d.design.model.step_mut(f.id) {
+            s.kind = f.kind.clone();
+        }
+        d.design.update();
+        d.rev += 1;
+        d.check = None;
+    }
+
+    /// Kleine Leiste unten in der Ansicht, dazu Hinweise und der Schieber des Schnitts.
+    fn view_bar(&mut self, ui: &mut Ui, r: Rect, todo: &mut Vec<Do>) {
+        let k = tk();
+        let simple = self.set.simple;
+        let Some(d) = self.mm() else { return };
+        let hint = match &d.mode {
+            Mode::Place => Some(t("Ebene oder ebene Fläche für die Skizze anklicken", "Click a plane or flat face for the sketch").to_string()),
+            Mode::Form(_) => active_want(d).map(|w| form::want_text(w).to_string()),
+            Mode::Measure(_) => Some(t("Eine oder zwei Flächen, Kanten oder Körper anklicken", "Click one or two faces, edges or bodies").to_string()),
+            Mode::Sketch(s) => Some(s.hint()),
+            Mode::Idle if d.play.is_some() => d.marker().checked_sub(1).and_then(|i| d.design.model.steps.get(i)).map(|s| d.step_name(s)),
+            Mode::Idle if d.design.model.steps.is_empty() => Some(t("Mit „Skizze erstellen“ beginnen oder einen Grundkörper setzen", "Start with “Create Sketch” or place a basic shape").to_string()),
+            _ => None,
+        };
+        if let Some(h) = hint {
+            let g = ui.painter().layout(h, FontId::proportional(12.5), k.text, (r.width() - 60.0).max(120.0));
+            let b = Rect::from_center_size(pos2(r.center().x, r.min.y + 26.0), g.size() + vec2(24.0, 12.0));
+            ui.painter().rect(b, k.rad(1.2), k.panel2.gamma_multiply(0.94), Stroke::new(1.0, k.border2), StrokeKind::Inside);
+            ui.painter().galley(b.min + vec2(12.0, 6.0), g, k.text);
+        }
+        let icons: Vec<CadCmd> = [CadCmd::Home, CadCmd::Fit, CadCmd::Top, CadCmd::LookAt, CadCmd::Persp, CadCmd::Edges, CadCmd::Wire, CadCmd::Origin, CadCmd::Section].into_iter().filter(|c| !simple || c.simple()).collect();
+        let w = icons.len() as f32 * 30.0 + 12.0;
+        let b = Rect::from_center_size(pos2(r.center().x, r.max.y - 28.0), vec2(w, 36.0));
+        let show = |ui: &mut Ui, b: Rect, f: &mut dyn FnMut(&mut Ui)| {
+            ui.painter().rect(b, k.rad(1.2), k.panel2.gamma_multiply(0.94), Stroke::new(1.0, k.border), StrokeKind::Inside);
+            ui.interact(b, Id::unique(("bar", b.min.y as i32)), Sense::click_and_drag());
+            let mut c = ui.new_child(UiBuilder::new().max_rect(b.shrink2(vec2(6.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+            c.spacing_mut().item_spacing.x = 2.0;
+            f(&mut c);
+        };
+        let on = |c: CadCmd, d: &CadDoc| match c {
+            CadCmd::Persp => d.cam.persp,
+            CadCmd::Edges => d.edges,
+            CadCmd::Wire => d.wire,
+            CadCmd::Origin => d.origin,
+            CadCmd::Section => d.section.is_some(),
+            _ => false,
+        };
+        show(ui, b, &mut |ui| {
+            for c in &icons {
+                if icon_button(ui, c.icon(), 28.0, on(*c, d), c.name()).clicked() {
+                    if *c == CadCmd::LookAt && d.sel.is_empty() {
+                        todo.push(Do::Toast(t("Zuerst eine ebene Fläche oder Ebene wählen.", "Select a flat face or plane first.")));
+                    } else {
+                        todo.push(Do::Run(*c));
+                    }
+                }
+            }
+        });
+        if let Some(mut s) = d.section {
+            let bounds = d.bounds();
+            let b = Rect::from_center_size(pos2(r.center().x, r.max.y - 70.0), vec2(360.0, 36.0));
+            show(ui, b, &mut |ui| {
+                for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
+                    if ui.selectable_label(s.axis == i, *n).clicked() {
+                        (s.axis, s.at) = (i, bounds.center()[i]);
+                    }
+                }
+                ui.spacing_mut().slider_width = 150.0;
+                let (lo, hi) = (bounds.min[s.axis] - 0.01, bounds.max[s.axis] + 0.01);
+                ui.add(Slider::new(&mut s.at, lo..=hi).suffix(" mm").max_decimals(1));
+                if icon_button(ui, Icon::Swap, 26.0, s.flip, t("Andere Seite", "Other side")).clicked() {
+                    s.flip = !s.flip;
+                }
+            });
+            if d.section != Some(s) {
+                d.section = Some(s);
+            }
+        }
+    }
+
+    pub fn cad_keys(&mut self, ctx: &Context) {
+        if self.dialog.is_some() || ctx.any_popup_open() {
+            return;
+        }
+        let typing = ctx.text_edit_focused();
+        let events = ctx.input(|i| i.events.clone());
+        for e in events {
+            if !typing && matches!(e, Event::Key { key: Key::Tab, .. }) {
+                // Tab wechselt hier zwischen den Maßen und nicht zwischen den Knöpfen des Fensters.
+                ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+            }
+            if !typing && self.sketch_typed(&e) {
+                continue;
+            }
+            let Event::Key { key, pressed: true, modifiers: m, repeat, .. } = e else { continue };
+            let form = matches!(self.m().map(|d| &d.mode), Some(Mode::Form(_)));
+            // Beim Umbenennen gehören Eingabe und Escape dem Textfeld.
+            let own = self.cad.rename.is_none() && (!typing || form);
+            if own && matches!(key, Key::Enter | Key::Escape) {
+                self.cad_enter(key == Key::Enter);
+                continue;
+            }
+            if typing && !(m.command && matches!(key, Key::S | Key::N | Key::O | Key::W | Key::Q)) {
+                continue;
+            }
+            let key = if key == Key::Equals { Key::Plus } else { key };
+            // Tasten ohne Zusatz gehören zuerst den Werkzeugen des 3D-Bereichs.
+            let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
+            let c = CadCmd::ALL.iter().copied().find(|c| c.shortcut() == Some(key) && c.draws() == sketching && self.cad_shows(*c));
+            if let Some(c) = c.filter(|_| !m.command && !m.alt && !m.shift) {
+                if !repeat {
+                    self.cad_run(c);
+                }
+                continue;
+            }
+            let hit = Cmd::all().into_iter().find(|c| c.shortcut().is_some_and(|(cm, k)| k == key && cm.command == m.command && cm.alt == m.alt && (cm.shift == m.shift || k == Key::Plus)));
+            if let Some(c) = hit.filter(|c| m.command || !matches!(c, Cmd::QuickMask)) {
+                if !repeat || matches!(c, Cmd::Undo | Cmd::Redo | Cmd::ZoomIn | Cmd::ZoomOut) {
+                    self.run(if c == Cmd::New { Cmd::X(crate::more::Extra::NewModel) } else { c });
+                }
+                continue;
+            }
+            if !m.command && !m.alt && !repeat && matches!(key, Key::Backspace | Key::Delete) {
+                self.run(Cmd::Clear);
+            }
+        }
+    }
+    fn cad_enter(&mut self, ok: bool) {
+        let Some(d) = self.mm() else { return };
+        match &mut d.mode {
+            Mode::Form(f) => {
+                if ok && f.stale {
+                    self.form_apply();
+                }
+                self.form_end(ok);
+            }
+            Mode::Sketch(s) => s.enter(ok),
+            Mode::Idle => {
+                if !ok {
+                    d.play = None;
+                    d.sel.clear();
+                }
+            }
+            _ => {
+                d.mode = Mode::Idle;
+                d.rev += 1;
+            }
+        }
+    }
+}
+fn context_list(d: &CadDoc) -> Vec<CadCmd> {
+    use CadCmd::*;
+    match d.sel.first().or(d.hover.as_ref()).map(|p| &p.0) {
+        Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, PlaneOffset, LayFlat, LookAt],
+        Some(Pick::Edge(..)) => vec![Fillet, Chamfer, CadCmd::Axis, Measure],
+        Some(Pick::Body(_)) => vec![Move, Combine, Shell, Mirror, PatRect, PatCirc, Scale, ExportStl, Remove],
+        Some(Pick::Sketch(_) | Pick::Region(..) | Pick::Curve(..)) => vec![Extrude, Revolve, EditSketch, Hole, ExportSketch],
+        Some(Pick::Plane(_)) => vec![Sketch, PlaneOffset, LookAt],
+        _ => CadCmd::ALL.iter().copied().filter(|c| c.group() == Group::Sketch).chain([Box, Cylinder, Fit, Home]).collect(),
+    }
+}
+/// Zoomt so, dass der Punkt unter dem Zeiger stehen bleibt.
+pub fn zoom_at(c: &mut Camera, r: Rect, at: Pos2, k: f64) {
+    let f = Frame::on(c.target, c.axes()[2]);
+    let old = Eye { cam: *c, r }.on(at, &f).map(|p| f.at(p));
+    c.span = (c.span * k).clamp(0.05, 1e5);
+    if let (Some(a), Some(b)) = (old, Eye { cam: *c, r }.on(at, &f).map(|p| f.at(p))) {
+        c.target = math::add(c.target, sub(a, b));
+    }
+}
+/// Umriss einer Auswahl als Linien über allem.
+fn outline(s: &mut Scene, p: &Pick, st: &State, k: &Tokens, width: f32) {
+    let mut add = |pts: &[V3]| s.lines.extend(pts.windows(2).map(|w| Line { a: w[0], b: w[1], color: rgba(k.accent2, 1.0), width, over: true }));
+    match p {
+        Pick::Edge(b, e) => {
+            if let Some((b, e)) = st.body(*b).ok().and_then(|b| Some((b, b.solid.edges().get(*e)?))) {
+                add(&b.solid.edge_pts(e));
+            }
+        }
+        Pick::Face(b, f) => {
+            if let Ok(b) = st.body(*b) {
+                b.solid.edges().iter().filter(|e| e.faces.contains(f)).for_each(|e| add(&b.solid.edge_pts(e)));
+            }
+        }
+        Pick::Body(b) => {
+            if let Ok(b) = st.body(*b) {
+                b.solid.edges().iter().filter(|e| !e.smooth).for_each(|e| add(&b.solid.edge_pts(e)));
+            }
+        }
+        _ => {}
+    }
+}
+fn poly(p: &Painter, eye: &Eye, pts: &[V3], fill: Color32, line: Stroke) {
+    let v: Option<Vec<Pos2>> = pts.iter().map(|q| eye.to(*q)).collect();
+    if let Some(v) = v {
+        p.add(Shape::convex_polygon(v, fill, line));
+    }
+}
+/// Füllt ein Profil einer Skizze.
+pub fn fill_region(p: &Painter, eye: &Eye, f: &Frame, r: &pixelflop_cad::make::Region, c: Color32) {
+    let pts: Option<Vec<Pos2>> = r.loops().flat_map(|l| l.pts.iter()).map(|q| eye.to(f.at(*q))).collect();
+    let Some(pts) = pts else { return };
+    let mut m = Mesh::default();
+    pts.iter().for_each(|q| m.colored_vertex(*q, c));
+    r.fill().iter().for_each(|t| m.add_triangle(t[0], t[1], t[2]));
+    p.add(m);
+}
+fn overlays(d: &CadDoc, st: &State, eye: &Eye, p: &Painter, sel: &[Pick]) {
+    let k = tk();
+    let b = d.bounds();
+    let hot = |x: &Pick| sel.contains(x) || d.hover.as_ref().is_some_and(|h| h.0 == *x);
+    for (r, f, s) in planes(d, st, &b) {
+        let c = match r {
+            PlaneRef::Xy => AXES[2],
+            PlaneRef::Xz => AXES[1],
+            PlaneRef::Yz => AXES[0],
+            _ => BRAND_CAP,
+        };
+        let on = hot(&Pick::Plane(r.clone()));
+        poly(p, eye, &quad(&f, s), c.gamma_multiply(if on { 0.32 } else { 0.10 }), Stroke::new(if on { 2.0 } else { 1.0 }, c.gamma_multiply(if on { 0.95 } else { 0.5 })));
+        if let Some(q) = eye.to(f.at([-s, s])) {
+            p.text(q + vec2(6.0, 4.0), Align2::LEFT_TOP, form::plane_name(&r), FontId::proportional(11.0), c.gamma_multiply(0.95));
+        }
+    }
+    for (r, a, b) in axes(d, st, &b) {
+        let c = match r {
+            AxisRef::X => AXES[0],
+            AxisRef::Y => AXES[1],
+            AxisRef::Z => AXES[2],
+            _ => BRAND_CAP,
+        };
+        let on = hot(&Pick::Axis(r));
+        if let (Some(a), Some(b)) = (eye.to(a), eye.to(b)) {
+            p.line_segment([a, b], Stroke::new(if on { 3.0 } else { 1.6 }, c));
+        }
+    }
+    let choose = active_want(d) == Some(Want::Profile);
+    for (id, s) in &st.sketches {
+        let vis = d.seen(*id);
+        if !choose && !vis {
+            continue;
+        }
+        for (i, r) in s.regions.iter().enumerate() {
+            let x = Pick::Region(*id, i);
+            let h = d.hover.as_ref().is_some_and(|h| h.0 == x);
+            let s2 = sel.contains(&x) || (sel.contains(&Pick::Sketch(*id)) && choose);
+            let a = if h { 0.45 } else if s2 { 0.32 } else if choose { 0.10 } else { 0.0 };
+            if a > 0.0 {
+                fill_region(p, eye, &s.frame, r, k.accent.gamma_multiply(a));
+            }
+        }
+        if choose && !vis {
+            for c in s.sketch.curves.keys() {
+                for l in s.sketch.strokes(*c) {
+                    let l: Option<Vec<Pos2>> = l.iter().map(|q| eye.to(s.frame.at(*q))).collect();
+                    p.add(Shape::line(l.unwrap_or_default(), Stroke::new(1.3, k.accent.gamma_multiply(0.7))));
+                }
+            }
+        }
+    }
+}
+/// Bildvorlagen hinter dem Modell, in Streifen zerlegt, damit die Perspektive stimmt.
+fn canvases(d: &mut CadDoc, st: &State, eye: &Eye, p: &Painter, ctx: &Context) {
+    for s in &d.design.model.steps {
+        let Kind::Canvas { blob, at, width, opacity, .. } = &s.kind else { continue };
+        let (false, Some(f), Some(Blob::Image(w, h, px))) = (s.hidden || s.off, st.planes.get(&s.id), d.design.model.blobs.get(blob)) else { continue };
+        let tex = d.images.entry(*blob).or_insert_with(|| ctx.load_texture("vorlage", ColorImage::from_rgba_unmultiplied([*w, *h], px), TextureOptions::LINEAR));
+        let v = &d.design.vars;
+        let (x, y, bw) = (at[0].get(v).unwrap_or(0.0), at[1].get(v).unwrap_or(0.0), width.get(v).unwrap_or(100.0));
+        let bh = bw * *h as f64 / *w as f64;
+        let n = 12u32;
+        let mut m = Mesh::with_texture(tex.id());
+        let mut ok = true;
+        for j in 0..=n {
+            for i in 0..=n {
+                let (a, b) = (i as f64 / n as f64, j as f64 / n as f64);
+                match eye.to(f.at([x + (a - 0.5) * bw, y + (0.5 - b) * bh])) {
+                    Some(q) => m.vertices.push(epaint::Vertex { pos: q, uv: pos2(a as f32, b as f32), color: Color32::WHITE.gamma_multiply_u8(*opacity) }),
+                    None => ok = false,
+                }
+                if i > 0 && j > 0 {
+                    let q = j * (n + 1) + i;
+                    m.add_triangle(q - n - 2, q - n - 1, q);
+                    m.add_triangle(q - n - 2, q, q - 1);
+                }
+            }
+        }
+        if ok {
+            p.add(m);
+        }
+    }
+}
+
+const ARROW: f32 = 44.0;
+/// Fuß und Spitze eines Griffs im Fenster.
+fn arrow(h: &form::Handle, eye: &Eye) -> Option<(Pos2, Pos2)> {
+    let a = eye.to(mad(h.o, h.dir, h.v))?;
+    let b = eye.to(mad(h.o, h.dir, h.v + eye.px() * 40.0))?;
+    let v = b - a;
+    // Zeigt der Pfeil genau zum Betrachter, bleibt nur ein Punkt.
+    (v.length() > 4.0).then(|| (a + v.normalized() * 6.0, a + v.normalized() * ARROW))
+}
+fn form_handles(d: &CadDoc, base: &State) -> Vec<form::Handle> {
+    match &d.mode {
+        Mode::Form(f) => form::handles(&f.kind, base, &d.design.vars),
+        _ => vec![],
+    }
+}
+fn handle_at(list: &[form::Handle], eye: &Eye, p: Pos2) -> Option<usize> {
+    list.iter().enumerate().filter_map(|(i, h)| arrow(h, eye).map(|a| (i, pixelflop_cad::sketch::seg_dist([a.0.x as f64, a.0.y as f64], [a.1.x as f64, a.1.y as f64], [p.x as f64, p.y as f64])))).filter(|x| x.1 < 9.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+}
+fn on_handle(d: &CadDoc, eye: &Eye, resp: &Response) -> bool {
+    let Mode::Form(f) = &d.mode else { return false };
+    let from = resp.ctx.input(|i| i.pointer.press_origin());
+    f.grab.is_some() || from.is_some_and(|p| handle_at(&form_handles(d, &d.design.before(f.id)), eye, p).is_some())
+}
+/// Stelle auf der Achse eines Griffs, die dem Zeiger am nächsten ist.
+fn along(h: &form::Handle, eye: &Eye, p: Pos2) -> Option<f64> {
+    let (o, dir) = eye.ray(p);
+    let w = sub(h.o, o);
+    let (b, d, e) = (dot(h.dir, dir), dot(h.dir, w), dot(dir, w));
+    let k = 1.0 - b * b;
+    (k > 1e-4).then(|| (b * e - d) / k)
+}
+fn handles_ui(d: &mut CadDoc, base: &State, eye: &Eye, p: &Painter, resp: &Response, ui: &Ui) {
+    let k = tk();
+    let list = form_handles(d, base);
+    let Mode::Form(f) = &mut d.mode else { return };
+    let mouse = resp.interact_pointer_pos().or(resp.hover_pos());
+    if resp.drag_started_by(PointerButton::Primary) {
+        if let Some(from) = ui.input(|i| i.pointer.press_origin()) {
+            f.grab = handle_at(&list, eye, from).and_then(|i| along(&list[i], eye, from).map(|a| (i, list[i].v, a)));
+        }
+    }
+    let hot = f.grab.map(|g| g.0).or_else(|| mouse.and_then(|m| handle_at(&list, eye, m)));
+    if let (Some((i, v0, a0)), Some(m)) = (f.grab, mouse) {
+        if let Some(a) = list.get(i).and_then(|h| along(h, eye, m)).filter(|_| resp.dragged_by(PointerButton::Primary)) {
+            let step = nice(eye.px() * 3.0);
+            let v = ((v0 + a - a0) / step).round() * step;
+            if list.get(i).is_some_and(|h| (h.v - v).abs() > 1e-9) {
+                let turned = matches!(f.kind, Kind::Extrude { .. }) && v < 0.0;
+                form::pull(&mut f.kind, i, v);
+                if turned {
+                    // Der Pfeil zeigt jetzt andersherum.
+                    f.grab = Some((i, -v0, -a0));
+                }
+                f.stale = true;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    if !resp.dragged() {
+        f.grab = None;
+    }
+    for (i, h) in list.iter().enumerate() {
+        let Some((a, b)) = arrow(h, eye) else { continue };
+        let on = hot == Some(i);
+        let c = if list.len() >= 3 { AXES[(0..3).max_by(|a, b| h.dir[*a].abs().total_cmp(&h.dir[*b].abs())).unwrap_or(0)] } else { k.accent };
+        let c = if on { k.accent2 } else { c };
+        let v = (b - a).normalized();
+        p.line_segment([a, b - v * 8.0], Stroke::new(if on { 4.0 } else { 3.0 }, c));
+        let n = vec2(-v.y, v.x) * 6.5;
+        p.add(Shape::convex_polygon(vec![b + v * 3.0, b - v * 11.0 + n, b - v * 11.0 - n], c, Stroke::NONE));
+        if on {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            if f.grab.is_some() {
+                tag(p, b + v * 22.0, &format!("{} mm", num(h.v)));
+            }
+        }
+    }
+}
+/// Beschriftung mit Hintergrund.
+pub fn tag(p: &Painter, at: Pos2, s: &str) -> Rect {
+    let k = tk();
+    let g = p.layout_no_wrap(s.into(), FontId::proportional(12.0), k.text);
+    let r = Rect::from_center_size(at, g.size() + vec2(12.0, 6.0));
+    p.rect(r, k.rad(0.6), k.panel2.gamma_multiply(0.95), Stroke::new(1.0, k.border2), StrokeKind::Inside);
+    p.galley(r.min + vec2(6.0, 3.0), g, k.text);
+    r
+}
+fn measure_ui(d: &CadDoc, st: &State, eye: &Eye, p: &Painter) {
+    let Mode::Measure(v) = &d.mode else { return };
+    let k = tk();
+    if let [a, b] = v.as_slice() {
+        if let (Some(x), Some(y)) = (thing(&a.0, st), thing(&b.0, st)) {
+            let g = inspect::gap(x, y);
+            if let (Some(p1), Some(p2)) = (eye.to(g.a), eye.to(g.b)) {
+                p.line_segment([p1, p2], Stroke::new(2.0, k.accent2));
+                [p1, p2].iter().for_each(|q| _ = p.circle_filled(*q, 4.0, k.accent2));
+                let mut s = format!("{} mm", num(g.d));
+                if let Some(w) = g.angle.filter(|w| *w > 0.01) {
+                    s += &format!("  ·  {}°", num(w));
+                }
+                tag(p, p1.lerp(p2, 0.5) - vec2(0.0, 18.0), &s);
+            }
+        }
+    } else if let [(x, at)] = v.as_slice() {
+        if let (Some(q), Some(f)) = (eye.to(*at), facts(d, x).first()) {
+            tag(p, q - vec2(0.0, 22.0), &format!("{}: {}", f.0, f.1));
+        }
+    }
+}
+/// Würfel oben rechts; ein Klick auf Fläche, Kante oder Ecke dreht die Ansicht dorthin.
+fn cube_ui(cam: &Camera, r: Rect, p: &Painter, mouse: Option<Pos2>, clicked: bool) -> Option<V3> {
+    let k = tk();
+    let [x, y, z] = cam.axes();
+    let s = r.width() * 0.29;
+    let to = |v: V3| r.center() + vec2(dot(v, x) as f32, -dot(v, y) as f32) * s;
+    let names = [t("RECHTS", "RIGHT"), t("LINKS", "LEFT"), t("HINTEN", "BACK"), t("VORN", "FRONT"), t("OBEN", "TOP"), t("UNTEN", "BOTTOM")];
+    let mut hit = None;
+    for (i, n) in names.iter().enumerate() {
+        let a = i / 2;
+        let g = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let mut dir = [0.0; 3];
+        dir[a] = g;
+        let front = dot(dir, z);
+        if front <= 0.02 {
+            continue;
+        }
+        let (mut u, mut v) = ([0.0; 3], [0.0; 3]);
+        u[(a + 1) % 3] = 1.0;
+        v[(a + 2) % 3] = 1.0;
+        let c = |i: f64, j: f64| math::add(dir, math::add(math::mul(u, i), math::mul(v, j)));
+        let q = [c(-1.0, -1.0), c(1.0, -1.0), c(1.0, 1.0), c(-1.0, 1.0)].map(to);
+        // Umrechnung der Maus in die Fläche.
+        let (o, e, f) = (to(dir), to(c(1.0, 0.0)) - to(dir), to(c(0.0, 1.0)) - to(dir));
+        let det = e.x * f.y - e.y * f.x;
+        let cell = mouse.and_then(|m| {
+            let w = m - o;
+            let (i, j) = ((w.x * f.y - w.y * f.x) / det, (e.x * w.y - e.y * w.x) / det);
+            (det.abs() > 1.0 && i.abs() <= 1.0 && j.abs() <= 1.0).then_some([i, j].map(|t| if t > 0.6 { 1.0 } else if t < -0.6 { -1.0 } else { 0.0 }))
+        });
+        let shade = 0.55 + 0.45 * front as f32;
+        p.add(Shape::convex_polygon(q.to_vec(), k.panel3.lerp_to_gamma(k.panel2, shade).gamma_multiply(0.96), Stroke::new(1.0, k.border2)));
+        if let Some([i, j]) = cell {
+            hit = Some(c(i, j));
+            let part = |t: f64| if t == 0.0 { (-0.6, 0.6) } else if t > 0.0 { (0.6, 1.0) } else { (-1.0, -0.6) };
+            let ((i0, i1), (j0, j1)) = (part(i), part(j));
+            p.add(Shape::convex_polygon([c(i0, j0), c(i1, j0), c(i1, j1), c(i0, j1)].map(to).to_vec(), k.accent.gamma_multiply(0.45), Stroke::NONE));
+        }
+        if front > 0.35 {
+            p.text(o, Align2::CENTER_CENTER, n, semibold(8.5), k.text.gamma_multiply(front as f32));
+        }
+    }
+    for (a, c) in AXES.iter().enumerate() {
+        let mut v = [-1.25; 3];
+        let o = to(v);
+        v[a] = 1.6;
+        p.line_segment([o, to(v)], Stroke::new(1.6, *c));
+        p.text(to(v), Align2::CENTER_CENTER, ["X", "Y", "Z"][a], semibold(9.0), *c);
+    }
+    hit.filter(|_| clicked)
+}
+/// Nur für Tests: Fensterpunkt einer Stelle im Raum.
+pub fn screen(app: &App, p: V3) -> Option<Pos2> {
+    Eye { cam: app.m()?.cam, r: app.ui.canvas? }.to(p)
+}
+/// Die aktive Zeile eines offenen Schritts setzen, etwa aus dem Browser.
+pub fn feed(d: &mut CadDoc, p: Pick) -> bool {
+    let Mode::Form(f) = &mut d.mode else { return false };
+    let base = d.design.before(f.id);
+    let _ = Part::Main;
+    form::take(f, &p, [0.0; 3], &base)
+}

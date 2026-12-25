@@ -110,10 +110,14 @@ pub struct AiSettings {
     pub conns: BTreeMap<Provider, Conn>,
     /// Zugang für MCP-Clients zum offenen Fenster.
     pub live: bool,
+    /// Zugang über das Netzwerk mit Anschluss und Nachfrage vor Dateizugriffen.
+    pub net: bool,
+    pub net_port: u16,
+    pub net_ask: bool,
 }
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { provider: Provider::Ollama, painter: Provider::Diffusion, conns: BTreeMap::new(), live: false }
+        Self { provider: Provider::Ollama, painter: Provider::Diffusion, conns: BTreeMap::new(), live: false, net: false, net_port: crate::net::PORT, net_ask: true }
     }
 }
 impl AiSettings {
@@ -297,7 +301,7 @@ impl Talk {
     pub fn new(link: Link) -> Self {
         let tools = mcp::tools()
             .into_iter()
-            .filter(|t| link.sees || t["name"] != "view_image")
+            .filter(|t| link.sees || !matches!(t["name"].as_str(), Some("view_image" | "view_model")))
             .map(|t| {
                 let (name, text, mut schema) = (t["name"].clone(), t["description"].clone(), t["inputSchema"].clone());
                 match link.who.wire() {
@@ -317,11 +321,11 @@ impl Talk {
         (self.link.who, &self.link.url, &self.link.model, self.link.sees, &self.link.key) == (l.who, &l.url, &l.model, l.sees, &l.key)
     }
     fn system(&self) -> String {
-        let see = if self.link.sees { "" } else { " You cannot see the image; rely on describe_image." };
+        let see = if self.link.sees { "" } else { " You cannot see images or models; rely on describe_image and describe_model." };
         format!(
-            "You are the assistant inside PixelFlop and work on the images that the user has open in front of them. {}{see} \
-             Each user message starts with a note about the current image. Work on that image unless the user asks for another one, \
-             prefer editable layers over changing existing pixels, and do not save, open or close files unless asked. \
+            "You are the assistant inside PixelFlop and work on the images and 3D models that the user has open in front of them. {}{see} \
+             Each user message starts with a note about the current image or model. Work on that one unless the user asks for another; \
+             if the user wants a 3D object or something to print, use the 3D tools. For images, prefer editable layers over changing existing pixels, and do not save, open or close files unless asked. \
              When done, say in one or two short sentences what you did, in the user's language.",
             mcp::INTRO
         )
@@ -516,7 +520,7 @@ impl Talk {
                 }
                 // In diesem Format dürfen Werkzeuge nur Text liefern.
                 if !pics.is_empty() {
-                    pics.insert(0, json!({"type": "text", "text": "Result of view_image:"}));
+                    pics.insert(0, json!({"type": "text", "text": "Result of the view:"}));
                     self.history.push(json!({"role": "user", "content": pics}));
                 }
             }
@@ -525,7 +529,7 @@ impl Talk {
 }
 /// Angaben eines Aufrufs in einer Zeile.
 fn short(v: &Value) -> String {
-    let parts = v.as_object().into_iter().flatten().filter(|(k, _)| *k != "document").map(|(k, v)| format!("{k}={}", v.as_str().map_or_else(|| v.to_string(), Into::into)));
+    let parts = v.as_object().into_iter().flatten().filter(|(k, _)| *k != "document" && *k != "model").map(|(k, v)| format!("{k}={}", v.as_str().map_or_else(|| v.to_string(), Into::into)));
     let s = parts.collect::<Vec<_>>().join("  ");
     if s.chars().count() > 160 { s.chars().take(160).chain(['…']).collect() } else { s }
 }

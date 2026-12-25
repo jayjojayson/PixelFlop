@@ -6,4 +6,10 @@
     <glob pattern="*.pixelflop"/>
     <icon name="pixelflop"/>
   </mime-type>
+  <mime-type type="application/x-pixelflop3d">
+    <comment>PixelFlop 3D model</comment>
+    <comment xml:lang="de">PixelFlop-3D-Modell</comment>
+    <glob pattern="*.pixelflop3d"/>
+    <icon name="pixelflop"/>
+  </mime-type>
 </mime-info>

@@ -78,6 +78,9 @@ Angaben für convert
   --srgb                     Farben nach sRGB umrechnen
   --overwrite                Vorhandene Dateien ersetzen
 
+3D-Modelle (pixelflop3d, stl, 3mf, obj) lassen sich ebenso umwandeln:
+  pixelflop convert teil.pixelflop3d --to teil.stl
+
 Formate zum Schreiben: ";
     let en = "\
 PixelFlop on the command line
@@ -99,6 +102,9 @@ Options for convert
   --depth <8|16|32>          Highest bit depth
   --srgb                     Convert colors to sRGB
   --overwrite                Replace existing files
+
+3D models (pixelflop3d, stl, 3mf, obj) can be converted as well:
+  pixelflop convert part.pixelflop3d --to part.stl
 
 Formats for writing: ";
     format!("{}{}", t(de, en), encodes().join(", "))
@@ -124,6 +130,27 @@ fn info(args: &[OsString]) -> Res<i32> {
     let mut r = Remote::on(&mut app);
     let (mut code, mut all) = (0, vec![]);
     for f in &files {
+        if crate::cad::tools::is_model(f) {
+            match crate::cad::tools::open(r.app, f).and_then(|_| crate::cad::tools::describe(r.app, false)) {
+                Ok(mut v) => {
+                    r.app.cad_drop(r.app.cad.cur);
+                    if json {
+                        v["path"] = f.display().to_string().into();
+                        for k in ["model", "unsaved_changes", "can_undo"] {
+                            v.as_object_mut().map(|o| o.remove(k));
+                        }
+                        all.push(v);
+                    } else {
+                        model(f, &v);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    code = 1;
+                }
+            }
+            continue;
+        }
         let v = r.open(f).and_then(|(uid, notes)| {
             let mut v = r.info(uid)?;
             r.close(uid)?;
@@ -150,6 +177,17 @@ fn info(args: &[OsString]) -> Res<i32> {
         println!("{}", serde_json::to_string_pretty(&all).unwrap_or_default());
     }
     Ok(code)
+}
+/// Größe, Körper und Parameter eines Modells.
+fn model(f: &Path, v: &serde_json::Value) {
+    let size = |v: &serde_json::Value| v.as_array().map_or("0".into(), |a| a.iter().map(ToString::to_string).collect::<Vec<_>>().join(" × "));
+    println!("{}: {} mm", f.display(), size(&v["size"]));
+    for b in v["bodies"].as_array().into_iter().flatten() {
+        println!("  {} ({} mm, {} mm³, {} g)", b["name"].as_str().unwrap_or_default(), size(&b["size"]), b["volume"], b["grams"]);
+    }
+    for p in v["parameters"].as_array().into_iter().flatten() {
+        println!("  {} = {}", p["name"].as_str().unwrap_or_default(), p["expression"].as_str().unwrap_or_default());
+    }
 }
 fn tree(v: &serde_json::Value, deep: usize) {
     for l in v.as_array().into_iter().flatten() {
@@ -190,6 +228,12 @@ fn convert(args: &[OsString]) -> Res<i32> {
         }
     }
     let Some(to) = to.filter(|_| !files.is_empty()) else { return Err(help()) };
+    if files.iter().any(|f| crate::cad::tools::is_model(f)) {
+        if !files.iter().all(|f| crate::cad::tools::is_model(f)) {
+            return Err(t("Bilder und 3D-Modelle bitte getrennt umwandeln.", "Please convert images and 3D models separately.").into());
+        }
+        return models(&files, &to, format, o.overwrite);
+    }
     // Ein Ziel mit bekannter Endung, das kein Ordner ist, meint eine Datei.
     let single = files.len() == 1 && !to.is_dir() && encodes().contains(&io::extension(&to).as_str());
     let ext = match (&format, single) {
@@ -238,6 +282,43 @@ fn convert(args: &[OsString]) -> Res<i32> {
                 println!("{} → {}", file_name(f), target.display());
                 notes.iter().for_each(|n| eprintln!("  {n}"));
             }
+            Err(e) => {
+                eprintln!("{e}");
+                bad += 1;
+            }
+        }
+    }
+    Ok(i32::from(bad > 0))
+}
+
+/// Wandelt 3D-Modelle um, etwa in STL für den Druck.
+fn models(files: &[PathBuf], to: &Path, format: Option<String>, overwrite: bool) -> Res<i32> {
+    use crate::cad::tools;
+    let known = tools::writes();
+    let single = files.len() == 1 && !to.is_dir() && known.contains(&io::extension(to).as_str());
+    let ext = match (format, single) {
+        (Some(f), _) => f,
+        (None, true) => io::extension(to),
+        _ => return Err(t("Bitte mit --format ein Zielformat angeben.", "Please give a target format with --format.").into()),
+    };
+    if !single {
+        std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    let mut app = headless();
+    let mut bad = 0;
+    for f in files {
+        let target = if single { to.to_path_buf() } else { to.join(format!("{}.{ext}", f.file_stem().unwrap_or_default().to_string_lossy())) };
+        let done = if target.exists() && !overwrite {
+            Err(format!("{} {}", t("Die Datei gibt es schon:", "The file already exists:"), target.display()))
+        } else {
+            tools::open(&mut app, f).and_then(|_| {
+                let b = app.m().map(|d| tools::encode(d, &ext, &[]));
+                app.cad_drop(app.cad.cur);
+                b.ok_or_else(String::new)?
+            })
+        };
+        match done.and_then(|b| io::write_atomic(&target, &b).map_err(|e| format!("{}: {}", target.display(), lang::msg(e.message(lang::de()))))) {
+            Ok(()) => println!("{} → {}", file_name(f), target.display()),
             Err(e) => {
                 eprintln!("{e}");
                 bad += 1;

@@ -19,6 +19,82 @@ macro_rules! icons {
 }
 
 icons! {
+    StepFirst = "M 6 5 L 6 19 M 18 5 L 9 12 L 18 19 Z";
+    StepBack = "M 15 5 L 8 12 L 15 19";
+    StepNext = "M 9 5 L 16 12 L 9 19";
+    StepLast = "M 18 5 L 18 19 M 6 5 L 15 12 L 6 19 Z";
+    StepPlay = "M 7 4 L 20 12 L 7 20 Z";
+    CadSketch = "M 3 19 L 8 8 L 21 8 L 16 19 Z M 10 4 L 12 14 M 9 15.500 L 14.500 15.500 D 9 15.500 1.200 D 14.500 15.500 1.200";
+    CadExtrude = "M 4 16 L 12 12.500 L 20 16 L 12 19.500 Z M 4 16 L 4 12 M 20 16 L 20 12 M 12 11 L 12 3 M 9 6 L 12 3 L 15 6";
+    CadRevolve = "M 12 2.500 L 12 6 M 12 9 L 12 12 M 12 15 L 12 21.500 M 7 5 L 9 5 L 9 13 L 5 13 M 4 16 C 6 20.500 18 20.500 20 15.500 M 17 16 L 20 15.500 L 21 18.500";
+    CadSweep = "O 6 17.500 3.500 M 6 14 C 6 7 11 5 18 5 M 6 21 C 11 21 9.500 12 18 12 M 18 5 L 18 12";
+    CadLoft = "M 4 20 L 20 20 M 9 4 L 15 4 M 4 20 C 7 14 9 10 9 4 M 20 20 C 17 14 15 10 15 4 M 6.800 13 L 17.200 13";
+    CadBox = "M 12 3 L 20 7.500 L 20 16.500 L 12 21 L 4 16.500 L 4 7.500 Z M 4 7.500 L 12 12 L 20 7.500 M 12 12 L 12 21";
+    CadCylinder = "M 5 6.500 C 5 2.800 19 2.800 19 6.500 C 19 10.200 5 10.200 5 6.500 Z M 5 6.500 L 5 17.500 C 5 21.200 19 21.200 19 17.500 L 19 6.500";
+    CadCone = "M 12 3 L 4.500 17.500 C 4.500 21.200 19.500 21.200 19.500 17.500 Z M 4.500 17.500 C 4.500 14.500 19.500 14.500 19.500 17.500";
+    CadSphere = "O 12 12 8.500 M 3.500 12 C 3.500 15.500 20.500 15.500 20.500 12 M 12 3.500 C 8 7 8 17 12 20.500";
+    CadTorus = "M 3 12 C 3 4.500 21 4.500 21 12 C 21 19.500 3 19.500 3 12 Z M 8 11 C 9 14 15 14 16 11 M 9 12.300 C 10 10.300 14 10.300 15 12.300";
+    CadPrism = "M 8 3.500 L 16 3.500 L 20 6.500 L 16 9.500 L 8 9.500 L 4 6.500 Z M 4 6.500 L 4 17.500 L 8 20.500 L 16 20.500 L 20 17.500 L 20 6.500 M 8 9.500 L 8 20.500 M 16 9.500 L 16 20.500";
+    CadWedge = "M 3 18 L 15 20.500 L 21 16 L 21 6 L 15 9.500 Z M 15 9.500 L 15 20.500 M 3 18 L 10 13.500 L 21 6";
+    CadTube = "O 12 12 8.500 O 12 12 4.500";
+    CadRings = "O 12 12 8.500 O 12 12 4.500";
+    CadRound = "M 4 20 L 4 13 C 4 8 8 4 13 4 L 20 4 D 4 13 1.600 D 13 4 1.600";
+    CadBevel = "M 4 20 L 4 12 L 12 4 L 20 4 D 4 12 1.600 D 12 4 1.600";
+    CadBreak = "M 3 12 L 9 12 M 15 12 L 21 12 M 12 5 L 12 19 D 9 12 1.600 D 15 12 1.600";
+    CadCoil = "M 6 5 C 6 2.500 18 2.500 18 6 C 18 8.500 6 7.500 6 10.500 C 6 13 18 11.500 18 14.500 C 18 17 6 15.500 6 18.500 C 6 21.500 18 21.500 18 19";
+    CadHole = "M 3 9 L 12 4.500 L 21 9 L 12 13.500 Z M 3 9 L 3 15 L 12 19.500 L 21 15 L 21 9 M 8.500 9 C 8.500 7.200 15.500 7.200 15.500 9 C 15.500 10.800 8.500 10.800 8.500 9 Z";
+    CadThread = "M 8 3.500 L 16 3.500 L 16 20.500 L 8 20.500 Z M 6.500 8.500 L 17.500 6 M 6.500 12.500 L 17.500 10 M 6.500 16.500 L 17.500 14 M 6.500 20 L 17.500 18";
+    CadRelief = "M 3 19.500 L 21 19.500 M 3 16 C 6 16 6 9 9 9 C 11 9 11 13 13 13 C 15 13 15 5 17.500 5 C 20 5 19.500 16 21 16";
+    CadFillet = "M 4 20 L 4 13 C 4 8 8 4 13 4 L 20 4 M 4 8 L 4 4 L 8 4";
+    CadChamfer = "M 4 20 L 4 12 L 12 4 L 20 4 M 4 8 L 4 4 L 8 4";
+    CadShell = "M 4 5 L 4 20 L 20 20 L 20 5 M 8 5 L 8 16 L 16 16 L 16 5 M 4 5 L 8 5 M 16 5 L 20 5";
+    CadDraft = "M 8 4 L 16 4 L 20 20 L 4 20 Z M 8 4 L 8 7 M 8 10 L 8 13 M 8 16 L 8 20";
+    CadPush = "M 4 14 L 12 10.500 L 20 14 L 12 17.500 Z M 12 14 L 12 3 M 9.500 5.500 L 12 3 L 14.500 5.500 M 9.500 19 L 12 21.500 L 14.500 19";
+    CadCombine = "O 9 12 6 O 15 12 6 D 12 12 1.600";
+    CadSplit = "M 4 5 L 10 5 L 10 19 L 4 19 Z M 14 5 L 20 5 L 20 19 L 14 19 Z M 12 2.500 L 12 6 M 12 10 L 12 14 M 12 18 L 12 21.500";
+    CadBed = "M 2.500 20 L 21.500 20 M 6 16.500 L 18 16.500 L 18 9.500 L 6 9.500 Z M 12 2.500 L 12 7 M 10 5 L 12 7 L 14 5";
+    CadScale = "M 4 13 L 11 13 L 11 20 L 4 20 Z M 4 9 L 4 4 L 20 4 L 20 20 L 15 20 M 12 12 L 16.500 7.500 M 13 7.500 L 16.500 7.500 L 16.500 11";
+    CadMirror = "M 12 2.500 L 12 6 M 12 10 L 12 14 M 12 18 L 12 21.500 M 9 6 L 9 18 L 3 18 Z M 15 6 L 15 18 L 21 18 Z";
+    CadPatRect = "R 3.500 3.500 6 6 0.500 R 14.500 3.500 6 6 0.500 R 3.500 14.500 6 6 0.500 R 14.500 14.500 6 6 0.500";
+    CadPatCirc = "O 12 5 2.500 O 19 12 2.500 O 12 19 2.500 O 5 12 2.500 D 12 12 1.200";
+    CadPlane = "M 3 20 L 8 14 L 21 14 L 16 20 Z M 3 11 L 8 5 L 21 5 L 16 11 Z";
+    CadPlaneAngle = "M 3 20 L 21 20 M 3 20 L 17 6 M 12 20 C 12 17 11 15 9.500 13.500";
+    CadPlaneMid = "M 4 4.500 L 20 4.500 M 4 19.500 L 20 19.500 M 4 12 L 7 12 M 10.500 12 L 13.500 12 M 17 12 L 20 12";
+    CadAxis = "M 7 17 L 7 3 M 7 17 L 20 17 M 7 17 L 3 21 M 5 5 L 7 3 L 9 5 M 18 15 L 20 17 L 18 19";
+    CadParams = "M 8 4 C 5 4 7 11 4 12 C 7 13 5 20 8 20 M 16 4 C 19 4 17 11 20 12 C 17 13 19 20 16 20 M 10 9.500 L 14 14.500 M 14 9.500 L 10 14.500";
+    CadSection = "M 12 3 L 20 7.500 L 20 16.500 L 12 21 L 4 16.500 L 4 7.500 Z M 12 3 L 12 21 M 12 8 L 7 5.800 M 12 13 L 4 9 M 12 18 L 4 14";
+    CadPrinter = "M 4 3.500 L 20 3.500 L 20 20.500 L 4 20.500 Z M 4 8 L 20 8 M 10 8 L 10 10.500 L 12 12.500 L 14 10.500 L 14 8 M 8 17 L 16 17";
+    CadClash = "R 3.500 3.500 11 11 0.500 R 9.500 9.500 11 11 0.500 M 9.500 14.500 L 14.500 9.500 M 9.500 11.500 L 11.500 9.500 M 12.500 14.500 L 14.500 12.500";
+    CadMesh = "M 12 3 L 21 19 L 3 19 Z M 7.500 11 L 16.500 11 L 12 19 Z";
+    CadFit = "M 3.500 8 L 3.500 3.500 L 8 3.500 M 16 3.500 L 20.500 3.500 L 20.500 8 M 20.500 16 L 20.500 20.500 L 16 20.500 M 8 20.500 L 3.500 20.500 L 3.500 16 M 12 7.500 L 16 9.800 L 16 14.200 L 12 16.500 L 8 14.200 L 8 9.800 Z";
+    CadHome = "M 3 11.500 L 12 4 L 21 11.500 M 5.500 9.500 L 5.500 20 L 18.500 20 L 18.500 9.500 M 10 20 L 10 14 L 14 14 L 14 20";
+    CadTop = "M 5 9 L 19 9 L 19 20 L 5 20 Z M 12 2 L 12 6.500 M 10 4.500 L 12 6.500 L 14 4.500";
+    CadPersp = "M 9 5 L 15 5 L 21 19 L 3 19 Z M 12 5 L 12 19 M 6.500 11 L 17.500 11";
+    CadEdges = "M 12 3 L 20 7.500 L 20 16.500 L 12 21 L 4 16.500 L 4 7.500 Z";
+    CadRectMid = "R 3.500 6 17 12 0.500 M 12 9.500 L 12 14.500 M 9.500 12 L 14.500 12";
+    CadRect3 = "M 3 13 L 14 4 L 21 11 L 10 20 Z D 3 13 1.500 D 14 4 1.500";
+    CadCircle = "O 12 12 8.500 D 12 12 1.400";
+    CadCircle2 = "O 12 12 8 M 4 12 L 20 12 D 4 12 1.600 D 20 12 1.600";
+    CadCircle3 = "O 12 12 8 D 12 4 1.600 D 5 16 1.600 D 19 16 1.600";
+    CadArc = "M 4 18 C 4 3 20 3 20 18 D 4 18 1.700 D 20 18 1.700 D 12 6.800 1.700";
+    CadArcMid = "M 4 18 C 4 3 20 3 20 18 D 12 18 1.700 M 12 18 L 20 18";
+    CadSlot = "M 8 7 L 16 7 C 22.500 7 22.500 17 16 17 L 8 17 C 1.500 17 1.500 7 8 7 Z D 8 12 1.200 D 16 12 1.200";
+    CadPoint = "M 12 5 L 12 9 M 12 15 L 12 19 M 5 12 L 9 12 M 15 12 L 19 12 D 12 12 1.800";
+    CadProject = "M 4 4 L 20 4 M 7 7 L 7 10 M 7 12.500 L 7 15.500 M 17 7 L 17 10 M 17 12.500 L 17 15.500 M 4 19.500 L 20 19.500 D 7 19.500 1.500 D 17 19.500 1.500";
+    CadDim = "M 4 5 L 4 19 M 20 5 L 20 19 M 4 12 L 20 12 M 7 9.500 L 4 12 L 7 14.500 M 17 9.500 L 20 12 L 17 14.500";
+    CadTrim = "O 6 6 2.500 O 6 18 2.500 M 8 7.500 L 20 17 M 8 16.500 L 20 7";
+    CadExtend = "M 3 12 L 11 12 M 13 12 L 15 12 M 16.500 9.500 L 18.500 12 L 16.500 14.500 M 21 4 L 21 20";
+    CadOffset = "M 4 20 L 4 10 C 4 6.500 6.500 4 10 4 L 20 4 M 9 20 L 9 12 C 9 10 10 9 12 9 L 20 9";
+    CadAux = "M 3.500 20.500 L 7 17 M 9 15 L 11 13 M 13 11 L 16 8 M 18 6 L 20.500 3.500";
+    CadHoriz = "M 4 12 L 20 12 M 9 7 L 15 7 D 4 12 1.700 D 20 12 1.700";
+    CadVert = "M 12 4 L 12 20 M 17 9 L 17 15 D 12 4 1.700 D 12 20 1.700";
+    CadSame = "M 4 19 L 11 12 M 13 12 L 20 5 O 12 12 3";
+    CadParallel = "M 5 19 L 13 5 M 11 19 L 19 5";
+    CadPerp = "M 4 19 L 20 19 M 11 19 L 11 4 M 11 14.500 L 15.500 14.500 L 15.500 19";
+    CadTangent = "O 11 13.500 6 M 3 7.500 L 21 7.500";
+    CadEqual = "M 5 9 L 19 9 M 5 15 L 19 15";
+    CadMiddle = "M 3 17 L 21 17 M 12 17 L 8.500 10 L 15.500 10 Z";
+    CadCollinear = "M 3 21 L 9 15 M 15 9 L 21 3 D 11 13 1.300 D 13 11 1.300";
     Move = "M 12 3 L 12 21 M 3 12 L 21 12 M 9.5 5.5 L 12 3 L 14.5 5.5 M 9.5 18.5 L 12 21 L 14.5 18.5 M 5.5 9.5 L 3 12 L 5.5 14.5 M 18.5 9.5 L 21 12 L 18.5 14.5";
     Artboard = "M 7 3 L 7 21 M 17 3 L 17 21 M 3 7 L 21 7 M 3 17 L 21 17";
     ObjectSelect = "M 3.500 8 L 3.500 4 L 7.500 4 M 16.500 4 L 20.500 4 L 20.500 8 M 20.500 16 L 20.500 20 L 16.500 20 M 7.500 20 L 3.500 20 L 3.500 16 O 12 12 4.500";
@@ -76,6 +152,7 @@ icons! {
     Line = "M 4.500 19.500 L 19.500 4.500 D 4.500 19.500 1.600 D 19.500 4.500 1.600";
     Arrow = "M 3.500 9.500 L 12.500 9.500 L 12.500 5 L 20.500 12 L 12.500 19 L 12.500 14.500 L 3.500 14.500 Z";
     Heart = "M 12 20 C 5 15.500 3 12 3 9 C 3 4 10 3 12 7.500 C 14 3 21 4 21 9 C 21 12 19 15.500 12 20 Z";
+    ShapeOwn = "M 12 3 L 14.300 9.200 L 21 9.500 L 15.800 13.600 L 17.600 20 L 12 16.300 L 6.400 20 L 8.200 13.600 L 3 9.500 L 9.700 9.200 Z D 12 12.300 1.600";
     Bubble = "M 6 4 L 18 4 C 20 4 21 5 21 7 L 21 13 C 21 15 20 16 18 16 L 11 16 L 6.500 20.500 L 7 16 L 6 16 C 4 16 3 15 3 13 L 3 7 C 3 5 4 4 6 4 Z";
     Hand = "M 8 12.500 L 8 5.500 C 8 3.800 10.300 3.800 10.300 5.500 L 10.300 11 M 10.300 5 L 10.300 4 C 10.300 2.300 12.700 2.300 12.700 4 L 12.700 11 M 12.700 5 C 12.700 3.400 15.200 3.400 15.200 5 L 15.200 11.500 M 15.200 7 C 15.200 5.500 17.600 5.500 17.600 7 L 17.600 14 C 17.600 18.500 15.500 21 12 21 C 8.500 21 7.300 19 6 16.500 L 4 13 C 3.200 11.300 5.300 10.300 6.300 11.700 L 8 14";
     Zoom = "O 10.500 10.500 6.500 M 15.300 15.300 L 21 21 M 10.500 7.800 L 10.500 13.200 M 7.800 10.500 L 13.200 10.500";
@@ -151,14 +228,83 @@ fn bezier(a: Pos2, b: Pos2, c: Pos2, d: Pos2, out: &mut Vec<Pos2>) {
 
 /// Zeichnet das Symbol mittig in `rect`.
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    draw(p, rect, icon.data(), color, color, 1.0);
+}
+/// Farbige Fassung für den 3D-Bereich. Symbole ohne eigene Farben zeigen Linien in `tone` und Punkte in Orange.
+pub fn paint_color(p: &Painter, rect: Rect, icon: Icon, tone: Color32, fade: f32) {
+    match colored(icon) {
+        Some(d) => draw(p, rect, d, tone, ORANGE, fade),
+        None => draw(p, rect, icon.data(), tone.gamma_multiply(fade), ORANGE.gamma_multiply(fade), fade),
+    }
+}
+const fn rgb(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+pub const BLUE: Color32 = rgb(0x3b8eea);
+pub const GREEN: Color32 = rgb(0x2fb56c);
+pub const ORANGE: Color32 = rgb(0xf5962f);
+pub const VIOLET: Color32 = rgb(0x9b72f2);
+
+/// Farbige Zeichnungen. Zusätzlich zur Kurzschrift oben wählt ein kleiner Buchstabe die Farbe und `W n` die
+/// Strichstärke; `F` füllt hier auch Kreise und Rechtecke.
+fn colored(i: Icon) -> Option<&'static str> {
+    Some(match i {
+        Icon::CadSketch => "g F M 2.5 19.5 L 7 7 L 21.5 7 L 17 19.5 Z p M 7 16 L 11 10.5 L 16.5 14 D 7 16 1.5 D 11 10.5 1.5 D 16.5 14 1.5",
+        Icon::Pencil => "o F M 3.5 20.5 L 5 15 L 9 19 Z y F M 5 15 L 16 4 L 20 8 L 9 19 Z g W 2 M 13 20.5 L 21 20.5",
+        Icon::CadExtrude => "l F M 12 10 L 21 14 L 12 18 L 3 14 Z b F M 3 14 L 12 18 L 12 22 L 3 18 Z n F M 21 14 L 12 18 L 12 22 L 21 18 Z o W 2.2 M 12 14 L 12 2.5 M 8 6.5 L 12 2.5 L 16 6.5",
+        Icon::CadPush => "o F M 12 7.5 L 21 11.5 L 12 15.5 L 3 11.5 Z b F M 3 11.5 L 12 15.5 L 12 22 L 3 18 Z n F M 21 11.5 L 12 15.5 L 12 22 L 21 18 Z o W 2.2 M 12 9 L 12 2 M 8.5 5 L 12 2 L 15.5 5 p W 1.6 M 12 9.500 L 12 13.500 M 9.900 11.700 L 12 13.500 L 14.100 11.700",
+        Icon::CadRevolve => "b F M 4 9.5 L 20 9.5 C 20 19.5 4 19.5 4 9.5 Z l F M 4 9.5 C 4 6 20 6 20 9.5 C 20 13 4 13 4 9.5 Z o W 2 M 12 1.5 L 12 4.5 M 12 6.5 L 12 9.5 M 4.5 18.5 C 8 22.5 16 22.5 19.5 18.5 M 15.5 18.5 L 19.5 18.5 L 19.5 22",
+        Icon::CadSweep => "b W 7 M 6 19 C 6 10 10 7 19 7 l F O 6 19 3.5 o W 1.8 M 6 19 C 6 10 10 7 21 7",
+        Icon::CadLoft => "b F M 3 19 L 8.5 5 L 15.5 5 L 21 19 C 21 22 3 22 3 19 Z l F M 8.5 5 C 8.5 3 15.5 3 15.5 5 C 15.5 7 8.5 7 8.5 5 Z o W 1.8 M 5.8 12 C 6 14.2 18 14.2 18.2 12",
+        Icon::CadBox => "l F M 12 2.5 L 20.5 7 L 12 11.5 L 3.5 7 Z b F M 3.5 7 L 12 11.5 L 12 21.5 L 3.5 17 Z n F M 20.5 7 L 12 11.5 L 12 21.5 L 20.5 17 Z",
+        Icon::CadCylinder => "b F M 5 6.5 L 19 6.5 L 19 17.5 C 19 21.2 5 21.2 5 17.5 Z n F M 14 8 L 19 6.5 L 19 17.5 C 19 19 17 20 14 20.2 Z l F M 5 6.5 C 5 2.8 19 2.8 19 6.5 C 19 10.2 5 10.2 5 6.5 Z",
+        Icon::CadTube => "b F M 5 6.5 L 19 6.5 L 19 17.5 C 19 21.2 5 21.2 5 17.5 Z n F M 14 8 L 19 6.5 L 19 17.5 C 19 19 17 20 14 20.2 Z l F M 5 6.5 C 5 2.8 19 2.8 19 6.5 C 19 10.2 5 10.2 5 6.5 Z d F M 8.5 6.5 C 8.5 4.6 15.5 4.6 15.5 6.5 C 15.5 8.4 8.5 8.4 8.5 6.5 Z",
+        Icon::CadCone => "b F M 12 2.5 L 19.5 17.5 C 19.5 21.2 4.5 21.2 4.5 17.5 Z n F M 12 2.5 L 19.5 17.5 C 19.5 19 17.5 20 14.5 20.2 Z l F M 12 2.5 L 8 19.8 C 6 19.5 4.5 18.8 4.5 17.5 Z",
+        Icon::CadSphere => "n F O 12 12 9.3 b F O 11 11 8 l F O 9 8.500 3.6",
+        Icon::CadTorus => "b W 6.5 M 12 6.5 C 2.5 6.5 2.5 17.5 12 17.5 C 21.5 17.5 21.5 6.5 12 6.5 l W 1.8 M 5 10 C 7 6.200 17 6.200 19 10",
+        Icon::CadPrism => "l F M 8 3 L 16 3 L 20.5 6.5 L 16 10 L 8 10 L 3.5 6.5 Z b F M 8 10 L 16 10 L 16 21 L 8 21 Z n F M 16 10 L 20.5 6.5 L 20.5 17.5 L 16 21 Z b F M 3.5 6.5 L 8 10 L 8 21 L 3.5 17.5 Z n M 8 10 L 8 21",
+        Icon::CadWedge => "l F M 3 18 L 9 13 L 21 5 L 15 9.5 Z b F M 3 18 L 15 9.5 L 15 21 Z n F M 15 9.5 L 21 5 L 21 16 L 15 21 Z",
+        Icon::CadCoil => "b W 2.6 M 6 5 C 6 2.5 18 2.5 18 6 C 18 8.5 6 7.5 6 10.5 C 6 13 18 11.5 18 14.5 C 18 17 6 15.5 6 18.5 C 6 21.5 18 21.5 18 19",
+        Icon::CadHole => "l F M 3 9 L 12 4.5 L 21 9 L 12 13.5 Z b F M 3 9 L 12 13.5 L 12 20 L 3 15.5 Z n F M 21 9 L 12 13.5 L 12 20 L 21 15.5 Z d F M 8 9 C 8 6.8 16 6.8 16 9 C 16 11.2 8 11.2 8 9 Z o M 8 9 C 8 6.8 16 6.8 16 9 C 16 11.2 8 11.2 8 9 Z",
+        Icon::CadThread => "b F M 7.5 3 L 16.5 3 L 16.5 21 L 7.5 21 Z o W 2 M 5.5 8.5 L 18.5 5.5 M 5.5 13 L 18.5 10 M 5.5 17.5 L 18.5 14.5",
+        Icon::CadRelief => "b F R 3 18 18 3.500 0.5 l W 2.4 M 3 16 C 6 16 6 8.500 9 8.500 C 11 8.500 11 12.500 13 12.500 C 15 12.500 15 4.500 17.5 4.500 C 20 4.500 19.5 16 21 16",
+        Icon::CadFillet => "b F M 3.5 21 L 3.5 17 C 3.5 8.5 8.5 3.5 17 3.5 L 21 3.5 L 21 21 Z o W 3 M 3.5 17 C 3.5 8.5 8.5 3.5 17 3.5 m W 1.4 M 3 8 L 3 3 L 8 3",
+        Icon::CadChamfer => "b F M 3.5 21 L 3.5 15 L 15 3.5 L 21 3.5 L 21 21 Z o W 3 M 3.5 15 L 15 3.5 m W 1.4 M 3 8 L 3 3 L 8 3",
+        Icon::CadShell => "b F R 3 5 4.500 16.500 0.5 b F R 16.500 5 4.500 16.500 0.5 n F R 3 17 18 4.500 0.5 o W 2 M 12 2.500 L 12 13.500 M 8.900 10.500 L 12 13.500 L 15.100 10.500",
+        Icon::CadDraft => "b F M 9 4 L 16 4 L 20.5 20.5 L 4 20.5 Z o W 2.6 M 9 4 L 4 20.5 p W 1.4 M 9 7 L 9 10 M 9 12.5 L 9 15.5",
+        Icon::CadCombine => "b F O 8.700 12 6.600 l F O 15.300 12 6.600 o F M 12 6.300 C 16.300 9 16.300 15 12 17.700 C 7.700 15 7.700 9 12 6.300 Z",
+        Icon::CadSplit => "b F R 2.500 5 7 14 0.5 l F R 14.500 5 7 14 0.5 o W 2 M 12 2.5 L 12 6 M 12 10 L 12 14 M 12 18 L 12 21.5",
+        Icon::Move => "b W 2 M 12 3 L 12 21 M 3 12 L 21 12 o W 2 M 9.5 5.5 L 12 3 L 14.5 5.5 M 9.5 18.5 L 12 21 L 14.5 18.5 M 5.5 9.5 L 3 12 L 5.5 14.5 M 18.5 9.5 L 21 12 L 18.5 14.5",
+        Icon::CadBed => "g F R 2.5 19 19 2.5 0.8 b F R 6 10 12 8 0.5 o W 2 M 12 1.5 L 12 7.5 M 9 4.8 L 12 7.5 L 15 4.8",
+        Icon::CadScale => "b F R 3 12.5 8.5 8.500 0.5 m M 3.5 9 L 3.5 3.5 L 20.5 3.5 L 20.5 20.5 L 15 20.5 o W 2 M 12.5 11.5 L 17 7 M 12.5 7 L 17 7 L 17 11.5",
+        Icon::CadMirror => "b F M 9.5 5 L 9.5 19 L 2.5 19 Z l F M 14.5 5 L 14.5 19 L 21.5 19 Z o W 1.8 M 12 2.5 L 12 6 M 12 10 L 12 14 M 12 18 L 12 21.5",
+        Icon::CadPatRect => "b F R 3 3 7.500 7.500 1 l F R 13.500 3 7.500 7.500 1 l F R 3 13.500 7.500 7.500 1 l F R 13.500 13.500 7.500 7.500 1",
+        Icon::CadPatCirc => "b F O 12 5 3 l F O 19 12 3 l F O 12 19 3 l F O 5 12 3 o F O 12 12 1.600",
+        Icon::Trash => "r W 1.8 M 4 6.500 L 20 6.500 M 9 6 L 9 3.500 L 15 3.500 L 15 6 r F M 5.5 8.500 L 18.5 8.500 L 17.5 21 L 6.5 21 Z p W 1.4 M 10 11.500 L 10 18 M 14 11.500 L 14 18",
+        Icon::CadPlane => "m M 3 20 L 8 14 L 21 14 L 16 20 Z o F M 3 11 L 8 4.500 L 21.5 4.500 L 16.5 11 Z",
+        Icon::CadPlaneAngle => "m W 1.8 M 3 20 L 21 20 o W 2.8 M 3 20 L 17 5 b W 1.6 M 12.5 20 C 12.5 17 11.5 15 9.5 13",
+        Icon::CadPlaneMid => "b W 2 M 4 4.5 L 20 4.5 M 4 19.5 L 20 19.5 o W 2.6 M 4 12 L 20 12",
+        Icon::CadAxis => "r W 2 M 7 17 L 20.500 17 M 18 14.5 L 20.500 17 L 18 19.5 g M 7 17 L 2.500 21.5 b M 7 17 L 7 3 M 4.5 5.5 L 7 3 L 9.5 5.5",
+        Icon::CadParams => "v W 2 M 8 4 C 5 4 7 11 4 12 C 7 13 5 20 8 20 M 16 4 C 19 4 17 11 20 12 C 17 13 19 20 16 20 o M 9.700 9 L 14.300 15 M 14.300 9 L 9.700 15",
+        Icon::Ruler => "y F M 2.500 16.500 L 16.500 2.500 L 21.500 7.500 L 7.500 21.500 Z d W 1.5 M 6 13 L 8 15 M 9.300 9.700 L 12 12.400 M 12.600 6.400 L 14.600 8.400",
+        Icon::CadSection => "n F M 12 2.5 L 20.5 7 L 20.5 17 L 12 21.5 Z o F M 12 2.5 L 12 21.5 L 3.5 17 L 3.5 7 Z p W 1.3 M 12 8 L 6.5 5.6 M 12 13 L 3.5 9.2 M 12 18 L 3.5 14.2",
+        Icon::CadPrinter => "b W 2 M 4 3.5 L 20 3.5 L 20 20.5 L 4 20.5 Z M 4 7.5 L 20 7.5 o F M 9.5 7.5 L 14.5 7.5 L 14.5 10 L 12 12.8 L 9.5 10 Z g F R 7.5 15 9 3.5 0.4",
+        Icon::CadClash => "b F R 3 3 12 12 0.8 l F R 9 9 12 12 0.8 r F R 9 9 6 6 0.2",
+        Icon::CadMesh => "l F M 12 2.5 L 16.8 11 L 7.2 11 Z b F M 7.2 11 L 12 19.500 L 2.4 19.500 Z n F M 16.8 11 L 21.6 19.500 L 12 19.500 Z o F M 7.2 11 L 16.8 11 L 12 19.500 Z",
+        Icon::Image => "b F R 3 4.500 18 15 1.500 y F O 8 9 1.900 g F M 4.500 18 L 9.500 12 L 14 18 Z g F M 10.500 18 L 15.500 10.500 L 20 18 Z",
+        _ => return None,
+    })
+}
+fn draw(p: &Painter, rect: Rect, data: &str, line: Color32, dot: Color32, fade: f32) {
+    let (mut color, mut dot) = (line, dot);
     let side = rect.width().min(rect.height());
     let k = side / 24.0;
     let o = rect.center() - vec2(12.0, 12.0) * k;
-    let stroke = Stroke::new((1.6 * k).clamp(1.0, 2.6), color);
-    let mut it = icon.data().split_ascii_whitespace();
+    let mut stroke = Stroke::new((1.6 * k).clamp(1.0, 2.6), color);
+    let mut it = data.split_ascii_whitespace();
     let mut pts: Vec<Pos2> = vec![];
     let mut fill = false;
-    let flush = |pts: &mut Vec<Pos2>| {
+    let flush = |pts: &mut Vec<Pos2>, stroke: Stroke| {
         if pts.len() > 1 {
             p.line(std::mem::take(pts), stroke);
         }
@@ -172,7 +318,7 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         };
         match cmd {
             "M" => {
-                flush(&mut pts);
+                flush(&mut pts, stroke);
                 pts.push(pt(&mut n));
             }
             "L" => pts.push(pt(&mut n)),
@@ -192,26 +338,57 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 fill = false;
             }
             "O" => {
-                flush(&mut pts);
+                flush(&mut pts, stroke);
                 let c = pt(&mut n);
-                p.circle_stroke(c, n() * k, stroke);
+                if std::mem::take(&mut fill) { p.circle_filled(c, n() * k, color) } else { p.circle_stroke(c, n() * k, stroke) };
             }
             "D" => {
-                flush(&mut pts);
+                flush(&mut pts, stroke);
                 let c = pt(&mut n);
-                p.circle_filled(c, (n() * k).max(0.8), color);
+                p.circle_filled(c, (n() * k).max(0.8), dot);
             }
             "R" => {
-                flush(&mut pts);
+                flush(&mut pts, stroke);
                 let a = pt(&mut n);
                 let (w, h, r) = (n() * k, n() * k, n() * k);
-                p.rect_stroke(Rect::from_min_size(a, vec2(w, h)), r, stroke, StrokeKind::Middle);
+                let b = Rect::from_min_size(a, vec2(w, h));
+                if std::mem::take(&mut fill) { p.rect_filled(b, r, color) } else { p.rect_stroke(b, r, stroke, StrokeKind::Middle) };
             }
             "F" => fill = true,
-            _ => debug_assert!(false, "Symbol {icon:?}: {cmd}"),
+            "W" => {
+                flush(&mut pts, stroke);
+                stroke.width = (n() * k).max(1.0);
+            }
+            c => {
+                flush(&mut pts, stroke);
+                let Some(c) = shade(c) else {
+                    debug_assert!(false, "Symbol: {cmd}");
+                    continue;
+                };
+                color = c.gamma_multiply(fade);
+                (dot, stroke.color) = (color, color);
+            }
         }
     }
-    flush(&mut pts);
+    flush(&mut pts, stroke);
+}
+
+/// Farben der bunten Symbole.
+fn shade(c: &str) -> Option<Color32> {
+    Some(match c {
+        "b" => BLUE,
+        "l" => rgb(0x86c5ff),
+        "n" => rgb(0x2063b4),
+        "d" => rgb(0x17304f),
+        "g" => GREEN,
+        "o" => ORANGE,
+        "y" => rgb(0xf4c542),
+        "r" => rgb(0xe5534b),
+        "v" => VIOLET,
+        "p" => Color32::WHITE,
+        "m" => crate::theme::tk().muted,
+        _ => return None,
+    })
 }
 
 /// Das Logo aus acht Bildpunkten.
@@ -233,7 +410,7 @@ mod tests {
     fn icons_are_well_formed() {
         for i in Icon::ALL {
             let mut need = 0;
-            for tok in i.data().split_ascii_whitespace() {
+            for tok in i.data().split_ascii_whitespace().chain(colored(*i).unwrap_or_default().split_ascii_whitespace()) {
                 match tok.parse::<f32>() {
                     Ok(v) => {
                         assert!((0.0..=24.0).contains(&v), "{i:?} verlässt das Raster: {v}");
@@ -247,6 +424,8 @@ mod tests {
                             "O" | "D" => 3,
                             "R" => 5,
                             "Z" | "F" => 0,
+                            "W" => 1,
+                            c if shade(c).is_some() => 0,
                             _ => panic!("{i:?}: {tok}"),
                         };
                     }

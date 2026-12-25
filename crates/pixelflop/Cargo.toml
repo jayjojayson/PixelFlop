@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 pixelflop-core.workspace = true
+pixelflop-cad.workspace = true
 pixelflop-update.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,6 +26,8 @@ directories = "6"
 sys-locale = "0.3"
 ureq = "3.6"
 rhai = { version = "1.27", default-features = false, features = ["std"] }
+spellbook = "0.4.2"
+getrandom = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30", default-features = false }

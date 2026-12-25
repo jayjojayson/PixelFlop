@@ -1,0 +1,19 @@
+[package]
+name = "pixelflop-cad"
+description = "3D-Kern von PixelFlop: Skizzen, Volumenkörper, Verlauf, Austausch mit dem 3D-Druck"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pixelflop-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon = "1.12"
+manifold-rust = { version = "0.19", features = ["parallel"] }
+resvg = "0.51"
+roxmltree = "0.21"

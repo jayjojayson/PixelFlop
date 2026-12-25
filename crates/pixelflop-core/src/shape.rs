@@ -155,9 +155,9 @@ pub fn map_subs(subs: &mut [SubPath], f: &dyn Fn([f32; 2]) -> [f32; 2]) {
     }
 }
 
-type Rings = Vec<Vec<[f32; 2]>>;
+pub(crate) type Rings = Vec<Vec<[f32; 2]>>;
 /// Kurven in feine Geradenzüge auflösen.
-fn rings(subs: &[SubPath], tol: f32) -> Rings {
+pub(crate) fn rings(subs: &[SubPath], tol: f32) -> Rings {
     let mut out = vec![];
     for s in subs {
         let n = s.anchors.len();

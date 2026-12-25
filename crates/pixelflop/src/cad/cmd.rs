@@ -1,0 +1,405 @@
+//! Befehle des 3D-Bereichs mit Namen, Symbol und Taste, dazu Menü und Werkzeugleiste.
+
+use super::Mode;
+use crate::app::App;
+use crate::commands::{Cmd, keys_text, menu_item};
+use crate::icons::{self, Icon};
+use crate::lang::{Lang, lang, t};
+use crate::more::Extra;
+use crate::theme::{Theme, tk};
+use crate::widgets::{primary, vline};
+use eframe::egui::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Group {
+    Sketch,
+    Create,
+    Modify,
+    Build,
+    Check,
+    Insert,
+    Output,
+    View,
+    /// Nur beim Skizzieren.
+    Draw,
+    Change,
+    Rule,
+}
+impl Group {
+    pub const MENUS: [Group; 8] = [Group::Sketch, Group::Create, Group::Modify, Group::Build, Group::Check, Group::Insert, Group::Output, Group::View];
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Sketch => t("Skizze", "Sketch"),
+            Group::Create => t("Erstellen", "Create"),
+            Group::Modify => t("Ändern", "Modify"),
+            Group::Build => t("Konstruktion", "Construct"),
+            Group::Check => t("Prüfen", "Inspect"),
+            Group::Insert => t("Einfügen", "Insert"),
+            Group::Output => t("Ausgabe", "Output"),
+            Group::View => t("Ansicht", "View"),
+            Group::Draw => t("Zeichnen", "Draw"),
+            Group::Change => t("Bearbeiten", "Edit"),
+            Group::Rule => t("Bedingungen", "Constraints"),
+        }
+    }
+}
+
+macro_rules! cads {
+    ($($name:ident $group:ident $icon:ident $key:literal $simple:literal $de:literal $en:literal $tde:literal $ten:literal;)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+        pub enum CadCmd { $($name),* }
+        impl CadCmd {
+            pub const ALL: &'static [CadCmd] = &[$(CadCmd::$name),*];
+            pub fn name(self) -> &'static str { match self { $(CadCmd::$name => t($de, $en)),* } }
+            pub fn tip(self) -> &'static str { match self { $(CadCmd::$name => t($tde, $ten)),* } }
+            pub fn icon(self) -> Icon { match self { $(CadCmd::$name => Icon::$icon),* } }
+            pub fn group(self) -> Group { match self { $(CadCmd::$name => Group::$group),* } }
+            /// Taste ohne Umschalttasten; ein `+` davor steht für die Umschalttaste.
+            pub fn key(self) -> &'static str { match self { $(CadCmd::$name => $key),* } }
+            /// Gehört der Befehl zur Anzeige „Einfach“?
+            pub fn simple(self) -> bool { match self { $(CadCmd::$name => $simple),* } }
+        }
+    };
+}
+cads! {
+    Sketch Sketch CadSketch "S" true "Skizze erstellen" "Create Sketch" "Auf einer Ebene oder ebenen Fläche zeichnen" "Draw on a plane or a flat face";
+    EditSketch Sketch Pencil "" true "Skizze bearbeiten" "Edit Sketch" "Die gewählte oder letzte Skizze öffnen" "Open the selected or the last sketch";
+    Extrude Create CadExtrude "E" true "Extrudieren" "Extrude" "Ein Profil in die Höhe ziehen oder damit ausschneiden" "Pull a profile into a body or cut with it";
+    Revolve Create CadRevolve "" true "Drehen" "Revolve" "Ein Profil um eine Achse drehen" "Spin a profile around an axis";
+    Sweep Create CadSweep "" false "Führen" "Sweep" "Ein Profil an einem Weg entlangziehen" "Pull a profile along a path";
+    Loft Create CadLoft "" false "Übergang" "Loft" "Mehrere Profile weich verbinden" "Blend several profiles into one body";
+    Box Create CadBox "" true "Quader" "Box" "Quader auf eine Ebene oder Fläche setzen" "Place a box on a plane or face";
+    Cylinder Create CadCylinder "" true "Zylinder" "Cylinder" "Zylinder auf eine Ebene oder Fläche setzen" "Place a cylinder on a plane or face";
+    Cone Create CadCone "" false "Kegel" "Cone" "Kegel oder Kegelstumpf" "Cone or truncated cone";
+    Sphere Create CadSphere "" true "Kugel" "Sphere" "Kugel um einen Punkt" "Sphere around a point";
+    Torus Create CadTorus "" false "Ring" "Torus" "Ring mit rundem Querschnitt" "Ring with a round section";
+    Prism Create CadPrism "" false "Vieleck-Säule" "Prism" "Säule mit gleichmäßigem Vieleck, etwa eine Mutter" "Column with a regular polygon, such as a nut";
+    Wedge Create CadWedge "" false "Keil" "Wedge" "Rampe mit rechtem Winkel" "Ramp with a right angle";
+    Tube Create CadTube "" false "Rohr" "Tube" "Hohler Zylinder" "Hollow cylinder";
+    Coil Create CadCoil "" false "Spirale" "Coil" "Feder oder Wendel" "Spring or helix";
+    Hole Create CadHole "H" true "Bohrung" "Hole" "Löcher mit Senkung oder Gewinde bohren" "Drill holes with countersink or thread";
+    Thread Create CadThread "" false "Gewinde" "Thread" "Gewinde auf einen runden Bolzen schneiden" "Cut a thread onto a round rod";
+    Relief Create CadRelief "" false "Relief aus Bild" "Relief from Image" "Helligkeit eines Bildes in Höhe umsetzen" "Turn the brightness of an image into height";
+    Fillet Modify CadFillet "F" true "Verrunden" "Fillet" "Kanten abrunden" "Round edges";
+    Chamfer Modify CadChamfer "" true "Fase" "Chamfer" "Kanten abschrägen" "Bevel edges";
+    Shell Modify CadShell "" true "Aushöhlen" "Shell" "Körper hohl machen, gewählte Flächen bleiben offen" "Hollow a body, chosen faces stay open";
+    Draft Modify CadDraft "" false "Formschräge" "Draft" "Flächen gegen eine Ebene neigen" "Tilt faces against a plane";
+    PushPull Modify CadPush "Q" true "Drücken/Ziehen" "Press/Pull" "Flächen nach außen oder innen schieben" "Move faces outward or inward";
+    Combine Modify CadCombine "" true "Kombinieren" "Combine" "Körper verbinden, abziehen oder schneiden" "Join, subtract or intersect bodies";
+    Split Modify CadSplit "" false "Teilen" "Split" "Körper an einer Ebene trennen" "Cut bodies apart at a plane";
+    Move Modify Move "M" true "Verschieben und drehen" "Move and Rotate" "Körper bewegen, drehen oder kopieren" "Move, rotate or copy bodies";
+    LayFlat Modify CadBed "" true "Auf Druckbett legen" "Lay on Print Bed" "Gewählte Fläche nach unten auf die Grundebene legen" "Put the chosen face down on the ground plane";
+    Scale Modify CadScale "" false "Skalieren" "Scale" "Körper vergrößern oder verkleinern" "Enlarge or shrink bodies";
+    Mirror Modify CadMirror "" false "Spiegeln" "Mirror" "Körper oder Schritte an einer Ebene spiegeln" "Mirror bodies or steps at a plane";
+    PatRect Modify CadPatRect "" false "Rechteckmuster" "Rectangular Pattern" "In Reihen wiederholen" "Repeat in rows";
+    PatCirc Modify CadPatCirc "" false "Kreismuster" "Circular Pattern" "Um eine Achse wiederholen" "Repeat around an axis";
+    Remove Modify Trash "" true "Körper entfernen" "Remove Body" "Gewählte Körper weglassen" "Leave out the chosen bodies";
+    PlaneOffset Build CadPlane "" false "Ebene mit Abstand" "Offset Plane" "Parallel zu einer Ebene oder Fläche" "Parallel to a plane or face";
+    PlaneAngle Build CadPlaneAngle "" false "Ebene mit Winkel" "Angled Plane" "Um eine Achse oder Kante geneigt" "Tilted around an axis or edge";
+    PlaneMid Build CadPlaneMid "" false "Mittelebene" "Midplane" "Genau zwischen zwei Ebenen" "Exactly between two planes";
+    Axis Build CadAxis "" false "Achse" "Axis" "Aus einer Kante oder runden Fläche" "From an edge or a round face";
+    Params Build CadParams "" false "Parameter" "Parameters" "Benannte Maße, die sich in jedem Feld verwenden lassen" "Named dimensions usable in every field";
+    Measure Check Ruler "I" true "Messen" "Measure" "Abstände, Winkel, Längen und Flächen" "Distances, angles, lengths and areas";
+    Section Check CadSection "" false "Schnitt" "Section View" "Körper aufgeschnitten zeigen" "Show bodies cut open";
+    PrintCheck Check CadPrinter "" true "Druckprüfung" "Print Check" "Überhänge, Wandstärke und Bauraum prüfen" "Check overhangs, wall thickness and build volume";
+    Clash Check CadClash "" false "Überschneidungen" "Interference" "Körper finden, die ineinander stecken" "Find bodies that overlap";
+    ImportMesh Insert CadMesh "" true "STL, 3MF oder OBJ" "STL, 3MF or OBJ" "Fertiges Netz als Körper einlesen" "Read a finished mesh as a body";
+    ImportLines Insert Curve "" false "SVG oder DXF als Skizze" "SVG or DXF as Sketch" "Linien einer Zeichnung übernehmen" "Take over the lines of a drawing";
+    Canvas Insert Image "" false "Bildvorlage" "Reference Image" "Ein Bild zum Nachzeichnen auf eine Ebene legen" "Put an image on a plane to trace it";
+    ExportStl Output CadPrinter "" true "STL für den 3D-Druck" "STL for 3D Printing" "Sichtbare oder gewählte Körper als STL sichern" "Save visible or selected bodies as STL";
+    Export3mf Output CadPrinter "" true "3MF für den 3D-Druck" "3MF for 3D Printing" "Mit Namen, Farben und Maßeinheit" "With names, colors and units";
+    ExportObj Output CadMesh "" false "OBJ" "OBJ" "Netz für andere 3D-Programme" "Mesh for other 3D programs";
+    ExportPly Output CadMesh "" false "PLY mit Farben" "PLY with Colors" "Netz mit den Farben der Körper" "Mesh with the colors of the bodies";
+    ExportSketch Output Curve "" false "Skizze als DXF oder SVG" "Sketch as DXF or SVG" "Für Laser, Fräse oder Plotter" "For laser cutters, mills or plotters";
+    ToImage Output Image "" true "Ansicht als Bild" "View as Image" "Die Ansicht in der Bildbearbeitung öffnen" "Open the view in the image editor";
+    Play View StepPlay "" true "Aufbau abspielen" "Play Construction" "Zeigt, wie das Modell Schritt für Schritt entsteht" "Shows how the model is built step by step";
+    Fit View CadFit "" true "Alles zeigen" "Show All" "Ansicht passend zoomen" "Zoom to fit";
+    Home View CadHome "" true "Ausgangsansicht" "Home View" "Schräg von vorn auf alles" "At an angle from the front";
+    Top View CadTop "" true "Von oben" "From Above" "Senkrecht nach unten schauen" "Look straight down";
+    Front View CadTop "" true "Von vorn" "From the Front" "Auf die Vorderseite schauen" "Look at the front";
+    Side View CadTop "" true "Von rechts" "From the Right" "Auf die rechte Seite schauen" "Look at the right side";
+    LookAt View Eye "" false "Auf Fläche schauen" "Look at Face" "Senkrecht auf die gewählte Fläche" "Straight at the selected face";
+    Persp View CadPersp "" false "Perspektive" "Perspective" "Perspektivisch oder parallel darstellen" "Perspective or parallel projection";
+    Edges View CadEdges "" false "Kanten zeigen" "Show Edges" "Körperkanten nachzeichnen" "Draw the edges of bodies";
+    Wire View CadMesh "" false "Drahtgitter" "Wireframe" "Nur Kanten, ohne Flächen" "Edges only, no faces";
+    Origin View CadAxis "" false "Grundebenen zeigen" "Show Origin Planes" "Die drei Grundebenen einblenden" "Show the three origin planes";
+    DrawSelect Draw PathSelect "V" true "Auswählen" "Select" "Punkte und Linien wählen und ziehen" "Select and drag points and lines";
+    DrawLine Draw Line "L" true "Linie" "Line" "Linienzug, Doppelklick oder Esc beendet ihn" "Connected lines, double-click or Esc ends them";
+    DrawRect Draw Rect "R" true "Rechteck" "Rectangle" "Über zwei Ecken" "From two corners";
+    DrawRectMid Draw CadRectMid "" true "Rechteck aus der Mitte" "Center Rectangle" "Mitte und Ecke" "Center and corner";
+    DrawRect3 Draw CadRect3 "" false "Gedrehtes Rechteck" "Rotated Rectangle" "Grundseite und Höhe" "Base side and height";
+    DrawCircle Draw CadCircle "C" true "Kreis" "Circle" "Mitte und Radius" "Center and radius";
+    DrawCircle2 Draw CadCircle2 "" false "Kreis über Durchmesser" "Two-Point Circle" "Zwei gegenüberliegende Punkte" "Two opposite points";
+    DrawCircle3 Draw CadCircle3 "" false "Kreis durch drei Punkte" "Three-Point Circle" "Drei Punkte auf dem Rand" "Three points on the rim";
+    DrawArc Draw CadArc "A" true "Bogen durch drei Punkte" "Three-Point Arc" "Anfang, Ende und ein Punkt darauf" "Start, end and a point on it";
+    DrawArcMid Draw CadArcMid "" false "Bogen um Mitte" "Center Arc" "Mitte, Anfang und Ende" "Center, start and end";
+    DrawPolygon Draw Polygon "" true "Vieleck" "Polygon" "Gleichmäßiges Vieleck um eine Mitte" "Regular polygon around a center";
+    DrawSlot Draw CadSlot "" true "Langloch" "Slot" "Zwei Mitten und Breite" "Two centers and a width";
+    DrawEllipse Draw Ellipse "" false "Ellipse" "Ellipse" "Mitte, lange Achse, Breite" "Center, long axis, width";
+    DrawSpline Draw Curve "" false "Weiche Kurve" "Spline" "Durch beliebig viele Punkte, Doppelklick beendet" "Through any number of points, double-click ends it";
+    DrawPoint Draw CadPoint "" false "Punkt" "Point" "Etwa für Bohrungen" "For holes, for example";
+    DrawText Draw Text "T" true "Text" "Text" "Schrift als Profil zum Extrudieren" "Lettering as a profile to extrude";
+    Project Draw CadProject "P" false "Kante übernehmen" "Project Edge" "Körperkanten in die Skizze übertragen" "Copy body edges into the sketch";
+    Dim Change CadDim "D" true "Bemaßen" "Dimension" "Linie, Kreis oder zwei Punkte anklicken und Maß eingeben" "Click a line, a circle or two points and enter the size";
+    Trim Change CadTrim "X" true "Stutzen" "Trim" "Linienstück bis zur nächsten Kreuzung entfernen" "Remove a piece up to the next crossing";
+    Extend Change CadExtend "" false "Verlängern" "Extend" "Linie bis zur nächsten Kurve verlängern" "Lengthen a line to the next curve";
+    Break Change CadBreak "" false "Auftrennen" "Break" "Kurve an einer Stelle teilen" "Split a curve at a point";
+    Round Change CadRound "" true "Ecke verrunden" "Fillet Corner" "Zwei Linien mit einem Bogen verbinden" "Join two lines with an arc";
+    Bevel Change CadBevel "" false "Ecke abschrägen" "Chamfer Corner" "Ecke gerade abschneiden" "Cut a corner straight";
+    Offset Change CadOffset "O" true "Versetzen" "Offset" "Linienzug in gleichem Abstand kopieren" "Copy a chain at an even distance";
+    Flip Change CadMirror "" false "Spiegeln an Linie" "Mirror at Line" "Auswahl an der zuletzt gewählten Linie spiegeln" "Mirror the selection at the line picked last";
+    Aux Change CadAux "" true "Hilfslinie" "Construction Line" "Zwischen Profil- und Hilfslinie wechseln" "Switch between profile and construction line";
+    RuleFlat Rule CadHoriz "" true "Waagerecht oder senkrecht" "Horizontal or Vertical" "Linie oder zwei Punkte ausrichten" "Align a line or two points";
+    RuleSame Rule CadSame "" true "Zusammenlegen" "Coincident" "Punkte verbinden oder auf eine Kurve setzen" "Join points or put them on a curve";
+    RuleParallel Rule CadParallel "" false "Parallel" "Parallel" "Zwei Linien gleich ausrichten" "Give two lines the same direction";
+    RulePerp Rule CadPerp "" false "Rechtwinklig" "Perpendicular" "Zwei Linien im rechten Winkel" "Two lines at a right angle";
+    RuleTangent Rule CadTangent "" false "Tangential" "Tangent" "Linie und Kreis berühren sich ohne Knick" "Line and circle touch without a kink";
+    RuleEqual Rule CadEqual "" true "Gleich groß" "Equal" "Gleiche Länge oder gleicher Radius" "Same length or same radius";
+    RuleMiddle Rule CadMiddle "" false "Mittelpunkt" "Midpoint" "Punkt in die Mitte einer Linie" "Point at the middle of a line";
+    RuleConc Rule CadRings "" false "Gemeinsame Mitte" "Concentric" "Zwei Kreise um denselben Punkt" "Two circles around the same point";
+    RuleCol Rule CadCollinear "" false "In einer Flucht" "Collinear" "Zwei Linien auf derselben Geraden" "Two lines on the same straight line";
+    RuleSym Rule CadMirror "" false "Symmetrisch" "Symmetric" "Zwei Punkte zu einer Linie" "Two points about a line";
+    RuleFix Rule Lock "" true "Festhalten" "Fix" "Punkt an seiner Stelle halten" "Keep a point in place";
+}
+
+impl Group {
+    /// Grundfarbe der Werkzeugsymbole.
+    fn tone(self) -> Color32 {
+        match self {
+            Group::Sketch | Group::Draw | Group::Output => icons::GREEN,
+            Group::Build | Group::Check => icons::ORANGE,
+            Group::Insert | Group::Rule => icons::VIOLET,
+            Group::Create | Group::Modify | Group::Change | Group::View => icons::BLUE,
+        }
+    }
+}
+impl CadCmd {
+    /// Zeichnet das farbige Symbol.
+    pub fn paint(self, p: &Painter, r: Rect, fade: f32) {
+        icons::paint_color(p, r, self.icon(), self.group().tone(), fade);
+    }
+    /// Knopf mit farbigem Symbol.
+    fn button(self, ui: &mut Ui, on: bool) -> Response {
+        let k = tk();
+        let (r, x) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+        let able = ui.is_enabled();
+        x.widget_info(|| WidgetInfo::selected(Role::Button, able, on, self.name()));
+        if on || x.hovered() && able {
+            ui.painter().rect_filled(r, k.rad(0.9), if on { k.soft } else { k.panel3 });
+        }
+        if on {
+            ui.painter().rect_stroke(r, k.rad(0.9), Stroke::new(1.0, k.accent), StrokeKind::Inside);
+        }
+        self.paint(ui.painter(), r.shrink(4.0), if able { 1.0 } else { 0.4 });
+        x
+    }
+    pub fn shortcut(self) -> Option<Key> {
+        Key::from_name(self.key()).filter(|_| !self.key().is_empty())
+    }
+    pub fn draws(self) -> bool {
+        matches!(self.group(), Group::Draw | Group::Change | Group::Rule)
+    }
+    fn hover(self) -> impl FnOnce(&mut Ui) {
+        move |ui| {
+            let k = self.key();
+            ui.label(RichText::new(if k.is_empty() { self.name().into() } else { format!("{} ({k})", self.name()) }).strong());
+            ui.label(RichText::new(self.tip()).size(11.5).color(tk().muted));
+        }
+    }
+}
+
+/// Werkzeuge der Leiste; was nicht hier steht, liegt im Aufklappmenü der Gruppe.
+const MAIN: &[CadCmd] = {
+    use CadCmd::*;
+    &[
+        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, PatRect, PlaneOffset, Params, Measure, Section, PrintCheck, ImportMesh, ExportStl, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
+        DrawPolygon, DrawSlot, DrawText, Dim, Trim, Offset, Round, Aux, RuleFlat, RuleSame, RuleParallel, RulePerp, RuleTangent, RuleEqual,
+    ]
+};
+
+impl App {
+    pub fn cad_shows(&self, c: CadCmd) -> bool {
+        !self.set.simple || c.simple()
+    }
+    fn cad_marked(&self, c: CadCmd) -> Option<bool> {
+        let d = self.m()?;
+        Some(match c {
+            CadCmd::Persp => d.cam.persp,
+            CadCmd::Edges => d.edges,
+            CadCmd::Wire => d.wire,
+            CadCmd::Origin => d.origin,
+            CadCmd::Section => d.section.is_some(),
+            CadCmd::PrintCheck => d.check.is_some(),
+            CadCmd::Measure => matches!(d.mode, Mode::Measure(_)),
+            CadCmd::Play => d.play.is_some(),
+            CadCmd::Sketch => matches!(d.mode, Mode::Place),
+            c if c.draws() => match &d.mode {
+                Mode::Sketch(s) => s.tool == c,
+                _ => false,
+            },
+            _ => return None,
+        })
+    }
+
+    /// Leiste unter dem Menü: Gruppen mit den wichtigsten Befehlen und einem Aufklappmenü für den Rest.
+    pub fn cad_ribbon(&mut self, ui: &mut Ui) {
+        let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
+        let groups: &[Group] = if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Build, Group::Check, Group::Insert, Group::Output] };
+        let mut go = None;
+        let k = tk();
+        if sketching {
+            if primary(ui, t("Skizze fertig", "Finish Sketch")).clicked() {
+                self.sketch_done(true);
+                return;
+            }
+            if ui.button(t("Verwerfen", "Discard")).clicked() {
+                self.sketch_done(false);
+                return;
+            }
+            vline(ui);
+        }
+        let list: Vec<(Group, Vec<CadCmd>)> = groups.iter().map(|g| (*g, CadCmd::ALL.iter().copied().filter(|c| c.group() == *g && self.cad_shows(*c)).collect())).collect();
+        // Wird es eng, zeigen die hinteren Gruppen nur noch ihr Menü.
+        let label = |ui: &Ui, g: Group| ui.painter().layout_no_wrap(g.name().into(), FontId::proportional(11.5), Color32::PLACEHOLDER);
+        let mut need: f32 = list.iter().map(|(g, all)| label(ui, *g).size().x + 38.0 + 30.0 * all.iter().filter(|c| MAIN.contains(c)).count() as f32).sum();
+        let mut full = list.len();
+        while full > 0 && need > ui.available_width() {
+            full -= 1;
+            need -= 30.0 * list[full].1.iter().filter(|c| MAIN.contains(c)).count() as f32;
+        }
+        for (i, (g, all)) in list.iter().enumerate() {
+            if i > 0 {
+                vline(ui);
+            }
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for c in all.iter().filter(|c| i < full && MAIN.contains(c)) {
+                let on = self.cad_marked(*c) == Some(true);
+                if c.button(ui, on).on_hover_ui(c.hover()).clicked() {
+                    go = Some(*c);
+                }
+            }
+            let rest: Vec<CadCmd> = all.iter().copied().filter(|c| !MAIN.contains(c)).collect();
+            if rest.is_empty() && i < full {
+                continue;
+            }
+            let text = label(ui, *g);
+            let (r, b) = ui.allocate_exact_size(vec2(text.size().x + 20.0, 26.0), Sense::click());
+            b.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} …", g.name())));
+            let col = if b.hovered() { k.text } else { k.muted };
+            ui.painter().galley_with_override_text_color(pos2(r.min.x + 4.0, r.center().y - text.size().y / 2.0), text, col);
+            super::panels::fold(ui.painter(), pos2(r.max.x - 8.0, r.center().y), true, col);
+            Popup::menu(&b).show(|ui| {
+                ui.set_min_width(210.0);
+                for c in all {
+                    self.cad_item(ui, *c, &mut go);
+                }
+            });
+        }
+        if let Some(c) = go {
+            self.cad_run(c);
+        }
+    }
+    fn cad_item(&self, ui: &mut Ui, c: CadCmd, go: &mut Option<CadCmd>) {
+        let k = tk();
+        let on = self.cad_marked(c) == Some(true);
+        let (r, s) = ui.allocate_exact_size(vec2(ui.available_width().max(230.0), 26.0), Sense::click());
+        s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, c.name()));
+        if s.hovered() || on {
+            ui.painter().rect_filled(r, k.rad(0.6), if on { k.soft } else { k.panel3 });
+        }
+        c.paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(15.0, 0.0), Vec2::splat(18.0)), 1.0);
+        ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, c.name(), FontId::proportional(12.5), k.text);
+        ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, c.key(), FontId::proportional(11.5), k.muted);
+        if s.on_hover_text(c.tip()).clicked() {
+            *go = Some(c);
+            ui.close();
+        }
+    }
+
+    pub fn cad_menu(&mut self, ui: &mut Ui) {
+        use Cmd::*;
+        let (mut go, mut act) = (None, None);
+        let has = self.m().is_some();
+        MenuBar::new().ui(ui, |ui| {
+            ui.menu_button(t("Datei", "File"), |ui| {
+                ui.set_min_width(230.0);
+                for (n, c) in [(t("Neues 3D-Modell", "New 3D Model"), X(Extra::NewModel)), (t("Neues Bild …", "New Image…"), New)] {
+                    menu_item(ui, c, n.into(), has, None, &mut go);
+                }
+                menu_item(ui, Open, Open.name(), has, None, &mut go);
+                ui.add_enabled_ui(!self.set.recent.is_empty(), |ui| {
+                    ui.menu_button(t("Zuletzt verwendet", "Open Recent"), |ui| {
+                        for (i, p) in self.set.recent.iter().enumerate() {
+                            if ui.add(Button::new(crate::files::file_name(p)).wrap_mode(TextWrapMode::Extend)).clicked() {
+                                go = Some(Recent(i));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                for c in [Save, SaveAs] {
+                    menu_item(ui, c, c.name(), has || !c.needs_doc(), None, &mut go);
+                }
+                for g in [Group::Insert, Group::Output] {
+                    ui.add_enabled_ui(has, |ui| {
+                        ui.menu_button(g.name(), |ui| CadCmd::ALL.iter().filter(|c| c.group() == g && self.cad_shows(**c)).for_each(|c| self.cad_item(ui, *c, &mut act)));
+                    });
+                }
+                ui.separator();
+                for c in [Close, Quit] {
+                    menu_item(ui, c, c.name(), has, None, &mut go);
+                }
+            });
+            ui.menu_button(t("Bearbeiten", "Edit"), |ui| {
+                ui.set_min_width(230.0);
+                for c in [Undo, Redo, Clear] {
+                    menu_item(ui, c, if c == Clear { t("Löschen", "Delete").into() } else { c.name() }, has, None, &mut go);
+                }
+                ui.separator();
+                for c in [X(Extra::Assistant), Palette, Prefs] {
+                    menu_item(ui, c, c.name(), true, None, &mut go);
+                }
+            });
+            for g in Group::MENUS.into_iter().filter(|g| !matches!(g, Group::Insert | Group::Output)) {
+                ui.add_enabled_ui(has, |ui| {
+                    ui.menu_button(g.name(), |ui| {
+                        CadCmd::ALL.iter().filter(|c| c.group() == g && self.cad_shows(**c)).for_each(|c| self.cad_item(ui, *c, &mut act));
+                        if g == Group::View {
+                            ui.separator();
+                            for c in [ZoomIn, ZoomOut, HidePanels, Fullscreen, X(Extra::Simple), X(Extra::Expert)] {
+                                let mark = match c {
+                                    X(Extra::Simple) => Some(self.set.simple),
+                                    X(Extra::Expert) => Some(!self.set.simple),
+                                    _ => None,
+                                };
+                                menu_item(ui, c, c.name(), true, mark, &mut go);
+                            }
+                            ui.menu_button(t("Theme", "Theme"), |ui| Theme::ALL.into_iter().for_each(|x| menu_item(ui, SetTheme(x), x.name().into(), true, Some(self.set.theme == x), &mut go)));
+                            ui.menu_button(t("Sprache", "Language"), |ui| Lang::ALL.into_iter().for_each(|x| menu_item(ui, Language(x), x.name().into(), true, Some(lang() == x), &mut go)));
+                        }
+                    });
+                });
+            }
+            ui.menu_button(t("Hilfe", "Help"), |ui| {
+                ui.set_min_width(200.0);
+                for c in [Palette, CheckUpdate, Website, About] {
+                    menu_item(ui, c, c.name(), true, None, &mut go);
+                }
+                ui.separator();
+                ui.label(RichText::new(nav_text()).size(11.5).color(tk().muted));
+            });
+        });
+        if let Some(c) = go {
+            self.run(c);
+        }
+        if let Some(c) = act {
+            self.cad_run(c);
+        }
+    }
+}
+/// Kurze Erklärung der Mausbedienung.
+pub fn nav_text() -> String {
+    let alt = keys_text(Modifiers::ALT, Key::A).trim_end_matches('A').trim_end_matches('+').to_string();
+    t("Drehen: rechte Maustaste oder {} + ziehen\nVerschieben: mittlere Maustaste oder Leertaste + ziehen\nZoomen: Mausrad oder zwei Finger", "Orbit: right mouse button or {} + drag\nPan: middle mouse button or Space + drag\nZoom: mouse wheel or two fingers").replace("{}", &alt)
+}

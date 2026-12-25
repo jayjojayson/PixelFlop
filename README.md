@@ -2,18 +2,36 @@
 
 # PixelFlop
 
-Bildbearbeitung mit Ebenen als eigenständiges Programm für macOS, Windows und Linux, geschrieben in Rust.
-Menüs, Werkzeuge und Tastenkürzel liegen dort, wo man sie aus der Bildbearbeitung kennt.
+Bilder bearbeiten und 3D-Teile zeichnen, in einem eigenständigen Programm für macOS, Windows und Linux, geschrieben in Rust.
+Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederzeit zwischen „Bild“ und „3D“ wechseln.
 
-![PixelFlop im Theme Dark](docs/bilder/dark.jpg)
+## Bildbearbeitung
+
+![Bildbearbeitung im Theme Dark](docs/bilder/dark.jpg)
 
 - Ebenen, Masken, 16 Einstellungsebenen, Ebenenstile, Smartobjekte, Formen und Text
-- 59 Werkzeuge und 123 Filter mit Vorschau im Bild, Anzeige „Einfach“ oder „Experte“
+- Text auf Pfaden und in Formen, Zeichen- und Absatzformate, Glyphen, Suchen und Ersetzen, Rechtschreibprüfung
+- 60 Werkzeuge und 123 Filter mit Vorschau im Bild
 - RAW-Entwicklung, Panorama, HDR, Korrekturpinsel und Auswahl von Motiv, Himmel und Schärfe
 - Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
 - RGB, CMYK, Lab und Graustufen, bis 32 Bit je Kanal, Farbprofile und Farbproof
-- Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden, Skripte, Kommandozeile und MCP-Server
+- Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden
+
+## 3D-Zeichnen
+
+![3D-Bereich im Theme Dark](docs/bilder/3d.jpg)
+
+- Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
+- Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
+- Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht
+- Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker, liest STL, 3MF, OBJ, SVG und DXF
+- Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
+
+## In beiden Bereichen
+
 - Assistent mit lokalem oder Online-Modell nach Wahl (Ollama, LM Studio, OpenRouter, ChatGPT, Gemini, Claude)
+- Skripte, Kommandozeile und MCP-Server, auf Wunsch auch für eine KI im eigenen Netzwerk
+- Anzeige „Einfach“ oder „Experte“
 - Fünf Themes: Dark, Light, Lite, Lite Dark und Modern
 - Eigene Farben, Schrift und Maße für die Oberfläche
 - Deutsch, Englisch, Französisch und Spanisch

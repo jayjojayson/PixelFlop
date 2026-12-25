@@ -40,10 +40,10 @@ Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
-de.Associate=.pixelflop-Dateien mit PixelFlop öffnen
-en.Associate=Open .pixelflop files with PixelFlop
-fr.Associate=Ouvrir les fichiers .pixelflop avec PixelFlop
-es.Associate=Abrir los archivos .pixelflop con PixelFlop
+de.Associate=PixelFlop-Dateien (.pixelflop, .pixelflop3d) mit PixelFlop öffnen
+en.Associate=Open PixelFlop files (.pixelflop, .pixelflop3d) with PixelFlop
+fr.Associate=Ouvrir les fichiers PixelFlop (.pixelflop, .pixelflop3d) avec PixelFlop
+es.Associate=Abrir los archivos de PixelFlop (.pixelflop, .pixelflop3d) con PixelFlop
 de.Project=PixelFlop-Projekt
 en.Project=PixelFlop Project
 fr.Project=Projet PixelFlop
@@ -69,6 +69,7 @@ Name: "{autodesktop}\PixelFlop"; Filename: "{app}\pixelflop.exe"; Tasks: desktop
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\.pixelflop"; ValueType: string; ValueData: "PixelFlop.Project"; Flags: uninsdeletevalue; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\.pixelflop3d"; ValueType: string; ValueData: "PixelFlop.Project"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\PixelFlop.Project"; ValueType: string; ValueData: "{cm:Project}"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\PixelFlop.Project\DefaultIcon"; ValueType: string; ValueData: "{app}\pixelflop.exe,0"; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\PixelFlop.Project\shell\open\command"; ValueType: string; ValueData: """{app}\pixelflop.exe"" ""%1"""; Tasks: associate

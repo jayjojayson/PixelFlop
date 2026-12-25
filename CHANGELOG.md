@@ -3,6 +3,33 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.4] – 2026-12-24
+
+### Neu
+- **3D-Zeichnen:** Der Startbildschirm fragt, ob du ein Bild bearbeiten oder ein 3D-Teil zeichnen möchtest. Oben links lässt sich jederzeit wechseln.
+  - Skizzen auf Ebenen und Flächen zeichnen, mit Maßen und Bedingungen festlegen und extrudieren, drehen, führen oder verbinden.
+  - Grundkörper, Bohrungen, Gewinde, Verrunden, Fase, Aushöhlen, Formschräge, Kombinieren, Teilen und Muster.
+  - Zeitleiste mit allen Schritten und Parameter mit Formeln: Eine geänderte Zahl baut das Teil neu auf.
+  - Messen, Schnitt, Überschneidungen und eine Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht.
+  - Speichern als STL, 3MF, OBJ und PLY, Lesen von STL, 3MF, OBJ, SVG und DXF, eigenes Format `.pixelflop3d`.
+  - Die Zeitleiste spielt den Aufbau auf Knopfdruck wie einen Film ab, von der ersten Skizze bis zum letzten Schritt.
+  - Farbige Werkzeugsymbole und schwebende, einklappbare Boxen für Browser, Eigenschaften und Parameter über der Zeichenfläche.
+  - Bilder als Relief oder Vorlage in den 3D-Bereich, Ansichten zurück in die Bildbearbeitung.
+  - Assistent, MCP-Server, Skripte und Kommandozeile können Teile bauen, prüfen und umwandeln.
+- **MCP über das Netzwerk:** Eine KI auf einem anderen Rechner oder in einer virtuellen Maschine kann im offenen Fenster mitarbeiten. Einschalten unter Einstellungen › KI, mit wählbarem Port, eigenem Schlüssel und Nachfrage vor Dateizugriffen.
+- **Text auf Pfad und in Formen:** Mit dem Textwerkzeug auf einen Pfad klicken oder den Befehl im Menü „Text“ wählen.
+- **Zeichen und Absatz:** Grundlinie, Breite, Höhe, hoch- und tiefgestellt, Unterschneidung, OpenType-Merkmale, Einzüge und Abstände je Absatz.
+- **Formate:** Zeichen- und Absatzformate anlegen und anpassen, alle Texte mit dem Format folgen.
+- **Glyphen**, **Suchen und Ersetzen** über alle Textebenen und **Rechtschreibprüfung** mit Hunspell-Wörterbüchern.
+- **Fehlende Schriften** meldet PixelFlop beim Öffnen und ersetzt sie auf Wunsch.
+- **Formen:** Paneel mit 36 fertigen Formen, eigene Formen sichern, Auswahl in Form umwandeln.
+- Punkttext in Absatztext umwandeln und zurück, Ebenen als CSS oder SVG kopieren.
+
+### Behoben
+- MCP-Aufrufe liefen nicht weiter, solange das Fenster ausgeblendet oder verdeckt war.
+- Automatischer Testlauf auf GitHub: Unter Windows scheiterte die Prüfung der Übersetzungen an anderen Zeilenenden.
+- Release-Ablauf: Windows- und Linux-Pakete hängen am Release, auch wenn GitHub noch keinen freien Mac hat. Das DMG kommt dann nach.
+
 ## [0.2.3] – 2026-12-24
 
 ### Neu

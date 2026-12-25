@@ -2,6 +2,7 @@
 
 use crate::actions::{BatchSetup, Step, note, silent};
 use crate::app::App;
+use crate::cad::cmd::CadCmd;
 use crate::commands::{Cmd, Modify};
 use crate::doc::Grey;
 use crate::files::Backup;
@@ -870,6 +871,15 @@ impl App {
                 }
                 self.apply_live(l.op, name);
             }
+            Dialog::Unsaved { uid, after } if self.cad.docs.iter().any(|d| d.uid == uid) => {
+                let Some(i) = self.cad.docs.iter().position(|d| d.uid == uid) else { return };
+                if self.cad_save(i, false) {
+                    if matches!(after, After::One) {
+                        self.cad_drop(i);
+                    }
+                    self.close_next(after);
+                }
+            }
             Dialog::Unsaved { uid, after } => {
                 let Some(i) = self.docs.iter().position(|d| d.uid == uid) else { return };
                 if self.save(i, false) {
@@ -1404,7 +1414,7 @@ impl App {
                 crate::print::Go::Close => End::Cancel,
             },
             Dialog::Unsaved { uid, after } => {
-                let n = self.docs.iter().find(|d| d.uid == *uid).map_or_else(String::new, |d| d.title.clone());
+                let n = self.docs.iter().find(|d| d.uid == *uid).map(|d| &d.title).or(self.cad.docs.iter().find(|d| d.uid == *uid).map(|d| &d.title)).cloned().unwrap_or_default();
                 ui.label(t("„{}“ hat ungesicherte Änderungen. Ohne Speichern gehen sie verloren.", "“{}” has unsaved changes. They will be lost if you don't save.").replace("{}", &n));
                 let mut e = End::Open;
                 ui.add_space(12.0);
@@ -1419,6 +1429,8 @@ impl App {
                         let (uid, after) = (*uid, *after);
                         if let Some(i) = self.docs.iter().position(|d| d.uid == uid) {
                             self.drop_doc(i);
+                        } else if let Some(i) = self.cad.docs.iter().position(|d| d.uid == uid) {
+                            self.cad_drop(i);
                         }
                         e = End::Cancel;
                         self.next = Some(after);
@@ -1431,7 +1443,7 @@ impl App {
                 e
             }
             Dialog::Recovery { files, dirs } => {
-                ui.label(t("PixelFlop wurde beim letzten Mal nicht regulär beendet. Diese Bilder wurden automatisch gesichert:", "PixelFlop did not quit normally last time. These images were backed up automatically:"));
+                ui.label(t("PixelFlop wurde beim letzten Mal nicht regulär beendet. Diese Arbeiten wurden automatisch gesichert:", "PixelFlop did not quit normally last time. This work was backed up automatically:"));
                 for f in files.iter() {
                     ui.label(RichText::new(format!("•  {}", f.title)).font(semibold(12.5)));
                 }
@@ -1597,8 +1609,10 @@ impl App {
         enum Hit {
             C(Cmd),
             T(Tool),
+            M(CadCmd),
         }
-        let has = self.d().is_some();
+        let cad = self.m().is_some();
+        let has = self.d().is_some() && !cad;
         let words: Vec<String> = q.to_lowercase().split_whitespace().map(Into::into).collect();
         let good = |n: &str| {
             let n = n.to_lowercase();
@@ -1606,11 +1620,19 @@ impl App {
         };
         let first = words.first().cloned().unwrap_or_default();
         let mut list: Vec<(bool, String, String, Hit)> = vec![];
-        for x in Tool::ALL.iter().filter(|x| self.shows_tool(**x)) {
+        if cad {
+            for c in self.cad_found() {
+                list.push((false, c.name().into(), c.key().into(), Hit::M(c)));
+            }
+        }
+        for x in Tool::ALL.iter().filter(|x| !cad && self.shows_tool(**x)) {
             list.push((false, x.name().into(), x.key().into(), Hit::T(*x)));
         }
         for c in Cmd::all() {
-            if self.shows(c) && (has || !c.needs_doc()) {
+            if cad && c.pictures() {
+                continue;
+            }
+            if self.shows(c) && (has || !c.needs_doc() || cad && matches!(c, Cmd::Save | Cmd::SaveAs | Cmd::Close | Cmd::Undo | Cmd::Redo)) {
                 // Im Menü steht das Theme unter „Theme“, hier braucht der Name den Zusammenhang.
                 let n = if let Cmd::SetTheme(x) = c { format!("Theme {}", x.name()) } else { c.name() };
                 list.push((false, n, c.shortcut_text(), Hit::C(c)));
@@ -1645,8 +1667,13 @@ impl App {
                 if i == *sel && (up || down) {
                     s.scroll_to_me(None);
                 }
-                if let Hit::T(x) = hit {
-                    icons::paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), Vec2::splat(16.0)), x.icon(), k.accent2);
+                let icon = match hit {
+                    Hit::T(x) => Some(x.icon()),
+                    Hit::M(c) => Some(c.icon()),
+                    Hit::C(_) => None,
+                };
+                if let Some(i) = icon {
+                    icons::paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), Vec2::splat(16.0)), i, k.accent2);
                 }
                 ui.painter().text(r.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), k.text);
                 ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, key, FontId::proportional(12.0), k.muted);
@@ -1662,6 +1689,7 @@ impl App {
             match h.3 {
                 Hit::C(c) => self.run(c),
                 Hit::T(x) => self.set_tool(x),
+                Hit::M(c) => self.cad_run(c),
             }
             // Ein vom Befehl geöffneter Dialog bleibt bestehen.
             return End::Cancel;

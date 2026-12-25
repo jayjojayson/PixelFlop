@@ -1,7 +1,7 @@
 //! Skripte: wiederholbare Abläufe mit Bedingungen und Schleifen, in der kleinen Sprache Rhai.
 //!
 //! Skripte benutzen dieselben Werkzeuge wie MCP-Clients. Dateien erreichen sie nur über
-//! `open_image`, `place_image`, `save_image` und `files`.
+//! `open_image`, `place_image`, `save_image`, `open_model`, `save_model` und `files`.
 
 use crate::app::App;
 use crate::bridge::{Poster, STOPPED, Stop};
@@ -22,6 +22,9 @@ type Out2 = Result<Dynamic, Box<EvalAltResult>>;
 /// Ein offenes Bild im Skript.
 #[derive(Clone, Copy, PartialEq)]
 struct Img(u64);
+/// Ein offenes 3D-Modell im Skript.
+#[derive(Clone, Copy, PartialEq)]
+struct Mdl(u64);
 
 pub fn folder() -> Option<PathBuf> {
     dirs().map(|d| d.config.join("scripts"))
@@ -90,6 +93,9 @@ fn to_json(v: &Dynamic) -> Res<Value> {
     if let Some(i) = v.clone().try_cast::<Img>() {
         return Ok(i.0.into());
     }
+    if let Some(i) = v.clone().try_cast::<Mdl>() {
+        return Ok(i.0.into());
+    }
     if let Ok(a) = v.as_array_ref() {
         return a.iter().map(to_json).collect();
     }
@@ -147,9 +153,26 @@ pub fn run(code: &str, args: Vec<String>, p: Poster, stop: &Stop, say: impl Fn(S
     e.register_fn("==", |a: Img, b: Img| a == b);
     e.register_fn("!=", |a: Img, b: Img| a != b);
     e.register_fn("to_string", |a: &mut Img| format!("Image {}", a.0));
-    for (name, wants_doc) in mcp::tool_names().filter(|t| t.0 != "view_image") {
-        // Werkzeuge, die ein Bild ergeben, geben es zurück; die übrigen das, was sie berichten.
-        let back = move |v: Value| if wants_doc && name != "describe_image" && v["document"].is_number() || matches!(name, "open_image" | "new_image") { img(&v) } else { from_json(&v) };
+    let mdl = |v: &Value| v["model"].as_u64().map_or(Dynamic::UNIT, |d| Dynamic::from(Mdl(d)));
+    e.register_type_with_name::<Mdl>("Model");
+    e.register_fn("==", |a: Mdl, b: Mdl| a == b);
+    e.register_fn("!=", |a: Mdl, b: Mdl| a != b);
+    e.register_fn("to_string", |a: &mut Mdl| format!("Model {}", a.0));
+    for (name, wants) in mcp::tool_names().filter(|t| !matches!(t.0, "view_image" | "view_model")) {
+        // Werkzeuge, die ein Bild oder Modell ergeben, geben es zurück; die übrigen das, was sie berichten.
+        let wants_doc = wants == Some("document");
+        let reports = matches!(name, "describe_image" | "describe_model" | "check_model");
+        let back = move |v: Value| {
+            if reports {
+                from_json(&v)
+            } else if v["model"].is_number() {
+                mdl(&v)
+            } else if v["document"].is_number() {
+                img(&v)
+            } else {
+                from_json(&v)
+            }
+        };
         let c = call.clone();
         e.register_fn(name, move |m: Map| -> Out2 { c(name, &m).map(back).map_err(oops) });
         if wants_doc {
@@ -160,6 +183,14 @@ pub fn run(code: &str, args: Vec<String>, p: Poster, stop: &Stop, say: impl Fn(S
             });
             let c = call.clone();
             e.register_fn(name, move |i: &mut Img| -> Out2 { c(name, &Map::from([("document".into(), Dynamic::from(i.0 as i64))])).map(back).map_err(oops) });
+        } else if wants.is_some() {
+            let c = call.clone();
+            e.register_fn(name, move |i: &mut Mdl, mut m: Map| -> Out2 {
+                m.insert("model".into(), Dynamic::from(i.0 as i64));
+                c(name, &m).map(back).map_err(oops)
+            });
+            let c = call.clone();
+            e.register_fn(name, move |i: &mut Mdl| -> Out2 { c(name, &Map::from([("model".into(), Dynamic::from(i.0 as i64))])).map(back).map_err(oops) });
         }
     }
     let c = call.clone();
@@ -184,6 +215,21 @@ pub fn run(code: &str, args: Vec<String>, p: Poster, stop: &Stop, say: impl Fn(S
         let c = call.clone();
         e.register_get(key, move |i: &mut Img| -> Out2 { c("describe_image", &Map::from([("document".into(), Dynamic::from(i.0 as i64))])).map(|v| from_json(&v[key])).map_err(oops) });
     }
+    for key in ["name", "size", "parameters", "steps", "bodies"] {
+        let c = call.clone();
+        e.register_get(key, move |i: &mut Mdl| -> Out2 { c("describe_model", &Map::from([("model".into(), Dynamic::from(i.0 as i64))])).map(|v| from_json(&v[key])).map_err(oops) });
+    }
+    let c = call.clone();
+    e.register_fn("models", move || -> Out2 {
+        let v = c("list_models", &Map::new()).map_err(oops)?;
+        Ok(v["models"].as_array().into_iter().flatten().map(mdl).collect::<Vec<_>>().into())
+    });
+    let c = call.clone();
+    e.register_fn("current_model", move || -> Out2 {
+        let v = c("list_models", &Map::new()).map_err(oops)?;
+        let i = v["models"].as_array().and_then(|a| a.iter().find(|i| i["current"] == true));
+        i.map(mdl).ok_or_else(|| oops(t("Es ist kein 3D-Modell geöffnet.", "No 3D model is open.")))
+    });
     e.register_fn("files", |dir: &str| -> Out2 {
         let d = std::fs::read_dir(dir).map_err(|e| oops(format!("{dir}: {e}")))?;
         let mut v: Vec<String> = d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path().to_string_lossy().into_owned()).collect();
@@ -213,7 +259,7 @@ pub fn run_headless(app: &mut App, code: String, args: Vec<String>) -> Res<()> {
 }
 
 /// Eine Zeile der Befehlszeile im Programm: Werkzeug, Menübefehl, Filter oder Korrektur mit `name=wert`.
-pub fn console(line: &str, doc: Option<u64>) -> Res<(String, Value)> {
+pub fn console(line: &str, doc: Option<u64>, model: Option<u64>) -> Res<(String, Value)> {
     let w = words(line)?;
     let (head, rest) = w.split_first().ok_or("")?;
     let mut args = serde_json::Map::new();
@@ -224,8 +270,10 @@ pub fn console(line: &str, doc: Option<u64>) -> Res<(String, Value)> {
     }
     let need = || doc.ok_or_else(|| t("Es ist kein Bild geöffnet.", "No image is open.").to_string());
     if let Some((name, wants)) = mcp::tool_names().find(|t| t.0.eq_ignore_ascii_case(head)) {
-        if wants && !args.contains_key("document") {
-            args.insert("document".into(), need()?.into());
+        match wants {
+            Some("model") if !args.contains_key("model") => _ = args.insert("model".into(), model.ok_or_else(|| t("Es ist kein 3D-Modell geöffnet.", "No 3D model is open.").to_string())?.into()),
+            Some("document") if !args.contains_key("document") => _ = args.insert("document".into(), need()?.into()),
+            _ => {}
         }
         return Ok((name.into(), args.into()));
     }
@@ -241,7 +289,7 @@ pub fn console(line: &str, doc: Option<u64>) -> Res<(String, Value)> {
     }
     Err(format!("{} {head}", t("Diesen Befehl gibt es nicht:", "There is no such command:")))
 }
-/// Trennt an Leerzeichen; Anführungszeichen und eckige Klammern halten zusammen.
+/// Trennt an Leerzeichen; Anführungszeichen und Klammern halten zusammen.
 pub fn words(s: &str) -> Res<Vec<String>> {
     let (mut v, mut w, mut quote, mut deep, mut any) = (vec![], String::new(), None, 0, false);
     for c in s.chars() {
@@ -288,10 +336,10 @@ mod tests {
     fn lines_become_calls() {
         assert_eq!(words(r#"a b="c d" e=[1, 2] """#).unwrap(), ["a", "b=c d", "e=[1, 2]", ""]);
         assert!(words("a \"b").is_err());
-        assert_eq!(console("add_text text='Hallo Welt' x=5 y=6.5", Some(3)), Ok(("add_text".into(), json!({"text": "Hallo Welt", "x": 5, "y": 6.5, "document": 3}))));
-        assert_eq!(console("fliph", Some(1)).unwrap().0, "run_command");
-        assert_eq!(console("gaussian Radius=4", Some(1)).unwrap().1["values"]["Radius"], 4);
-        assert_eq!(console("brightnesscontrast contrast=20", Some(1)).unwrap().0, "add_adjustment");
-        assert!(console("fliph", None).is_err() && console("gibtsnicht", Some(1)).is_err());
+        assert_eq!(console("add_text text='Hallo Welt' x=5 y=6.5", Some(3), None), Ok(("add_text".into(), json!({"text": "Hallo Welt", "x": 5, "y": 6.5, "document": 3}))));
+        assert_eq!(console("fliph", Some(1), None).unwrap().0, "run_command");
+        assert_eq!(console("gaussian Radius=4", Some(1), None).unwrap().1["values"]["Radius"], 4);
+        assert_eq!(console("brightnesscontrast contrast=20", Some(1), None).unwrap().0, "add_adjustment");
+        assert!(console("fliph", None, None).is_err() && console("gibtsnicht", Some(1), None).is_err());
     }
 }

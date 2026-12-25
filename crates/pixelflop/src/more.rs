@@ -108,6 +108,23 @@ extras! {
     Sky, true, "Himmel auswählen", "Select Sky";
     Focus, true, "Fokusbereich auswählen", "Select Focus Area";
     Hair, true, "Haare und Fransen verfeinern", "Refine Hair and Fringes";
+    Styles, false, "Zeichen- und Absatzformate", "Character and Paragraph Styles";
+    Glyphs, false, "Glyphen", "Glyphs";
+    FindText, false, "Text suchen und ersetzen …", "Find and Replace Text…";
+    Spelling, false, "Rechtschreibung prüfen …", "Check Spelling…";
+    OnPath, false, "Text auf Pfad", "Type on Path";
+    InShape, false, "Text in Form", "Type in Shape";
+    Unflow, true, "Von Pfad oder Form lösen", "Release from Path or Shape";
+    ToPoint, true, "In Punkttext umwandeln", "Convert to Point Text";
+    ToBox, true, "In Absatztext umwandeln", "Convert to Paragraph Text";
+    FixFonts, false, "Fehlende Schriften ersetzen …", "Replace Missing Fonts…";
+    SelShape, true, "Auswahl in Form umwandeln", "Convert Selection to Shape";
+    KeepShape, false, "Als eigene Form speichern …", "Save as Custom Shape…";
+    CopyCss, false, "Als CSS kopieren", "Copy as CSS";
+    CopySvg, false, "Als SVG kopieren", "Copy as SVG";
+    NewModel, false, "Neues 3D-Modell", "New 3D Model";
+    ToRelief, false, "Als 3D-Relief", "As 3D Relief";
+    ToCanvas, false, "Als Vorlage im 3D-Bereich", "As Reference in the 3D Area";
     MakeImage, false, "Bild erzeugen …", "Generate Image…";
     MakeFill, false, "Auswahl mit Beschreibung füllen …", "Fill Selection from Description…";
     MakeChange, false, "Bild nach Beschreibung ändern …", "Change Image from Description…";
@@ -133,11 +150,11 @@ impl Extra {
     }
     /// Lässt laufende Modi in Ruhe.
     pub fn quiet(self) -> bool {
-        matches!(self, Extra::FitLayer | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts)
+        matches!(self, Extra::FitLayer | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling)
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::MakeImage | Extra::Panorama | Extra::Hdr)
+        matches!(self, Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::NewModel | Extra::MakeImage | Extra::Panorama | Extra::Hdr)
     }
 }
 
@@ -159,6 +176,9 @@ pub enum Ask {
     Comp { name: String },
     Make(crate::generate::Make),
     Photo(crate::photo::PhotoAsk),
+    /// Fehlende Schriften mit ihrem Ersatz.
+    Fonts(Vec<(String, String)>),
+    KeepShape { name: String, path: Vec<pixelflop_core::shape::SubPath> },
 }
 impl Ask {
     pub fn title(&self) -> &'static str {
@@ -170,6 +190,8 @@ impl Ask {
             Ask::Comp { .. } => t("Neue Ebenenkomposition", "New Layer Comp"),
             Ask::Make(m) => m.title(),
             Ask::Photo(p) => p.title(),
+            Ask::Fonts(_) => t("Fehlende Schriften", "Missing Fonts"),
+            Ask::KeepShape { .. } => t("Eigene Form speichern", "Save Custom Shape"),
         }
     }
 }
@@ -192,6 +214,16 @@ impl App {
         let name = x.name().trim_end_matches(['…', ' ']);
         let ask = |a: Ask| Some(Dialog::Ask(a));
         match x {
+            Extra::NewModel => self.cad_new(),
+            Extra::ToRelief | Extra::ToCanvas => {
+                let Some(d) = self.d() else { return };
+                let (b, title) = (d.comp.output(&d.doc).0, stem(&d.title));
+                if self.cad.docs.is_empty() || x == Extra::ToRelief {
+                    self.cad_add(Default::default(), title, None);
+                }
+                self.set_space(true);
+                self.cad_image(&b, x == Extra::ToRelief);
+            }
             Extra::Revert => {
                 let Some(d) = self.d() else { return };
                 let old = d.hist.entries.iter().find(|e| Some(e.id) == d.saved).map(|e| e.doc.clone());
@@ -551,6 +583,7 @@ impl App {
             Extra::Scripts => self.open_assist(1),
             Extra::Develop | Extra::Gallery | Extra::Carve | Extra::Puppet | Extra::PerspWarp | Extra::Vanish | Extra::AutoAlign | Extra::AutoBlend | Extra::Panorama | Extra::Hdr | Extra::ApplyImage | Extra::Calculations | Extra::SplitScans | Extra::Sky
             | Extra::Focus | Extra::Hair => self.photo_cmd(x),
+            Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::OnPath | Extra::InShape | Extra::Unflow | Extra::ToPoint | Extra::ToBox | Extra::FixFonts | Extra::SelShape | Extra::KeepShape | Extra::CopyCss | Extra::CopySvg => self.type_cmd(x),
             Extra::MakeImage => self.ask_make(crate::generate::Mode::New),
             Extra::MakeFill => self.ask_make(crate::generate::Mode::Fill),
             Extra::MakeChange => self.ask_make(crate::generate::Mode::Change),
@@ -604,19 +637,33 @@ impl App {
                     field(ui, n, |ui| _ = ui.add_sized(vec2(110.0, 24.0), DragValue::new(v).range(0.0..=10000.0).max_decimals(1).suffix(" px")));
                 }
             }
+            Ask::Fonts(list) => {
+                hint(ui, t("Diese Schriften sind hier nicht installiert. Bis zum Ersetzen springt eine ähnliche ein.", "These fonts are not installed here. Until you replace them, a similar one steps in."));
+                ui.add_space(4.0);
+                for (i, (from, to)) in list.iter_mut().enumerate() {
+                    field(ui, from, |ui| {
+                        if let Some(f) = font_button(ui, &format!("swap-font-{i}"), to, 190.0, None, pixelflop_core::text::families()) {
+                            *to = f;
+                        }
+                    });
+                }
+            }
+            Ask::KeepShape { name, .. } => field(ui, t("Name", "Name"), |ui| _ = ui.add(TextEdit::singleline(name).desired_width(170.0))),
             Ask::Comp { name } => {
                 field(ui, t("Name", "Name"), |ui| _ = ui.add(TextEdit::singleline(name).desired_width(170.0)));
                 hint(ui, t("Merkt sich Sichtbarkeit, Deckkraft, Mischmodus und Stil aller Ebenen.", "Remembers visibility, opacity, blend mode and style of all layers."));
             }
         }
-        let ok = !matches!(a, Ask::Comp { name } if name.trim().is_empty());
-        footer(ui, "OK", ok)
+        let ok = !matches!(a, Ask::Comp { name } | Ask::KeepShape { name, .. } if name.trim().is_empty());
+        footer(ui, if matches!(a, Ask::Fonts(_)) { t("Ersetzen", "Replace") } else { "OK" }, ok)
     }
     pub fn ask_done(&mut self, a: Ask) {
         let title = a.title();
         match a {
             Ask::Make(m) => self.make_start(m),
             Ask::Photo(p) => self.photo_ask_done(p),
+            Ask::Fonts(list) => self.swap_fonts(&list),
+            Ask::KeepShape { name, path } => self.keep_shape(name, path),
             Ask::Fade { opacity, blend } => {
                 let Some(old) = self.d().and_then(|d| d.hist.pos.checked_sub(1).map(|p| d.hist.entries[p].doc.clone())) else { return };
                 self.edit_pixels(title, |d, _| d.fade(&old, opacity / 100.0, blend));

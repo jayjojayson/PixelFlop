@@ -136,3 +136,76 @@ fn converts_on_the_command_line() {
     assert_eq!(run(&["convert", "eins.png", "--nein"]).status.code(), Some(2));
     assert_eq!(run(&["info", "fehlt.png"]).status.code(), Some(1));
 }
+
+#[test]
+fn builds_a_model_over_mcp() {
+    let d = dir().join("cad");
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({"name": "Halter"}))["model"].clone();
+    for (n, v) in [("breite", "60"), ("wand", "3 mm")] {
+        ok(&mut s, "set_parameter", json!({"model": m, "name": n, "value": v}));
+    }
+    assert_eq!(call(&mut s, "set_parameter", json!({"model": m, "name": "schief", "value": "gibtsnicht + 1"}))["isError"], true);
+    let v = ok(
+        &mut s,
+        "add_sketch",
+        json!({"model": m, "shapes": [
+            {"type": "rectangle", "width": "breite", "height": 30, "radius": 4},
+            {"type": "circle", "center": ["breite / 2 - 8", 0], "diameter": 5},
+            {"type": "circle", "center": ["8 - breite / 2", 0], "diameter": 5},
+        ]}),
+    );
+    assert_eq!(v["parameters"].as_array().unwrap().len(), 2, "{v}");
+    let sketch = &v["steps"][0];
+    assert_eq!(sketch["profiles"].as_array().unwrap().len(), 3, "{sketch}");
+    let v = ok(&mut s, "add_feature", json!({"model": m, "name": "Platte", "feature": {"type": "extrude", "sketch": sketch["step"], "extent": {"dist": "wand"}}}));
+    let pi = std::f64::consts::PI;
+    let plate = |w: f64| (w * 30.0 - (4.0 - pi) * 16.0 - 2.0 * pi * 6.25) * 3.0;
+    let vol = |v: &Value| v["bodies"][0]["volume"].as_f64().unwrap();
+    assert!((vol(&v) - plate(60.0)).abs() < 5.0, "{v}");
+    // Breiter werden: Löcher und Rand folgen
+    let v = ok(&mut s, "set_parameter", json!({"model": m, "name": "breite", "value": "80"}));
+    assert_eq!(v["size"], json!([80.0, 30.0, 3.0]));
+    assert!((vol(&v) - plate(80.0)).abs() < 5.0);
+    let v = ok(&mut s, "describe_model", json!({"model": m, "details": true}));
+    let holes: Vec<&Value> = v["bodies"][0]["faces"].as_array().unwrap().iter().filter(|f| f["diameter"] == 5.0).collect();
+    assert!(holes.len() == 2 && holes.iter().all(|h| h["through"][0].as_f64().unwrap().abs() == 32.0), "{holes:?}");
+    // Ein Steg auf der Oberseite, mit Rundung
+    let v = ok(&mut s, "add_sketch", json!({"model": m, "plane": {"at": [0, 0, 3]}, "shapes": [{"type": "rectangle", "width": 20, "height": 10}]}));
+    let id = v["steps"].as_array().unwrap().last().unwrap()["step"].clone();
+    let v = ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "extrude", "sketch": id, "extent": {"dist": 12}, "op": "join"}}));
+    assert_eq!((v["bodies"].as_array().unwrap().len(), &v["size"][2]), (1, &json!(15.0)));
+    let last = v["steps"].as_array().unwrap().last().unwrap()["step"].clone();
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "fillet", "edges": [{"at": [0, 5, 3]}], "r": 2}}));
+    // Fehler lassen das Modell in Ruhe und nennen den Grund
+    let r = call(&mut s, "add_feature", json!({"model": m, "feature": {"type": "fillet", "edges": [{"at": [0, 5, 15]}], "r": 50}}));
+    assert_eq!(r["isError"], true);
+    assert_eq!(call(&mut s, "add_feature", json!({"model": m, "feature": {"type": "fillet", "edges": [], "radius": 2}}))["isError"], true);
+    let v = ok(&mut s, "edit_step", json!({"model": m, "step": last, "changes": {"extent": {"dist": 20}}}));
+    assert_eq!((&v["size"][2], v["steps"].as_array().unwrap().len()), (&json!(23.0), 5));
+    assert!(v["steps"].as_array().unwrap().iter().all(|s| s.get("error").is_none()), "{v}");
+    let v = ok(&mut s, "check_model", json!({"model": m}));
+    assert_eq!((&v["bodies"][0]["watertight"], &v["bodies"][0]["fits_printer"]), (&json!(true), &json!(true)), "{v}");
+    ok(&mut s, "set_body", json!({"model": m, "body": [2, 0], "color": "#ff8800", "material": "PETG"}));
+    let r = call(&mut s, "view_model", json!({"model": m, "view": "iso", "max_size": 400}));
+    assert_eq!(r["content"][0]["type"], "image");
+    for n in ["halter.stl", "halter.pixelflop3d"] {
+        ok(&mut s, "save_model", json!({"model": m, "path": d.join(n)}));
+    }
+    assert_eq!(call(&mut s, "save_model", json!({"model": m, "path": d.join("halter.stl")}))["isError"], true);
+    ok(&mut s, "undo_model", json!({"model": m, "steps": 2}));
+    ok(&mut s, "close_model", json!({"model": m}));
+    // Ein Bild als Relief
+    let i = ok(&mut s, "new_image", json!({"width": 60, "height": 40, "background": "#808080"}));
+    let v = ok(&mut s, "to_relief", json!({"document": i["document"], "width": "50"}));
+    assert_eq!(v["size"][0], 50.0, "{v}");
+    assert_eq!(ok(&mut s, "list_images", json!({}))["images"].as_array().unwrap().len(), 1);
+
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_pixelflop")).args(args).current_dir(&d).env("PIXELFLOP_HOME", d.join("home")).output().unwrap();
+    let o = run(&["convert", "halter.pixelflop3d", "--to", "halter.3mf"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = run(&["info", "halter.pixelflop3d", "halter.stl", "halter.3mf", "--json"]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!((0..3).all(|i| v[i]["size"] == json!([80.0, 30.0, 23.0])), "{v}");
+}

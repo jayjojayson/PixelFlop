@@ -66,7 +66,7 @@ impl App {
         let mut y = full.min.y;
         let groups: [&[&str]; 3] = [
             &[t("Farbe", "Color"), t("Felder", "Swatches"), t("Navigator", "Navigator"), t("Histogramm", "Histogram")],
-            &[t("Eigenschaften", "Properties"), t("Korrekturen", "Adjustments"), t("Pinsel", "Brushes")],
+            &[t("Eigenschaften", "Properties"), t("Korrekturen", "Adjustments"), t("Pinsel", "Brushes"), t("Formen", "Shapes")],
             &[t("Ebenen", "Layers"), t("Kanäle", "Channels"), t("Pfade", "Paths"), t("Protokoll", "History"), t("Aktionen", "Actions")],
         ];
         // Einfach heißt: Farbe wählen und Ebenen, sonst nichts.
@@ -163,6 +163,7 @@ impl App {
                     let x = if self.tool.has_brush() { self.tool } else { Tool::Brush };
                     self.brush_picker(ui, x);
                 }
+                (1, 3) => self.figures_panel(ui),
                 (2, 1) => self.channels_panel(ui),
                 (2, 2) => self.paths_panel(ui),
                 (2, 4) => self.actions_panel(ui),
@@ -621,6 +622,11 @@ impl App {
             }
         }
     }
+}
+
+/// Umriss einer Auswahl als Pfad.
+pub fn selection_path(m: &pixelflop_core::buffer::Mask) -> Vec<shape::SubPath> {
+    trace(&selection::outline(m))
 }
 
 /// Verbindet die Randsegmente einer Auswahl zu geschlossenen Pfaden.

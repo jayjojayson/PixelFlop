@@ -177,7 +177,7 @@ fn needs_v4(d: &Document) -> bool {
     let layer = |l: &&Layer| {
         l.vector.is_some() || l.link > 0 || l.board.is_some() || match &l.kind {
             LayerKind::Smart(s) => s.warp.is_some(),
-            LayerKind::Text(s) => !s.spans.is_empty() || s.dir != crate::text::Dir::Auto,
+            LayerKind::Text(s) => !s.spans.is_empty() || s.dir != crate::text::Dir::Auto || s.flow.is_some() || !s.pars.is_empty(),
             LayerKind::Shape(s) => matches!(&s.kind, ShapeKind::Path(p) if p.iter().any(|s| s.op.is_some())),
             _ => false,
         }

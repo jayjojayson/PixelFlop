@@ -1,0 +1,2 @@
+# Überall gleiche Zeilenenden. Sonst bekommt Windows beim Auschecken andere Quelltexte als Mac und Linux.
+* text=auto eol=lf

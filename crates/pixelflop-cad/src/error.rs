@@ -1,0 +1,73 @@
+//! Fehler, die die Oberfläche direkt anzeigen kann (deutsch, englisch).
+
+macro_rules! errors {
+    ($($name:ident = $de:literal, $en:literal;)*) => {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum Error {
+            /// Formel, die sich nicht lesen lässt.
+            Formula(String),
+            /// Unbekannter Parameter.
+            Unknown(String),
+            File(String),
+            $($name,)*
+        }
+        impl Error {
+            pub fn message(&self, de: bool) -> String {
+                match (self, de) {
+                    (Error::Formula(s), true) => format!("Diese Angabe ist keine gültige Formel: {s}"),
+                    (Error::Formula(s), false) => format!("This is not a valid formula: {s}"),
+                    (Error::Unknown(s), true) => format!("Diesen Parameter gibt es nicht: {s}"),
+                    (Error::Unknown(s), false) => format!("There is no such parameter: {s}"),
+                    (Error::File(s), true) => format!("Dateifehler: {s}"),
+                    (Error::File(s), false) => format!("File error: {s}"),
+                    $((Error::$name, true) => $de.into(), (Error::$name, false) => $en.into(),)*
+                }
+            }
+            pub fn all() -> Vec<Error> {
+                vec![Error::Formula("{}".into()), Error::Unknown("{}".into()), Error::File("{}".into()), $(Error::$name),*]
+            }
+        }
+    };
+}
+errors! {
+    Empty = "Hier ist nichts, woraus ein Körper entstehen könnte.", "There is nothing here to make a body from.";
+    NotClosed = "Das Netz ist nicht geschlossen und ergibt keinen Körper.", "The mesh is not closed and does not form a body.";
+    Failed = "Die Körper ließen sich nicht verrechnen.", "The bodies could not be combined.";
+    Nothing = "Dieser Schritt ändert nichts: Er trifft keinen Körper.", "This step changes nothing: it does not touch any body.";
+    AllGone = "Danach wäre nichts mehr übrig.", "Nothing would be left after this.";
+    ZeroHeight = "Die Strecke oder der Winkel darf nicht null sein.", "The distance or angle must not be zero.";
+    Size = "Diese Maße passen nicht zusammen oder sind nicht größer als null.", "These dimensions do not fit together or are not greater than zero.";
+    Taper = "Die Schräge ist für diese Höhe zu groß.", "The taper is too large for this height.";
+    CrossesAxis = "Das Profil liegt auf beiden Seiten der Drehachse.", "The profile lies on both sides of the axis.";
+    PathStart = "Der Weg muss in der Ebene des Profils beginnen und quer aus ihr herausführen.", "The path must start in the plane of the profile and lead out of it.";
+    PathBend = "Der Weg biegt für dieses Profil zu eng ab.", "The path bends too tightly for this profile.";
+    Sections = "Dafür braucht es mindestens zwei Profile, geschlossen mindestens drei.", "This needs at least two profiles, or three when closed.";
+    SectionHoles = "Profile mit Löchern lassen sich nicht verbinden.", "Profiles with holes cannot be lofted.";
+    NoProfile = "Das Profil gibt es in der Skizze nicht mehr.", "The profile no longer exists in the sketch.";
+    NoSketch = "Die Skizze gibt es an dieser Stelle nicht.", "The sketch does not exist at this point.";
+    NoFace = "Die Fläche gibt es nicht mehr.", "The face no longer exists.";
+    NoEdge = "Die Kante gibt es nicht mehr.", "The edge no longer exists.";
+    NoBody = "Den Körper gibt es an dieser Stelle nicht.", "The body does not exist at this point.";
+    NoPlane = "Die Ebene gibt es an dieser Stelle nicht.", "The plane does not exist at this point.";
+    NoAxis = "Daraus ergibt sich keine Achse.", "This does not define an axis.";
+    NotFlat = "Dafür muss die Fläche eben sein.", "The face must be flat for this.";
+    NotRound = "Dafür muss die Fläche ein Zylinder sein.", "The face must be a cylinder for this.";
+    FilletSize = "Der Radius oder die Fase ist für diese Kante zu groß.", "The radius or chamfer is too large for this edge.";
+    FilletEdge = "Diese Kante lässt sich nicht verrunden, die Flächen gehen schon glatt ineinander über.", "This edge cannot be rounded, its faces already meet smoothly.";
+    Thickness = "Der Abstand ist für diesen Körper zu groß.", "The distance is too large for this body.";
+    ShellRound = "Die Wand ist dicker als eine Rundung am Körper. Dünner wählen oder erst aushöhlen und dann verrunden.", "The wall is thicker than a rounded edge. Choose a thinner wall, or hollow the body first and round it afterwards.";
+    Angle = "Dieser Winkel ist nicht möglich.", "This angle is not possible.";
+    Conflict = "Das widerspricht den vorhandenen Bedingungen und Maßen.", "This conflicts with the existing constraints and dimensions.";
+    Redundant = "Das ist durch die vorhandenen Bedingungen schon festgelegt.", "This is already determined by the existing constraints.";
+    Pick = "Diese Auswahl passt nicht dazu.", "This selection does not fit.";
+    Count = "Diese Anzahl ist nicht möglich.", "This count is not possible.";
+    Damaged = "Die Datei ist beschädigt oder unvollständig.", "The file is damaged or incomplete.";
+    Newer = "Die Datei stammt aus einer neueren Version von PixelFlop.", "This file was made with a newer version of PixelFlop.";
+    Format = "Dieses 3D-Format wird nicht unterstützt.", "This 3D format is not supported.";
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(false))
+    }
+}
+impl std::error::Error for Error {}

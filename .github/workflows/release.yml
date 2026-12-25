@@ -122,36 +122,42 @@ jobs:
             dist/*.deb
           if-no-files-found: error
 
+  # Windows und Linux warten nicht auf den Mac: Findet GitHub keinen freien, fehlt nur das DMG.
+  # Dann reicht „Re-run failed jobs“, die übrigen Pakete bleiben unberührt.
   publish:
     if: github.event_name == 'release'
-    needs: [macos, windows, linux]
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          pattern: '{windows,linux}'
           path: pakete
           merge-multiple: true
-      - name: Prüfsummen und Signatur
-        env:
-          KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-        run: |
-          cd pakete
-          sha256sum -- * > ../SHA256SUMS
-          cat ../SHA256SUMS
-          if [ -n "$KEY" ]; then
-            sudo apt-get update && sudo apt-get install -y minisign
-            printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
-            minisign -S -W -s "$RUNNER_TEMP/key" -m ../SHA256SUMS
-            rm "$RUNNER_TEMP/key"
-          fi
-      - name: An das Release anhängen
-        run: |
-          gh release upload "$TAG" pakete/* --clobber
-          [ ! -f SHA256SUMS.minisig ] || gh release upload "$TAG" SHA256SUMS.minisig --clobber
-          # Zuletzt: Erst mit dieser Datei bietet die App das Update an.
-          gh release upload "$TAG" SHA256SUMS --clobber
+      - run: packaging/publish.sh pakete
+
+  # Nach publish, damit nie zwei Jobs zugleich die Prüfsummen schreiben.
+  publish-macos:
+    if: ${{ !cancelled() && github.event_name == 'release' && needs.macos.result == 'success' }}
+    needs: [macos, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos
+          path: pakete
+      - run: packaging/publish.sh pakete

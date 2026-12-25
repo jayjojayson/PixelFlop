@@ -1,0 +1,678 @@
+//! Werkzeuge für Assistent, Skripte und MCP: Modelle bauen, beschreiben, ansehen und ausgeben.
+
+use super::{Mode, png};
+use crate::app::App;
+use crate::files::file_name;
+use crate::lang::{de, msg, t};
+use crate::mcp::{Out, read};
+use crate::remote::Res;
+use pixelflop_cad::expr::{Num, Param, Vars, valid_name};
+use pixelflop_cad::io as cad_io;
+use pixelflop_cad::math::{Bounds, V2, V3, add2, dist, dist2, mul2};
+use pixelflop_cad::model::{Kind, MATERIALS};
+use pixelflop_cad::refs::{BodyId, PlaneRef};
+use pixelflop_cad::region::RegionRef;
+use pixelflop_cad::sketch::{At, Gauge, Id, ORIGIN, Rule, Shape, Sketch};
+use pixelflop_cad::solid::Surf;
+use pixelflop_cad::view::Camera;
+use pixelflop_cad::{Error, inspect};
+use pixelflop_core::io::write_atomic;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+
+pub const NAMES: [&str; 15] = [
+    "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "check_model", "to_relief", "undo_model", "save_model", "close_model",
+];
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Args {
+    model: u64,
+    document: u64,
+    name: Option<String>,
+    path: PathBuf,
+    details: bool,
+    view: Option<String>,
+    max_size: Option<u32>,
+    plane: Value,
+    shapes: Vec<Value>,
+    feature: Value,
+    step: u32,
+    changes: Value,
+    suppress: Option<bool>,
+    delete: bool,
+    value: Option<Num>,
+    note: Option<String>,
+    body: Option<BodyId>,
+    color: Option<String>,
+    material: Option<String>,
+    visible: Option<bool>,
+    steps: Option<u32>,
+    overwrite: bool,
+    width: Option<Num>,
+    height: Option<Num>,
+    base: Option<Num>,
+}
+
+fn say(e: Error) -> String {
+    msg(e.message(de())).to_string()
+}
+fn r3(v: V3) -> V3 {
+    v.map(|x| (x * 1e4).round() / 1e4 + 0.0)
+}
+fn r1(v: f64) -> f64 {
+    (v * 1e3).round() / 1e3
+}
+
+/// Ebene aus kurzer Schreibweise: Name, Nummer eines Schritts oder Punkt auf einer Fläche.
+fn plane(v: &Value) -> Value {
+    match v {
+        Value::Null => "xy".into(),
+        Value::Number(n) => json!({"made": n}),
+        Value::Object(o) if o.contains_key("at") => json!({"face": v}),
+        v => v.clone(),
+    }
+}
+fn feature(mut v: Value) -> Res<Kind> {
+    let o = v.as_object_mut().ok_or("The feature must be an object with a type.")?;
+    for k in ["on", "plane", "by"] {
+        if let Some(x) = o.get_mut(k) {
+            *x = plane(x);
+        }
+    }
+    let kind = o.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
+    if matches!(kind.as_str(), "sketch" | "mesh" | "relief" | "canvas") {
+        return Err(format!("{kind} cannot be added this way. Use add_sketch, open_model or to_relief."));
+    }
+    if !Kind::NAMES.iter().any(|n| n.0 == kind) {
+        return Err(format!("Unknown feature type {kind}. See list_options with kind features."));
+    }
+    let given: Vec<String> = o.keys().cloned().collect();
+    let k: Kind = serde_json::from_value(v).map_err(|e| format!("Invalid feature: {e}. See list_options with kind features."))?;
+    // Verschriebene Angaben fielen sonst still unter den Tisch.
+    let known = serde_json::to_value(&k).unwrap_or_default();
+    if let Some(bad) = given.iter().find(|g| known.get(g.as_str()).is_none()) {
+        let names = known.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        return Err(format!("Unknown value {bad} in {kind}. Known: {names}"));
+    }
+    Ok(k)
+}
+/// Beispiele aller Arbeitsschritte, für `list_options`.
+pub fn features() -> Value {
+    json!([
+        {"type": "extrude", "sketch": 1, "extent": {"dist": 10}, "op": "new"},
+        {"type": "extrude", "sketch": 1, "profiles": [{"at": [5, 5]}], "extent": "through", "flip": true, "op": "cut"},
+        {"type": "extrude", "sketch": 1, "extent": {"symmetric": "height"}, "taper": 2, "start": 0, "op": "join"},
+        {"type": "revolve", "sketch": 1, "axis": "z", "angle": 360},
+        {"type": "sweep", "sketch": 1, "path": 2, "twist": 0},
+        {"type": "loft", "sections": [[1, null], [2, null]], "smooth": false},
+        {"type": "primitive", "shape": "box", "on": "xy", "at": [0, 0, 0], "size": [40, 20, 10], "op": "new"},
+        {"type": "primitive", "shape": "cylinder", "at": [0, 0, 0], "size": [10, 20, 0]},
+        {"type": "coil", "d": 20, "pitch": 5, "turns": 6, "size": 2, "wire": "round"},
+        {"type": "hole", "spots": {"on": {"plane": {"face": {"at": [0, 0, 10]}}, "at": [[0, 0], [10, 5]]}}, "d": 4.5, "depth": null, "kind": {"sink": {"d": 9, "angle": 90}}},
+        {"type": "hole", "spots": {"sketch": {"sketch": 1}}, "d": 6, "depth": 12, "thread": 1, "play": 0.2},
+        {"type": "thread", "face": {"at": [5, 0, 10]}, "pitch": 1.5, "play": 0.2},
+        {"type": "fillet", "edges": [{"at": [20, 10, 5]}], "r": 2},
+        {"type": "chamfer", "edges": [{"at": [20, 0, 10]}], "a": 1},
+        {"type": "shell", "open": [{"at": [0, 0, 10]}], "t": 2},
+        {"type": "draft", "faces": [{"at": [20, 0, 5]}], "plane": "xy", "angle": 3},
+        {"type": "push_pull", "faces": [{"at": [20, 0, 5]}], "d": 5},
+        {"type": "combine", "target": [2, 0], "tools": [[3, 0]], "op": "join"},
+        {"type": "split", "bodies": [[2, 0]], "by": "xz"},
+        {"type": "move", "bodies": [[2, 0]], "shift": [10, 0, 0], "axis": "z", "angle": 45, "copy": false},
+        {"type": "lay_flat", "face": {"at": [20, 0, 5]}},
+        {"type": "scale", "bodies": [[2, 0]], "k": [2, 2, 2]},
+        {"type": "mirror", "items": {"bodies": [[2, 0]]}, "plane": "yz", "join": true},
+        {"type": "pattern_rect", "items": {"steps": [4]}, "a": "x", "n": 3, "gap": 12, "b": ["y", 2, 15]},
+        {"type": "pattern_circ", "items": {"steps": [4]}, "axis": "z", "n": 6, "angle": 360},
+        {"type": "remove", "bodies": [[3, 0]]},
+        {"type": "plane", "def": {"offset": ["xy", 20]}},
+        {"type": "axis", "def": {"face": {"at": [5, 0, 10]}}},
+    ])
+}
+/// Beispiele aller Formen einer Skizze, für `list_options`.
+pub fn shapes() -> Value {
+    json!([
+        {"type": "rectangle", "center": [0, 0], "width": 40, "height": "depth"},
+        {"type": "rectangle", "corner": [0, 0], "width": 40, "height": 20, "radius": 3},
+        {"type": "circle", "center": [10, 5], "diameter": 6},
+        {"type": "polygon", "center": [0, 0], "sides": 6, "width": 10},
+        {"type": "slot", "from": [0, 0], "to": [20, 0], "width": 5},
+        {"type": "ellipse", "center": [0, 0], "width": 30, "height": 12},
+        {"type": "path", "points": [[0, 0], [20, 0], [20, 10]], "closed": true},
+        {"type": "arc", "from": [0, 0], "through": [5, 5], "to": [10, 0]},
+        {"type": "curve", "points": [[0, 0], [10, 8], [20, 0]], "closed": false},
+        {"type": "text", "at": [0, 0], "text": "Hello", "size": 8, "font": "", "bold": true},
+        {"type": "point", "at": [5, 5]},
+    ])
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Draw {
+    Rectangle { center: Option<[Num; 2]>, corner: Option<[Num; 2]>, width: Num, height: Num, radius: Option<Num> },
+    Circle { center: [Num; 2], diameter: Num },
+    Polygon { center: [Num; 2], sides: usize, width: Num },
+    Slot { from: [Num; 2], to: [Num; 2], width: Num },
+    Ellipse { center: [Num; 2], width: Num, height: Num },
+    Path { points: Vec<[Num; 2]>, #[serde(default)] closed: bool },
+    Arc { from: [Num; 2], through: [Num; 2], to: [Num; 2] },
+    Curve { points: Vec<[Num; 2]>, #[serde(default)] closed: bool },
+    Text { at: [Num; 2], text: String, size: Num, #[serde(default)] font: String, #[serde(default)] bold: bool, #[serde(default)] italic: bool },
+    Point { at: [Num; 2] },
+}
+
+struct Pen<'a> {
+    sk: Sketch,
+    v: &'a Vars,
+}
+impl Pen<'_> {
+    fn pos(&self, p: &[Num; 2]) -> Result<V2, Error> {
+        Ok([p[0].get(self.v)?, p[1].get(self.v)?])
+    }
+    /// Punkt an fester Stelle. Formeln werden zu Maßen vom Ursprung und folgen so ihren Parametern.
+    fn put(&mut self, p: &[Num; 2]) -> Result<Id, Error> {
+        let at = self.pos(p)?;
+        let same = self.sk.points.iter().find(|(_, q)| dist2(**q, at) < 1e-9).map(|x| *x.0);
+        if let Some(i) = same {
+            return Ok(i);
+        }
+        let i = self.sk.point(at);
+        if p.iter().all(|n| n.plain().is_some()) {
+            self.sk.rule(Rule::Fix(i, at));
+            return Ok(i);
+        }
+        for k in 0..2 {
+            if at[k].abs() < 1e-9 {
+                self.sk.rule(if k == 0 { Rule::Plumb(i, ORIGIN) } else { Rule::Level(i, ORIGIN) });
+            } else {
+                let g = if k == 0 { Gauge::DistX(ORIGIN, i) } else { Gauge::DistY(ORIGIN, i) };
+                let n = if at[k] < 0.0 { p[k].plain().map_or_else(|| Num(format!("-({})", p[k].0)), |x| (-x).into()) } else { p[k].clone() };
+                self.sk.dim(g, n);
+            }
+        }
+        Ok(i)
+    }
+    fn size(&self, n: &Num) -> Result<f64, Error> {
+        n.get(self.v).and_then(|x| if x > 0.0 { Ok(x) } else { Err(Error::Size) })
+    }
+    fn draw(&mut self, d: Draw) -> Result<(), Error> {
+        match d {
+            Draw::Rectangle { center, corner, width, height, radius } => {
+                let s = [self.size(&width)?, self.size(&height)?];
+                let l = if let Some(c) = corner {
+                    let a = self.put(&c)?;
+                    self.sk.add_rect(At::Old(a), add2(self.sk.pt(a), s))
+                } else {
+                    let c = self.put(&center.unwrap_or_else(|| ["0".into(), "0".into()]))?;
+                    self.sk.add_rect_center(At::Old(c), add2(self.sk.pt(c), mul2(s, 0.5)))
+                };
+                for (i, n) in [(0, width), (1, height)] {
+                    if let Some([a, b]) = self.sk.ends(l[i]) {
+                        self.sk.dim(Gauge::Dist(a, b), n);
+                    }
+                }
+                if let Some(r) = radius {
+                    let x = r.get(self.v)?;
+                    if x > 0.0 {
+                        if x * 2.0 >= s[0].min(s[1]) {
+                            return Err(Error::Size);
+                        }
+                        let mut arcs = vec![];
+                        for i in 0..4 {
+                            arcs.push(self.sk.round_corner(l[i], l[(i + 1) % 4], x, false)?);
+                        }
+                        // Ein Maß genügt, die übrigen Ecken folgen ihm.
+                        for rule in self.sk.rules.values_mut() {
+                            if let Rule::Dim { gauge: Gauge::Radius(c), value, .. } = rule {
+                                if arcs.contains(c) {
+                                    *value = r.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Draw::Circle { center, diameter } => {
+                let c = self.put(&center)?;
+                let r = self.size(&diameter)? / 2.0;
+                let k = self.sk.add_circle(At::Old(c), r);
+                self.sk.dim(Gauge::Diameter(k), diameter);
+            }
+            Draw::Polygon { center, sides, width } => {
+                let c = self.put(&center)?;
+                let w = self.size(&width)?;
+                let p = add2(self.sk.pt(c), [w / 2.0, 0.0]);
+                let l = self.sk.add_ngon(At::Old(c), p, sides, true);
+                // Der innere Hilfskreis kommt zuletzt und trägt die Schlüsselweite.
+                if let Some(k) = self.sk.curves.keys().next_back().copied() {
+                    self.sk.dim(Gauge::Diameter(k), width);
+                }
+                self.sk.rule(Rule::Vertical(l[l.len() - 1]));
+            }
+            Draw::Slot { from, to, width } => {
+                let (a, b) = (self.put(&from)?, self.put(&to)?);
+                let w = self.size(&width)?;
+                let v = self.sk.add_slot(At::Old(a), At::Old(b), w)?;
+                self.sk.dim(Gauge::Diameter(v[1]), width);
+            }
+            Draw::Ellipse { center, width, height } => {
+                let c = self.put(&center)?;
+                let (w, h) = (self.size(&width)? / 2.0, self.size(&height)? / 2.0);
+                let a = self.sk.point(add2(self.sk.pt(c), [w, 0.0]));
+                self.sk.add(Shape::Ellipse { c, a, r: h });
+            }
+            Draw::Path { points, closed } => {
+                let v = points.iter().map(|p| self.put(p)).collect::<Result<Vec<_>, _>>()?;
+                let n = v.len();
+                if n < 2 {
+                    return Err(Error::Size);
+                }
+                for i in 0..if closed { n } else { n - 1 } {
+                    if v[i] != v[(i + 1) % n] {
+                        self.sk.add(Shape::Line { a: v[i], b: v[(i + 1) % n] });
+                    }
+                }
+            }
+            Draw::Arc { from, through, to } => {
+                let (a, b, m) = (self.put(&from)?, self.put(&to)?, self.pos(&through)?);
+                self.sk.add_arc3(At::Old(a), At::Old(b), m)?;
+            }
+            Draw::Curve { points, closed } => {
+                let p = points.iter().map(|p| self.put(p)).collect::<Result<Vec<_>, _>>()?;
+                if p.len() < 2 {
+                    return Err(Error::Size);
+                }
+                self.sk.add(Shape::Spline { p, closed });
+            }
+            Draw::Text { at, text, size, font, bold, italic } => {
+                let at = self.put(&at)?;
+                let size = self.size(&size)?;
+                self.sk.add(Shape::Text { at, text, font, size, bold, italic, angle: 0.0 });
+            }
+            Draw::Point { at } => _ = self.put(&at)?,
+        }
+        Ok(())
+    }
+}
+
+/// Führt ein Werkzeug des 3D-Bereichs aus.
+pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
+    let a: Args = read(v)?;
+    match name {
+        "new_model" => {
+            app.cad_new();
+            let d = app.mm().ok_or("")?;
+            if let Some(n) = a.name {
+                d.title = n;
+            }
+            return describe(app, false).map(Out::Json);
+        }
+        "open_model" => {
+            let fixed = open(app, &a.path)?;
+            let mut v = describe(app, false)?;
+            if fixed {
+                v["notes"] = json!(["The mesh had gaps. They were closed."]);
+            }
+            return Ok(Out::Json(v));
+        }
+        "list_models" => {
+            let now = app.m().map(|d| d.uid);
+            let v: Vec<Value> = app.cad.docs.iter().map(|d| json!({"model": d.uid, "name": d.title, "bodies": d.design.state().bodies.len(), "steps": d.design.model.steps.len(), "unsaved_changes": d.dirty(), "current": Some(d.uid) == now})).collect();
+            return Ok(Out::Json(json!({"models": v})));
+        }
+        "to_relief" => {
+            let i = app.docs.iter().position(|d| d.uid == a.document).ok_or("There is no open image with this number.")?;
+            let d = &app.docs[i];
+            let b = d.comp.output(&d.doc).0;
+            app.cad_new();
+            app.cad_image(&b, true);
+            // Das Formular steht mit seinen Vorgaben offen; hier wird es gleich abgeschlossen.
+            let f = app.mm().and_then(|d| if let Mode::Form(f) = &mut d.mode { Some(f) } else { None }).ok_or("The image could not be converted.")?;
+            if let Kind::Relief { width, base, height, .. } = &mut f.kind {
+                for (to, n) in [(width, a.width), (base, a.base), (height, a.height)] {
+                    if let Some(n) = n {
+                        *to = n;
+                    }
+                }
+            }
+            f.stale = true;
+            app.form_apply();
+            app.form_end(true);
+            return describe(app, false).map(Out::Json);
+        }
+        _ => {}
+    }
+
+    let i = app.cad.docs.iter().position(|d| d.uid == a.model).ok_or_else(|| format!("There is no open model with the number {}. See list_models.", a.model))?;
+    app.set_space(true);
+    app.cad.cur = i;
+    let limits = app.set.print3d;
+    let d = &mut app.cad.docs[i];
+    if matches!(d.mode, Mode::Form(_) | Mode::Sketch(_)) {
+        return Err("The user is editing a sketch or a step in this model. It has to be finished first.".into());
+    }
+    d.mode = Mode::Idle;
+    let label = |k: &Kind| super::form::kind_name(k).to_string();
+    match name {
+        "describe_model" => return describe(app, a.details).map(Out::Json),
+        "view_model" => {
+            let mut c = Camera { persp: false, ..d.cam };
+            match a.view.as_deref() {
+                None | Some("current") => c = d.cam,
+                Some(v) => c.look(match v {
+                    "front" => [0.0, -1.0, 0.0],
+                    "back" => [0.0, 1.0, 0.0],
+                    "left" => [-1.0, 0.0, 0.0],
+                    "right" => [1.0, 0.0, 0.0],
+                    "top" => [0.0, 0.0, 1.0],
+                    "bottom" => [0.0, 0.0, -1.0],
+                    "iso_back" => [-1.0, 1.0, 0.8],
+                    "iso" => [1.0, -1.0, 0.8],
+                    v => return Err(format!("Unknown view {v}")),
+                }),
+            }
+            if matches!(a.view.as_deref(), Some("top" | "bottom")) {
+                c.yaw = 0.0;
+            }
+            c.fit(&d.bounds(), 4.0 / 3.0);
+            let w = a.max_size.unwrap_or(1024).clamp(64, 2048) as usize;
+            return png(d.picture(w, w * 3 / 4, &c)).map(Out::Image).ok_or_else(|| "The view could not be drawn.".into());
+        }
+        "add_sketch" => {
+            let on: PlaneRef = read(plane(&a.plane))?;
+            let mut pen = Pen { sk: Sketch::new(on), v: &d.design.vars };
+            for (i, s) in a.shapes.into_iter().enumerate() {
+                let kind = s["type"].as_str().unwrap_or_default().to_string();
+                let s: Draw = serde_json::from_value(s).map_err(|e| format!("Shape {}: {e}. See list_options with kind shapes.", i + 1))?;
+                pen.draw(s).map_err(|e| format!("Shape {} ({kind}): {}", i + 1, say(e)))?;
+            }
+            let sketch = pen.sk;
+            let k = Kind::Sketch { sketch };
+            let id = d.design.add(&label(&k), k).map_err(say)?;
+            rename(d, id, a.name);
+        }
+        "add_feature" => {
+            let k = feature(a.feature)?;
+            let id = d.design.add(&label(&k), k).map_err(say)?;
+            // Verbrauchte Skizzen verschwinden wie beim Arbeiten von Hand.
+            let used = pixelflop_cad::model::uses(&d.design.model.step(id).ok_or("")?.kind);
+            for s in &mut d.design.model.steps {
+                if used.contains(&s.id) && matches!(s.kind, Kind::Sketch { .. }) {
+                    s.hidden = true;
+                }
+            }
+            rename(d, id, a.name);
+        }
+        "edit_step" => {
+            let s = d.design.model.step(a.step).cloned().ok_or_else(|| format!("There is no step {}. See describe_model.", a.step))?;
+            if a.delete {
+                let users = d.design.users(a.step);
+                if !users.is_empty() {
+                    return Err(format!("Other steps need this one: {users:?}. Delete those first."));
+                }
+                d.design.edit(t("Schritt löschen", "Delete Step"), |m| m.steps.retain(|x| x.id != a.step));
+            } else {
+                if let Some(c) = a.changes.as_object() {
+                    let mut v = serde_json::to_value(&s.kind).map_err(|e| e.to_string())?;
+                    if matches!(s.kind, Kind::Sketch { .. }) {
+                        let mut k = s.kind.clone();
+                        dims(&mut k, c)?;
+                        d.design.replace(&label(&s.kind), a.step, k).map_err(say)?;
+                    } else {
+                        let o = v.as_object_mut().ok_or("")?;
+                        for (k, x) in c {
+                            o.insert(k.clone(), x.clone());
+                        }
+                        d.design.replace(&label(&s.kind), a.step, feature(v)?).map_err(say)?;
+                    }
+                }
+                if let Some(off) = a.suppress {
+                    d.design.edit(t("Schritt unterdrücken", "Suppress Step"), |m| m.steps.iter_mut().filter(|x| x.id == a.step).for_each(|x| x.off = off));
+                }
+                rename(d, a.step, a.name);
+            }
+        }
+        "set_parameter" => {
+            let n = a.name.unwrap_or_default();
+            if a.delete {
+                d.design.edit(t("Parameter löschen", "Delete Parameter"), |m| m.params.retain(|p| p.name != n));
+            } else {
+                if !valid_name(&n) {
+                    return Err(format!("{n:?} is not possible as a name. Use letters, digits and _ and no unit."));
+                }
+                let x = a.value.ok_or("Missing argument: value")?;
+                let old = d.design.model.clone();
+                d.design.edit("Parameter", |m| match m.params.iter_mut().find(|p| p.name == n) {
+                    Some(p) => {
+                        p.expr = x;
+                        p.note = a.note.unwrap_or_else(|| p.note.clone());
+                    }
+                    None => m.params.push(Param { name: n, expr: x, note: a.note.unwrap_or_default() }),
+                });
+                if let Some(e) = d.design.param_errors.iter().flatten().next().cloned() {
+                    if d.design.model != old {
+                        d.design.undo();
+                    }
+                    return Err(say(e));
+                }
+            }
+        }
+        "set_body" => {
+            let b = a.body.ok_or("Missing argument: body")?;
+            d.design.state().body(b).map_err(say)?;
+            let c = a.color.as_deref().map(crate::mcp::color).transpose()?;
+            let m = a.material.map(|m| MATERIALS.iter().position(|x| x.1.eq_ignore_ascii_case(&m) || x.0.eq_ignore_ascii_case(&m)).ok_or_else(|| format!("Unknown material {m}. Known: {}", MATERIALS.map(|m| m.1).join(", ")))).transpose()?;
+            d.design.edit(t("Körper ändern", "Change Body"), |x| {
+                let l = x.look_mut(b);
+                l.name = a.name.unwrap_or_else(|| l.name.clone());
+                l.color = c.map(|c| [c[0], c[1], c[2]]).or(l.color);
+                l.material = m.unwrap_or(l.material);
+                l.hidden = a.visible.map_or(l.hidden, |v| !v);
+            });
+        }
+        "check_model" => {
+            let st = d.design.state();
+            let v: Vec<Value> = st
+                .bodies
+                .iter()
+                .map(|b| {
+                    let p = inspect::print_check(&b.solid, limits.angle, limits.room);
+                    json!({
+                        "body": b.id, "name": d.body_name(b.id), "watertight": p.closed, "separate_parts": p.parts, "fits_printer": p.fits,
+                        "needs_supports": p.overhang > 1.0, "overhang_area": r1(p.overhang), "bed_contact_area": r1(p.bed),
+                        "thinnest_wall": p.thin.is_finite().then(|| r1(p.thin)), "thinnest_at": r3(p.thin_at), "wall_ok": p.thin >= limits.wall - 1e-6,
+                    })
+                })
+                .collect();
+            let clash: Vec<Value> = super::clashes(d).into_iter().map(|(a, b, v)| json!({"bodies": [a, b], "volume": r1(v)})).collect();
+            return Ok(Out::Json(json!({"model": d.uid, "bodies": v, "overlaps": clash, "printer": {"room": limits.room, "overhang_angle": limits.angle, "thinnest_printable_wall": limits.wall}})));
+        }
+        "undo_model" => {
+            for _ in 0..a.steps.unwrap_or(1).min(200) {
+                d.design.undo();
+            }
+        }
+        "save_model" => {
+            let p = std::path::absolute(&a.path).unwrap_or(a.path);
+            if !a.overwrite && p.exists() {
+                return Err(format!("{} {}", t("Die Datei gibt es schon:", "The file already exists:"), p.display()));
+            }
+            if let Some(d) = p.parent().filter(|d| !d.is_dir()) {
+                return Err(format!("{} {}", t("Den Ordner gibt es nicht:", "The folder does not exist:"), d.display()));
+            }
+            let b = encode(d, &pixelflop_core::io::extension(&p), a.body.as_slice())?;
+            write_atomic(&p, &b).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
+            return Ok(Out::Json(json!({"saved": p.display().to_string(), "bytes": b.len()})));
+        }
+        "close_model" => {
+            app.cad_drop(i);
+            return Ok(Out::Json(json!({"closed": a.model})));
+        }
+        _ => return Err(format!("Unknown tool: {name}")),
+    }
+    d.touch();
+    app.ctx.request_repaint();
+    describe(app, false).map(Out::Json)
+}
+
+/// Ist das der Name einer 3D-Datei, die sich öffnen lässt?
+pub fn is_model(p: &Path) -> bool {
+    let e = pixelflop_core::io::extension(p);
+    e == cad_io::EXT || cad_io::IN.contains(&e.as_str())
+}
+/// Endungen, die sich schreiben lassen.
+pub fn writes() -> Vec<&'static str> {
+    [&[cad_io::EXT][..], &cad_io::OUT, &["dxf", "svg"]].concat()
+}
+/// Öffnet eine 3D-Datei und wartet darauf. `true`, wenn das Netz Lücken hatte.
+pub fn open(app: &mut App, p: &Path) -> Res<bool> {
+    let p = std::path::absolute(p).unwrap_or_else(|_| p.into());
+    if !is_model(&p) {
+        return Err("This is not a 3D file. Known: pixelflop3d, stl, 3mf, obj.".into());
+    }
+    let ext = pixelflop_core::io::extension(&p);
+    let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let (m, fixed) = if ext == cad_io::EXT { cad_io::load(&b).map(|m| (m, false)) } else { super::mesh_model(&b, &ext) }.map_err(|e| format!("{}: {}", p.display(), say(e)))?;
+    // Wie bei Bildern merkt sich das Programm keinen Pfad: Gespeichert wird nur auf Ansage.
+    app.cad_add(m, file_name(&p), None);
+    Ok(fixed)
+}
+/// Inhalt einer Datei nach ihrer Endung: eigenes Format, Netz oder Skizze.
+pub fn encode(d: &super::CadDoc, ext: &str, only: &[BodyId]) -> Res<Vec<u8>> {
+    if ext == cad_io::EXT {
+        return cad_io::save(&d.to_save(), d.thumb()).map_err(say);
+    }
+    if matches!(ext, "dxf" | "svg") {
+        let st = d.design.state();
+        let s = st.sketches.values().last().ok_or_else(|| t("Es gibt noch keine Skizze.", "There is no sketch yet.").to_string())?;
+        return Ok(if ext == "svg" { cad_io::svg(&s.sketch) } else { cad_io::dxf(&s.sketch) }.into_bytes());
+    }
+    if !cad_io::OUT.contains(&ext) {
+        return Err(format!("{} {}", t("3D-Modelle lassen sich so speichern:", "3D models can be saved as:"), writes().join(", ")));
+    }
+    cad_io::write(&d.parts(only), ext).map_err(say)
+}
+
+fn rename(d: &mut super::CadDoc, id: u32, name: Option<String>) {
+    if let (Some(n), Some(s)) = (name, d.design.model.step_mut(id)) {
+        s.name = n;
+    }
+}
+/// Maße einer Skizze ändern: Nummer des Maßes und neuer Wert.
+fn dims(k: &mut Kind, c: &Map<String, Value>) -> Res<()> {
+    let Kind::Sketch { sketch } = k else { return Ok(()) };
+    for (i, v) in c {
+        let rule = i.parse().ok().and_then(|i: Id| sketch.rules.get_mut(&i));
+        let Some(Rule::Dim { value, .. }) = rule else { return Err(format!("A sketch only accepts new values for its dimensions, by number. There is no dimension {i}.")) };
+        *value = read(v.clone())?;
+    }
+    Ok(())
+}
+
+pub fn describe(app: &App, details: bool) -> Res<Value> {
+    let d = app.m().ok_or("")?;
+    let g = &d.design;
+    let st = g.state();
+    let params: Vec<Value> = g.model.params.iter().map(|p| json!({"name": p.name, "expression": p.expr.0, "value": g.vars.0.get(&p.name).map(|v| r1(*v)), "note": p.note})).collect();
+    let steps: Vec<Value> = g
+        .model
+        .steps
+        .iter()
+        .map(|s| {
+            let mut v = json!({"step": s.id, "name": d.step_name(s)});
+            if s.off {
+                v["suppressed"] = true.into();
+            }
+            if let Some(e) = g.error(s.id) {
+                v["error"] = say(e.clone()).into();
+            }
+            match (&s.kind, st.sketches.get(&s.id)) {
+                (Kind::Sketch { .. }, Some(p)) => {
+                    v["type"] = "sketch".into();
+                    v["plane"] = json!({"origin": r3(p.frame.o), "x": r3(p.frame.x), "y": r3(p.frame.y)});
+                    v["profiles"] = p.regions.iter().map(|r| json!({"at": RegionRef::to(r).at.map(r1), "area": r1(r.area())})).collect();
+                    let dims = p.sketch.rules.iter().filter_map(|(i, r)| if let Rule::Dim { value, gauge, .. } = r { Some((i.to_string(), json!({"value": value.0, "measures": gauge}))) } else { None });
+                    v["dimensions"] = Value::Object(dims.collect());
+                }
+                (Kind::Sketch { .. }, None) => v["type"] = "sketch".into(),
+                (k, _) => v["feature"] = serde_json::to_value(k).unwrap_or_default(),
+            }
+            v
+        })
+        .collect();
+    let bodies: Vec<Value> = st
+        .bodies
+        .iter()
+        .map(|b| {
+            let s = &b.solid;
+            let (x, m) = (s.bounds(), s.mass());
+            let look = g.model.look(b.id);
+            let mat = look.map_or(0, |l| l.material);
+            let mut v = json!({
+                "body": b.id, "name": d.body_name(b.id), "min": r3(x.min), "max": r3(x.max), "size": r3(x.size()), "volume": r1(m.volume), "area": r1(m.area),
+                "center_of_mass": r3(m.center), "material": MATERIALS.get(mat).map(|m| m.1), "grams": r1(super::grams(m.volume, mat)), "visible": !d.hidden(b.id),
+            });
+            if details {
+                v["faces"] = s.faces.iter().enumerate().take(400).filter_map(|(i, f)| face(s.face_point(i as u32)?.0, &f.surf, s.face_area(i as u32))).collect();
+                v["edges"] = s
+                    .edges()
+                    .iter()
+                    .filter(|e| !e.smooth)
+                    .take(600)
+                    .map(|e| {
+                        let p = s.edge_pts(e);
+                        let k = (p.len() - 1) / 2;
+                        json!({"at": r3(pixelflop_cad::math::lerp(p[k], p[k + 1], 0.5)), "length": r1(p.windows(2).map(|w| dist(w[0], w[1])).sum()), "closed": e.closed, "convex": e.convex})
+                    })
+                    .collect();
+            }
+            v
+        })
+        .collect();
+    let b: Bounds = st.bounds();
+    Ok(json!({
+        "model": d.uid, "name": d.title, "units": "mm", "size": if b.is_empty() { Value::Null } else { json!(r3(b.size())) }, "parameters": params, "steps": steps, "bodies": bodies,
+        "unsaved_changes": d.dirty(), "can_undo": g.can_undo().is_some(),
+    }))
+}
+fn face(at: V3, s: &Surf, area: f64) -> Option<Value> {
+    let mut v = match s {
+        Surf::Plane { n, .. } => json!({"kind": "plane", "normal": r3(*n)}),
+        Surf::Cylinder { a, r, o } => json!({"kind": "cylinder", "axis": r3(*a), "through": r3(*o), "diameter": r1(r * 2.0)}),
+        Surf::Cone { a, .. } => json!({"kind": "cone", "axis": r3(*a)}),
+        Surf::Sphere { c, r } => json!({"kind": "sphere", "center": r3(*c), "diameter": r1(r * 2.0)}),
+        Surf::Torus { c, .. } => json!({"kind": "torus", "center": r3(*c)}),
+        Surf::Free => json!({"kind": "free"}),
+    };
+    v["at"] = json!(r3(at));
+    v["area"] = r1(area).into();
+    Some(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_example_can_be_read() {
+        let list = features();
+        for f in list.as_array().unwrap() {
+            feature(f.clone()).unwrap_or_else(|e| panic!("{f}: {e}"));
+        }
+        // Zu jedem Schritt, der sich so anlegen lässt, gibt es ein Beispiel.
+        for (tag, ..) in Kind::NAMES {
+            assert!(matches!(tag, "sketch" | "mesh" | "relief" | "canvas") || list.as_array().unwrap().iter().any(|f| f["type"] == tag), "{tag}");
+        }
+        let v = Vars([("height".into(), 5.0), ("depth".into(), 20.0)].into());
+        for s in shapes().as_array().unwrap() {
+            let mut p = Pen { sk: Sketch::default(), v: &v };
+            p.draw(serde_json::from_value(s.clone()).unwrap()).unwrap_or_else(|e| panic!("{s}: {e:?}"));
+            let old = p.sk.points.clone();
+            p.sk.solve(&v).unwrap_or_else(|e| panic!("{s}: {e:?}"));
+            assert!(old.iter().all(|(i, q)| dist2(*q, p.sk.pt(*i)) < 1e-4), "{s} verrutscht");
+        }
+        assert!(feature(json!({"type": "fillet", "edges": [], "r": 2, "radius": 2})).unwrap_err().contains("radius"));
+    }
+}

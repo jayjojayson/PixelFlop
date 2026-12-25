@@ -27,7 +27,7 @@ fn menus() -> Vec<(&'static str, Vec<Option<Cmd>>)> {
     let s = |v: &[Cmd]| v.iter().map(|c| Some(*c)).collect::<Vec<_>>();
     let join = |v: Vec<Vec<Option<Cmd>>>| v.join(&None);
     vec![
-        (t("Datei", "File"), join(vec![s(&[New, Open, Place]), s(&[Save, SaveAs, Export]), s(&[Print]), s(&[Close, Quit])])),
+        (t("Datei", "File"), join(vec![s(&[New, X(Extra::NewModel), Open, Place]), s(&[Save, SaveAs, Export]), s(&[X(Extra::ToRelief)]), s(&[Print]), s(&[Close, Quit])])),
         (t("Bearbeiten", "Edit"), join(vec![s(&[Undo, Redo]), s(&[Cut, Copy, Paste, Clear]), s(&[FillFg, Transform]), s(&[X(Extra::MakeImage), X(Extra::Assistant)]), s(&[Palette, Prefs])])),
         (t("Bild", "Image"), join(vec![s(&[ImageSize, CanvasSize, CropSel]), s(&[RotCw, RotCcw, FlipH, FlipV])])),
         (t("Ebene", "Layer"), join(vec![s(&[NewLayer, DupLayer, DelLayer, RenameLayer]), s(&[LayerUp, LayerDown]), s(&[Merge, Flatten])])),
@@ -41,7 +41,7 @@ fn menus() -> Vec<(&'static str, Vec<Option<Cmd>>)> {
 impl App {
     /// Gehört ein Befehl zur eingestellten Anzeige?
     pub fn shows(&self, c: Cmd) -> bool {
-        !self.set.simple || matches!(c, Cmd::Recent(_) | Cmd::SetTheme(_) | Cmd::FollowSystem | Cmd::Language(_) | Cmd::HidePanels) || menus().iter().any(|m| m.1.contains(&Some(c)))
+        !self.set.simple || self.m().is_some() || matches!(c, Cmd::Recent(_) | Cmd::SetTheme(_) | Cmd::FollowSystem | Cmd::Language(_) | Cmd::HidePanels) || menus().iter().any(|m| m.1.contains(&Some(c)))
     }
     /// Sichtbare Werkzeuge einer Gruppe.
     pub fn group_tools(&self, i: usize) -> Vec<Tool> {

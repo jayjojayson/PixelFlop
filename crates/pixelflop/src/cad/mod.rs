@@ -1,0 +1,903 @@
+//! Der 3D-Bereich: Modelle neben den Bildern, mit eigener Ansicht, Skizzen, Arbeitsschritten und Zeitleiste.
+
+pub mod cmd;
+pub mod form;
+pub mod panels;
+pub mod sketch;
+pub mod tools;
+pub mod view;
+
+use crate::app::App;
+use crate::commands::Cmd;
+use crate::dialogs::{After, Dialog};
+use crate::files::{Backup, file_name, stem, with_ext};
+use crate::lang::{de, msg, t};
+use crate::more::Extra;
+use cmd::CadCmd;
+use eframe::egui::*;
+use pixelflop_cad::io as cad_io;
+use pixelflop_cad::math::{Bounds, Frame, V3};
+use pixelflop_cad::model::{Blob, Design, Kind, MATERIALS, Model, Step};
+use pixelflop_cad::refs::{AxisRef, BodyId, PlaneRef};
+use pixelflop_cad::sketch::Id as SkId;
+use pixelflop_cad::solid::Solid;
+use pixelflop_cad::view::{Camera, Picture};
+use pixelflop_cad::{Error, inspect};
+use pixelflop_core::buffer::PixelBuf;
+use pixelflop_core::document::{Document, Layer};
+use pixelflop_core::io::{self, write_atomic};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Etwas, das man in der Ansicht oder im Browser wählen kann.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pick {
+    Body(BodyId),
+    Face(BodyId, u32),
+    Edge(BodyId, usize),
+    Plane(PlaneRef),
+    Axis(AxisRef),
+    Sketch(u32),
+    Region(u32, usize),
+    Curve(u32, SkId),
+    Step(u32),
+}
+
+#[derive(Default)]
+pub enum Mode {
+    #[default]
+    Idle,
+    /// Ebene für eine neue Skizze wählen.
+    Place,
+    Sketch(Box<sketch::SketchEdit>),
+    Form(Box<form::Form>),
+    Measure(Vec<(Pick, V3)>),
+}
+
+/// Schnittansicht: Achse (0 bis 2), Lage und Seite.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Section {
+    pub axis: usize,
+    pub at: f64,
+    pub flip: bool,
+}
+impl Section {
+    pub fn plane(&self) -> (V3, f64) {
+        let mut n = [0.0; 3];
+        n[self.axis] = if self.flip { -1.0 } else { 1.0 };
+        (n, n[self.axis] * self.at)
+    }
+}
+/// Laufende Wiedergabe: so viele Schritte sind zu sehen, und seit wann.
+#[derive(Clone, Copy)]
+pub struct Play {
+    pub at: usize,
+    pub since: Option<f64>,
+}
+/// Ergebnis der Druckprüfung mit eingefärbten Dreiecken je Körper.
+pub struct Check {
+    pub list: Vec<(BodyId, inspect::Print, Arc<Vec<[u8; 4]>>)>,
+    pub rev: u64,
+}
+
+pub struct CadDoc {
+    pub uid: u64,
+    pub title: String,
+    pub path: Option<PathBuf>,
+    pub design: Design,
+    saved: Model,
+    dirty: bool,
+    pub autosaved: u64,
+    /// Zählt bei jeder sichtbaren Änderung hoch.
+    pub rev: u64,
+    pub cam: Camera,
+    /// Ziel einer Kamerafahrt.
+    pub goal: Option<Camera>,
+    pub sel: Vec<(Pick, V3)>,
+    pub hover: Option<(Pick, V3)>,
+    pub mode: Mode,
+    pub edges: bool,
+    pub wire: bool,
+    pub origin: bool,
+    /// Die Grundebenen sind nur zu sehen, weil noch kein Körper da ist.
+    pub guide: bool,
+    pub section: Option<Section>,
+    pub play: Option<Play>,
+    pub check: Option<Check>,
+    pub clash: Vec<(BodyId, BodyId, f64)>,
+    pub pic: Picture,
+    pub key: Option<view::Shown>,
+    pub tex: Option<TextureHandle>,
+    /// Vorlagenbilder als Texturen, nach Nummer.
+    pub images: std::collections::HashMap<u32, TextureHandle>,
+}
+impl CadDoc {
+    pub fn new(model: Model, title: String, path: Option<PathBuf>) -> Self {
+        let empty = model.steps.is_empty();
+        let design = Design::new(model.clone());
+        let mut d = Self {
+            uid: pixelflop_core::document::new_id(),
+            title,
+            path,
+            design,
+            saved: model,
+            dirty: false,
+            autosaved: 0,
+            rev: 1,
+            cam: Camera::default(),
+            goal: None,
+            sel: vec![],
+            hover: None,
+            mode: Mode::Idle,
+            edges: true,
+            wire: false,
+            origin: empty,
+            guide: empty,
+            section: None,
+            play: None,
+            check: None,
+            clash: vec![],
+            pic: Picture::default(),
+            key: None,
+            tex: None,
+            images: Default::default(),
+        };
+        d.cam.fit(&d.bounds(), 1.4);
+        d
+    }
+    pub fn dirty(&self) -> bool {
+        self.dirty || matches!(&self.mode, Mode::Sketch(s) if s.changed())
+    }
+    /// Nach jeder Änderung am Modell aufrufen.
+    pub fn touch(&mut self) {
+        self.rev += 1;
+        self.play = None;
+        self.dirty = *self.settled() != self.saved;
+        self.clash.clear();
+        let st = self.design.state();
+        if self.guide && !st.bodies.is_empty() {
+            (self.guide, self.origin) = (false, false);
+        }
+        // Eine Auswahl, die es nicht mehr gibt, würde ins Leere zeigen.
+        let ok = |p: &Pick| match p {
+            Pick::Body(b) => st.body(*b).is_ok(),
+            Pick::Face(b, f) => st.body(*b).is_ok_and(|b| (*f as usize) < b.solid.faces.len()),
+            Pick::Edge(b, e) => st.body(*b).is_ok_and(|b| *e < b.solid.edges().len()),
+            Pick::Sketch(s) => st.sketches.contains_key(s),
+            Pick::Region(s, i) => st.sketches.get(s).is_some_and(|s| *i < s.regions.len()),
+            Pick::Curve(s, c) => st.sketches.get(s).is_some_and(|s| s.sketch.curves.contains_key(c)),
+            Pick::Plane(PlaneRef::Made(i)) => st.planes.contains_key(i),
+            Pick::Step(i) => self.design.model.step(*i).is_some(),
+            _ => true,
+        };
+        self.sel.retain(|p| ok(&p.0));
+        if self.hover.as_ref().is_some_and(|p| !ok(&p.0)) {
+            self.hover = None;
+        }
+        if let Mode::Measure(v) = &mut self.mode {
+            v.retain(|p| ok(&p.0));
+        }
+    }
+    /// Modell ohne den Schritt, der gerade eingestellt wird.
+    pub fn settled(&self) -> &Model {
+        match &self.mode {
+            Mode::Form(f) => &f.old,
+            Mode::Sketch(s) => &s.old,
+            _ => &self.design.model,
+        }
+    }
+    /// Stand zum Sichern, mit einer offenen Skizze.
+    pub fn to_save(&self) -> Model {
+        let mut m = self.settled().clone();
+        if let Mode::Sketch(s) = &self.mode {
+            s.store(&mut m);
+        }
+        m
+    }
+    pub fn mark_saved(&mut self) {
+        self.saved = self.settled().clone();
+        self.dirty = false;
+    }
+    /// Gilt als ungesichert, etwa nach einer Wiederherstellung.
+    pub fn mark_lost(&mut self) {
+        self.saved = Model::default();
+        self.dirty = true;
+        self.autosaved = u64::MAX;
+    }
+    pub fn open_form(&mut self, f: form::Form) {
+        self.mode = Mode::Form(Box::new(f));
+        self.rev += 1;
+    }
+    pub fn can_undo(&self) -> (bool, bool) {
+        match &self.mode {
+            Mode::Sketch(s) => s.can_undo(),
+            Mode::Form(_) => (true, false),
+            _ => (self.design.can_undo().is_some(), self.design.can_redo().is_some()),
+        }
+    }
+    /// Alles Sichtbare: Körper, Skizzen und Vorlagen.
+    pub fn bounds(&self) -> Bounds {
+        let st = self.design.state();
+        let mut b = Bounds::default();
+        st.bodies.iter().filter(|x| !self.hidden(x.id)).for_each(|x| b.join(&x.solid.bounds()));
+        for (id, s) in &st.sketches {
+            if self.design.model.step(*id).is_some_and(|s| !s.hidden) {
+                s.sketch.curves.keys().flat_map(|c| s.sketch.trace(*c)).for_each(|p| b.add(s.frame.at(p)));
+            }
+        }
+        if b.is_empty() { Bounds { min: [-30.0, -30.0, 0.0], max: [30.0, 30.0, 20.0] } } else { b }
+    }
+    /// Zahl der Schritte vor der Zeitmarke, beim Abspielen der gezeigten.
+    pub fn marker(&self) -> usize {
+        let n = self.design.model.steps.len();
+        self.play.map_or(self.design.model.upto.unwrap_or(n), |p| p.at).min(n)
+    }
+    /// Stand, der gerade zu sehen ist.
+    pub fn shown(&self) -> Arc<pixelflop_cad::model::State> {
+        match self.play.and_then(|p| self.design.model.steps.get(p.at)) {
+            Some(s) => self.design.before(s.id),
+            None => self.design.state(),
+        }
+    }
+    /// Ist ein Schritt eingeblendet? Beim Abspielen gilt das auch für den, der gerade dazugekommen ist.
+    pub fn seen(&self, id: u32) -> bool {
+        self.design.model.step(id).is_some_and(|s| !s.hidden) || self.play.is_some_and(|p| p.at.checked_sub(1).and_then(|i| self.design.model.steps.get(i)).is_some_and(|s| s.id == id))
+    }
+    /// Rückt die Wiedergabe weiter; am letzten Schritt bleibt sie stehen.
+    fn play_tick(&mut self, now: f64, ctx: &Context) {
+        let Some(mut p) = self.play else { return };
+        let steps = &self.design.model.steps;
+        let wait = (14.0 / steps.len().max(1) as f64).clamp(0.3, 0.9);
+        let since = *p.since.get_or_insert(now);
+        if now - since >= wait {
+            p = Play { at: p.at + 1, since: Some(now) };
+        }
+        // Ausgesetzte Schritte ändern nichts und werden übersprungen.
+        while p.at > 0 && steps.get(p.at - 1).is_some_and(|s| s.off) {
+            p.at += 1;
+        }
+        self.play = (p.at < steps.len() && matches!(self.mode, Mode::Idle)).then_some(p);
+        if self.play.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((wait - (now - p.since.unwrap_or(now))).max(0.0)));
+        }
+        if p.since == Some(now) {
+            // Zeitleiste und Tasten sind in diesem Bild schon gezeichnet.
+            ctx.request_repaint();
+        }
+    }
+    pub fn hidden(&self, b: BodyId) -> bool {
+        self.design.model.look(b).is_some_and(|l| l.hidden)
+    }
+    pub fn color(&self, b: BodyId) -> [u8; 3] {
+        self.design.model.look(b).and_then(|l| l.color).unwrap_or(COLOR)
+    }
+    pub fn body_name(&self, b: BodyId) -> String {
+        if let Some(l) = self.design.model.look(b).filter(|l| !l.name.is_empty()) {
+            return l.name.clone();
+        }
+        let i = self.design.state().bodies.iter().position(|x| x.id == b).unwrap_or(0);
+        format!("{} {}", t("Körper", "Body"), i + 1)
+    }
+    pub fn step_name(&self, s: &Step) -> String {
+        if !s.name.is_empty() {
+            return s.name.clone();
+        }
+        // Gleichartige Schritte werden durchgezählt.
+        let n = self.design.model.steps.iter().take_while(|x| x.id != s.id).filter(|x| x.kind.index() == s.kind.index()).count();
+        format!("{} {}", form::kind_name(&s.kind), n + 1)
+    }
+    /// Gewählte Körper, auch über ihre Flächen und Kanten.
+    pub fn picked_bodies(&self) -> Vec<BodyId> {
+        let mut v: Vec<BodyId> = self
+            .sel
+            .iter()
+            .filter_map(|p| match p.0 {
+                Pick::Body(b) | Pick::Face(b, _) | Pick::Edge(b, _) => Some(b),
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+    pub fn parts(&self, only: &[BodyId]) -> Vec<cad_io::Part> {
+        cad_io::parts(&self.design.model, &self.design.state(), only, &|b| self.body_name(b), &|b| self.color(b))
+    }
+    /// Bild der Ansicht in fester Größe, ohne Hilfslinien.
+    pub fn picture(&self, w: usize, h: usize, cam: &Camera) -> Picture {
+        let k = crate::theme::Tokens::of(crate::theme::Theme::Light);
+        let s = view::scene(self, &self.design.state(), &k, false);
+        pixelflop_cad::view::render(&s, cam, w, h, 3)
+    }
+    pub fn thumb(&self) -> Option<Vec<u8>> {
+        let mut c = Camera::default();
+        c.fit(&self.bounds(), 1.0);
+        let p = self.picture(256, 256, &c);
+        png(p)
+    }
+}
+/// Farbe von Körpern ohne eigene.
+pub const COLOR: [u8; 3] = [150, 165, 186];
+
+pub fn pixels(p: Picture) -> Option<PixelBuf> {
+    let data = p.rgba.chunks_exact(4).flat_map(|c| Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3]).to_srgba_unmultiplied()).collect();
+    PixelBuf::from_raw(p.w as u32, p.h as u32, data)
+}
+pub fn png(p: Picture) -> Option<Vec<u8>> {
+    let o = io::flat::ExportOptions { format: io::flat::Format::Png, ..Default::default() };
+    io::flat::encode(&pixels(p)?, &Default::default(), &o).ok()
+}
+
+#[derive(Default)]
+pub struct Cad {
+    /// Zeigt das Fenster gerade den 3D-Bereich?
+    pub on: bool,
+    pub docs: Vec<CadDoc>,
+    pub cur: usize,
+    /// Beim nächsten Zeichnen aufklappen: 0 Eigenschaften, 1 Parameter.
+    pub unfold: Option<usize>,
+    /// Flächen der schwebenden Boxen über der Ansicht.
+    pub cards: Vec<eframe::egui::Rect>,
+    /// Umbenennen im Browser: was, Text, eben erst begonnen.
+    pub rename: Option<(Pick, String, bool)>,
+    pub search: String,
+}
+
+impl App {
+    /// Aktives Modell, falls der 3D-Bereich zu sehen ist.
+    pub fn m(&self) -> Option<&CadDoc> {
+        self.cad.docs.get(self.cad.cur).filter(|_| self.cad.on)
+    }
+    pub fn mm(&mut self) -> Option<&mut CadDoc> {
+        let on = self.cad.on;
+        self.cad.docs.get_mut(self.cad.cur).filter(|_| on)
+    }
+    pub fn cad_fail(&mut self, e: &Error) {
+        self.error(msg(e.message(de())));
+    }
+    pub fn set_space(&mut self, cad: bool) {
+        if self.cad.on != cad {
+            self.finish_modes();
+            self.act = crate::canvas::Act::None;
+            self.cad.on = cad;
+        }
+    }
+    pub fn cad_new(&mut self) {
+        // Leere, unberührte Modelle nicht stapeln.
+        let n = self.cad.docs.len() + 1;
+        let title = if n == 1 { t("Modell", "Model").to_string() } else { format!("{} {n}", t("Modell", "Model")) };
+        self.cad_add(Model::default(), title, None);
+    }
+    pub fn cad_add(&mut self, m: Model, title: String, path: Option<PathBuf>) -> u64 {
+        self.set_space(true);
+        self.cad.docs.push(CadDoc::new(m, title, path));
+        self.cad.cur = self.cad.docs.len() - 1;
+        self.cad.rename = None;
+        self.ctx.request_repaint();
+        self.cad.docs[self.cad.cur].uid
+    }
+    /// Öffnet Modelle und Netze; `false`, wenn die Datei keine 3D-Datei ist.
+    pub fn cad_open(&mut self, p: &PathBuf) -> bool {
+        let ext = io::extension(p);
+        if ext != cad_io::EXT && !cad_io::IN.contains(&ext.as_str()) {
+            return false;
+        }
+        if let Some(i) = self.cad.docs.iter().position(|d| d.path.as_ref() == Some(p)) {
+            self.set_space(true);
+            self.cad.cur = i;
+            return true;
+        }
+        let p = p.clone();
+        self.spawn(&format!("{} {}", t("Öffne", "Opening"), file_name(&p)), move || {
+            let r = std::fs::read(&p).map_err(|e| Error::File(e.to_string())).and_then(|b| if ext == cad_io::EXT { cad_io::load(&b).map(|m| (m, false)) } else { mesh_model(&b, &ext) });
+            Box::new(move |a: &mut App| match r {
+                Ok((m, fixed)) => {
+                    let own = ext == cad_io::EXT;
+                    let title = if own { file_name(&p) } else { stem_any(&p) };
+                    a.cad_add(m, title, own.then(|| p.clone()));
+                    if fixed {
+                        a.toast(t("Das Netz hatte Lücken. Sie wurden geschlossen.", "The mesh had gaps. They were closed."));
+                    }
+                    a.set.add_recent(&p);
+                    a.set.save();
+                }
+                Err(e) => {
+                    a.set.recent.retain(|r| *r != p || p.exists());
+                    a.error(format!("{}: {}", file_name(&p), msg(e.message(de()))));
+                }
+            })
+        });
+        true
+    }
+    pub fn cad_save(&mut self, i: usize, save_as: bool) -> bool {
+        let Some(d) = self.cad.docs.get(i) else { return false };
+        let path = match d.path.clone().filter(|_| !save_as) {
+            Some(p) => p,
+            None => {
+                let f = self.picker().set_title(t("3D-Modell speichern", "Save 3D Model")).add_filter("PixelFlop 3D", &[cad_io::EXT]).set_file_name(format!("{}.{}", cad_stem(&d.title), cad_io::EXT));
+                match f.save_file() {
+                    Some(p) => with_ext(p, cad_io::EXT),
+                    None => return false,
+                }
+            }
+        };
+        self.cad_save_to(i, path)
+    }
+    pub fn cad_save_to(&mut self, i: usize, path: PathBuf) -> bool {
+        let Some(d) = self.cad.docs.get_mut(i) else { return false };
+        let thumb = d.thumb();
+        match cad_io::save(&d.to_save(), thumb).and_then(|b| write_atomic(&path, &b).map_err(|e| Error::File(e.message(de())))) {
+            Ok(()) => {
+                // Eine offene Skizze ist in der Datei, zählt hier aber erst nach dem Abschließen.
+                d.mark_saved();
+                d.title = file_name(&path);
+                d.path = Some(path.clone());
+                let uid = d.uid;
+                self.session.forget(uid);
+                self.set.add_recent(&path);
+                self.set.save();
+                self.toast(format!("{} {}", t("Gespeichert:", "Saved:"), file_name(&path)));
+                true
+            }
+            Err(e) => {
+                self.error(format!("{} {}", t("Speichern fehlgeschlagen.", "Saving failed."), msg(e.message(de()))));
+                false
+            }
+        }
+    }
+    pub fn cad_close(&mut self, i: usize) {
+        let Some(d) = self.cad.docs.get(i) else { return };
+        if d.dirty() {
+            let uid = d.uid;
+            self.set_space(true);
+            self.cad.cur = i;
+            self.dialog = Some(Dialog::Unsaved { uid, after: After::One });
+            return;
+        }
+        self.cad_drop(i);
+    }
+    pub fn cad_drop(&mut self, i: usize) {
+        if i >= self.cad.docs.len() {
+            return;
+        }
+        let d = self.cad.docs.remove(i);
+        self.session.forget(d.uid);
+        if self.cad.cur > i || self.cad.cur >= self.cad.docs.len() {
+            self.cad.cur = self.cad.cur.saturating_sub(1);
+        }
+        self.cad.rename = None;
+        if self.cad.docs.is_empty() && !self.docs.is_empty() {
+            self.cad.on = false;
+        }
+    }
+    /// Gibt an, ob ein allgemeiner Befehl hier schon erledigt ist.
+    pub fn cad_takes(&mut self, c: Cmd) -> bool {
+        if !self.cad.on {
+            return false;
+        }
+        match c {
+            Cmd::Save => _ = self.cad_save(self.cad.cur, false),
+            Cmd::SaveAs => _ = self.cad_save(self.cad.cur, true),
+            Cmd::Close if self.m().is_some() => self.cad_close(self.cad.cur),
+            Cmd::Undo | Cmd::Redo => self.cad_undo(c == Cmd::Undo),
+            Cmd::Clear => self.cad_delete(),
+            Cmd::ZoomIn | Cmd::ZoomOut => {
+                if let Some(d) = self.mm() {
+                    let mut g = d.goal.unwrap_or(d.cam);
+                    g.span = (g.span * if c == Cmd::ZoomIn { 0.8 } else { 1.25 }).clamp(0.05, 1e5);
+                    d.goal = Some(g);
+                }
+            }
+            Cmd::Fit => self.cad_run(CadCmd::Fit),
+            Cmd::Export => self.cad_run(CadCmd::ExportStl),
+            Cmd::X(Extra::NextDoc | Extra::PrevDoc) => {
+                let n = self.cad.docs.len().max(1);
+                self.cad.cur = (self.cad.cur + if c == Cmd::X(Extra::NextDoc) { 1 } else { n - 1 }) % n;
+            }
+            // Alles Übrige, was ein Bild braucht, hat hier keine Bedeutung.
+            c => return c.needs_doc() || c.pictures(),
+        }
+        true
+    }
+    fn cad_undo(&mut self, back: bool) {
+        let Some(d) = self.mm() else { return };
+        match &mut d.mode {
+            Mode::Sketch(s) => s.undo(back),
+            // Ein offener Schritt wird verworfen, statt darunter etwas zurückzunehmen.
+            Mode::Form(_) if back => self.form_end(false),
+            Mode::Form(_) => {}
+            _ => {
+                if back {
+                    d.design.undo();
+                } else {
+                    d.design.redo();
+                }
+                d.touch();
+            }
+        }
+    }
+    fn cad_delete(&mut self) {
+        let Some(d) = self.mm() else { return };
+        if let Mode::Sketch(s) = &mut d.mode {
+            s.delete();
+            return;
+        }
+        if !matches!(d.mode, Mode::Idle) {
+            return;
+        }
+        let steps: Vec<u32> = d
+            .sel
+            .iter()
+            .filter_map(|p| match &p.0 {
+                Pick::Step(i) | Pick::Sketch(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i)) | Pick::Region(i, _) | Pick::Curve(i, _) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        if !steps.is_empty() {
+            self.cad_delete_steps(&steps);
+            return;
+        }
+        let bodies = d.picked_bodies();
+        if !bodies.is_empty() {
+            match d.design.add(form::kind_name(&Kind::Remove { bodies: vec![] }), Kind::Remove { bodies }) {
+                Ok(_) => d.touch(),
+                Err(e) => self.cad_fail(&e),
+            }
+        }
+    }
+    pub fn cad_delete_steps(&mut self, ids: &[u32]) {
+        let Some(d) = self.mm() else { return };
+        let used = ids.iter().any(|i| d.design.users(*i).iter().any(|u| !ids.contains(u)));
+        d.design.edit(t("Schritt gelöscht", "Step deleted"), |m| {
+            for i in ids {
+                if let Some(p) = m.steps.iter().position(|s| s.id == *i) {
+                    m.steps.remove(p);
+                    m.upto = m.upto.map(|u| if p < u { u - 1 } else { u });
+                }
+            }
+        });
+        d.touch();
+        if used {
+            self.toast(t("Andere Schritte haben darauf aufgebaut. Rückgängig stellt alles wieder her.", "Other steps were built on it. Undo restores everything."));
+        }
+    }
+
+    /// Spielt den Aufbau ab der Zeitmarke ab, vom Ende aus wieder von vorn. Noch einmal hält an dieser Stelle an.
+    pub fn cad_play(&mut self) {
+        let Some(d) = self.mm() else { return };
+        let n = d.design.model.steps.len();
+        let playing = d.play.is_some();
+        let at = d.marker();
+        if n == 0 || !matches!(d.mode, Mode::Idle) {
+            return;
+        }
+        let upto = (playing && at < n).then_some(at);
+        if d.design.model.upto != upto {
+            d.design.edit(t("Zeitmarke", "Time marker"), |m| m.upto = upto);
+            d.touch();
+        }
+        d.play = (!playing).then_some(Play { at: if at < n { at.max(1) } else { 1 }, since: None });
+        d.hover = None;
+    }
+    pub fn cad_run(&mut self, c: CadCmd) {
+        let Some(d) = self.mm() else { return };
+        if c.group() != cmd::Group::View {
+            d.play = None;
+        }
+        if c.draws() {
+            if matches!(d.mode, Mode::Sketch(_)) {
+                self.sketch_cmd(c);
+            }
+            return;
+        }
+        // Reine Ansichtsbefehle lassen offene Schritte in Ruhe.
+        if !matches!(c.group(), cmd::Group::View) && !matches!(c, CadCmd::Section | CadCmd::Params) {
+            match &d.mode {
+                Mode::Form(f) => {
+                    let ok = !f.stale && d.design.error(f.id).is_none();
+                    self.form_end(ok);
+                }
+                Mode::Sketch(_) => self.sketch_done(true),
+                Mode::Measure(_) | Mode::Place => {
+                    let same = matches!((&d.mode, c), (Mode::Measure(_), CadCmd::Measure) | (Mode::Place, CadCmd::Sketch));
+                    d.mode = Mode::Idle;
+                    d.rev += 1;
+                    if same {
+                        return;
+                    }
+                }
+                Mode::Idle => {}
+            }
+        }
+        let Some(d) = self.mm() else { return };
+        let st = d.design.state();
+        let look = |d: &mut CadDoc, f: &Frame| {
+            let mut g = d.goal.unwrap_or(d.cam);
+            g.face(f);
+            let b = d.bounds();
+            g.fit(&b, 1.4);
+            d.goal = Some(g);
+        };
+        match c {
+            CadCmd::Sketch => {
+                let on = d.sel.iter().find_map(|(p, _)| match form::adapt(p, form::Want::Plane, &st) {
+                    Some(Pick::Plane(p)) => Some(p),
+                    _ => None,
+                });
+                match on {
+                    Some(p) => self.sketch_new(p),
+                    None => {
+                        d.mode = Mode::Place;
+                        d.rev += 1;
+                    }
+                }
+            }
+            CadCmd::EditSketch => {
+                let id = d.sel.iter().find_map(|(p, _)| if let Pick::Sketch(s) | Pick::Region(s, _) | Pick::Curve(s, _) | Pick::Step(s) = p { Some(*s) } else { None }).filter(|s| st.sketches.contains_key(s)).or(st.sketches.keys().last().copied());
+                match id {
+                    Some(i) => self.sketch_edit(i),
+                    None => self.toast(t("Es gibt noch keine Skizze.", "There is no sketch yet.")),
+                }
+            }
+            CadCmd::Params => self.cad.unfold = Some(1),
+            CadCmd::Play => self.cad_play(),
+            CadCmd::Measure => {
+                let v = std::mem::take(&mut d.sel).into_iter().filter(|p| view::measurable(&p.0)).take(2).collect();
+                d.mode = Mode::Measure(v);
+                d.rev += 1;
+            }
+            CadCmd::Section => {
+                let b = d.bounds();
+                d.section = if d.section.is_some() { None } else { Some(Section { axis: 1, at: b.center()[1], flip: true }) };
+                d.rev += 1;
+            }
+            CadCmd::PrintCheck => {
+                if d.check.take().is_some() {
+                    d.rev += 1;
+                } else {
+                    self.cad_check();
+                }
+            }
+            CadCmd::Clash => {
+                let v = clashes(d);
+                d.clash = v.clone();
+                d.sel = v.iter().flat_map(|c| [c.0, c.1]).map(|b| (Pick::Body(b), [0.0; 3])).collect();
+                d.rev += 1;
+                if v.is_empty() {
+                    self.toast(t("Keine Überschneidungen gefunden.", "No interference found."));
+                } else {
+                    let s: Vec<String> = v.iter().map(|(a, b, x)| format!("{} ∩ {}: {} mm³", d.body_name(*a), d.body_name(*b), num(*x))).collect();
+                    self.toast(s.join("\n"));
+                }
+            }
+            CadCmd::ImportMesh | CadCmd::ImportLines | CadCmd::Canvas | CadCmd::Relief => self.cad_import(c),
+            CadCmd::ExportStl => self.cad_export("stl", "STL"),
+            CadCmd::Export3mf => self.cad_export("3mf", "3MF"),
+            CadCmd::ExportObj => self.cad_export("obj", "OBJ"),
+            CadCmd::ExportPly => self.cad_export("ply", "PLY"),
+            CadCmd::ExportSketch => self.cad_export_sketch(),
+            CadCmd::ToImage => {
+                let (w, h) = (1920, 1280);
+                let p = d.picture(w, h, &d.cam);
+                let title = cad_stem(&d.title);
+                if let Some(b) = pixels(p) {
+                    let doc = Document::from_layers(w as u32, h as u32, 144.0, vec![Layer::raster(title.clone(), b, 0, 0)]);
+                    self.set_space(false);
+                    self.add_doc(doc, title, None, t("Aus 3D-Ansicht", "From 3D view"));
+                }
+            }
+            CadCmd::Fit => {
+                let mut g = d.goal.unwrap_or(d.cam);
+                g.fit(&d.bounds(), 1.4);
+                d.goal = Some(g);
+            }
+            CadCmd::Home => {
+                let mut g = Camera { persp: d.cam.persp, ..Default::default() };
+                g.fit(&d.bounds(), 1.4);
+                d.goal = Some(g);
+            }
+            CadCmd::Top => look(d, &Frame::XY),
+            CadCmd::Front => look(d, &Frame::XZ),
+            CadCmd::Side => look(d, &Frame::YZ),
+            CadCmd::LookAt => {
+                let f = d.sel.iter().find_map(|(p, _)| match form::adapt(p, form::Want::Plane, &st) {
+                    Some(Pick::Plane(p)) => st.plane(&p).ok(),
+                    _ => None,
+                });
+                match f {
+                    Some(f) => look(d, &f),
+                    None => self.toast(t("Zuerst eine ebene Fläche oder Ebene wählen.", "Select a flat face or plane first.")),
+                }
+            }
+            CadCmd::Persp => d.cam.persp = !d.cam.persp,
+            CadCmd::Edges => (d.edges, d.rev) = (!d.edges, d.rev + 1),
+            CadCmd::Wire => (d.wire, d.rev) = (!d.wire, d.rev + 1),
+            CadCmd::Origin => (d.origin, d.guide, d.rev) = (!d.origin, false, d.rev + 1),
+            c => self.form_new(c),
+        }
+    }
+
+    pub fn cad_check(&mut self) {
+        let limits = self.set.print3d;
+        let Some(d) = self.mm() else { return };
+        let list = d
+            .design
+            .state()
+            .bodies
+            .iter()
+            .filter(|b| !d.hidden(b.id))
+            .map(|b| {
+                let s = &b.solid;
+                let r = inspect::print_check(s, limits.angle, limits.room);
+                let floor = s.bounds().min[2];
+                let paint = (0..s.tris.len()).map(|i| if inspect::hangs(s, i, limits.angle, floor) { [235, 92, 60, 255] } else { [0; 4] }).collect();
+                (b.id, r, Arc::new(paint))
+            })
+            .collect::<Vec<_>>();
+        let empty = list.is_empty();
+        d.check = Some(Check { list, rev: d.rev + 1 });
+        d.rev += 1;
+        self.cad.unfold = Some(0);
+        if empty {
+            self.toast(t("Es gibt noch keinen Körper.", "There is no body yet."));
+        }
+    }
+
+    fn cad_import(&mut self, c: CadCmd) {
+        let mesh = c == CadCmd::ImportMesh;
+        let (title, ext): (&str, &[&str]) = match c {
+            CadCmd::ImportMesh => (t("Netz einlesen", "Import Mesh"), &cad_io::IN),
+            CadCmd::ImportLines => (t("Zeichnung einlesen", "Import Drawing"), &["svg", "dxf"]),
+            _ => (t("Bild wählen", "Choose Image"), io::OPEN_EXT),
+        };
+        let Some(p) = self.picker().set_title(title).add_filter(title, ext).pick_file() else { return };
+        if matches!(c, CadCmd::Canvas | CadCmd::Relief) {
+            match io::open(&p) {
+                Ok(o) => {
+                    let (b, _) = pixelflop_core::compose::Compositor::default().output(&o.doc);
+                    self.cad_image(&b, c == CadCmd::Relief);
+                }
+                Err(e) => self.error(msg(e.message(de()))),
+            }
+            return;
+        }
+        let ext = io::extension(&p);
+        let Some(d) = self.mm() else { return };
+        let r = std::fs::read(&p).map_err(|e| Error::File(e.to_string())).and_then(|b| {
+            if mesh {
+                let id = d.design.model.next + 1;
+                let (s, _) = cad_io::read(&b, &ext, id)?;
+                Ok(d.design.edit(t("Netz einlesen", "Import Mesh"), |m| add_mesh(m, s)))
+            } else {
+                let sketch = cad_io::read_sketch(&b, &ext, PlaneRef::Xy)?;
+                d.design.add(t("Zeichnung einlesen", "Import Drawing"), Kind::Sketch { sketch })
+            }
+        });
+        d.touch();
+        match r {
+            Ok(_) => self.cad_run(CadCmd::Fit),
+            Err(e) => self.cad_fail(&e),
+        }
+    }
+    /// Legt ein Bild als Vorlage oder Relief ins Modell.
+    pub fn cad_image(&mut self, b: &PixelBuf, relief: bool) {
+        // Als Relief reichen 400 Punkte je Seite, sonst werden die Netze unhandlich.
+        let most = if relief { 400.0 } else { 2000.0 };
+        let k = (most / b.w.max(b.h) as f32).min(1.0);
+        let (w, h) = (((b.w as f32 * k) as u32).max(2), ((b.h as f32 * k) as u32).max(2));
+        let small = pixelflop_core::transform::resample(b, w, h, pixelflop_core::transform::Resample::Bilinear);
+        let px: Vec<u8> = (0..h as i32).flat_map(|y| (0..w as i32).map(move |x| (x, y))).flat_map(|(x, y)| small.get(x, y)).collect();
+        let Some(d) = self.mm() else { return };
+        let old = d.design.model.clone();
+        let blob = d.design.model.id();
+        d.design.model.blobs.insert(blob, Blob::Image(w as usize, h as usize, Arc::new(px)));
+        let kind = if relief {
+            Kind::Relief { blob, on: PlaneRef::Xy, width: 80.0.into(), base: 1.0.into(), height: 3.0.into(), invert: false }
+        } else {
+            Kind::Canvas { blob, on: PlaneRef::Xy, at: [0.0.into(), 0.0.into()], width: 100.0.into(), opacity: 150 }
+        };
+        let id = d.design.model.push(kind.clone());
+        d.open_form(form::Form { id, fresh: true, kind, part: form::Part::Plane, auto: false, old, stale: true, focus: true, grab: None });
+        self.cad_run(CadCmd::Fit);
+    }
+    fn cad_export(&mut self, ext: &'static str, name: &str) {
+        let Some(d) = self.m() else { return };
+        let parts = d.parts(&d.picked_bodies());
+        if parts.is_empty() {
+            self.toast(t("Es gibt noch keinen Körper.", "There is no body yet."));
+            return;
+        }
+        let Some(p) = self.picker().set_title(t("Exportieren", "Export")).add_filter(name, &[ext]).set_file_name(format!("{}.{ext}", cad_stem(&d.title))).save_file() else { return };
+        let p = with_ext(p, ext);
+        self.spawn(t("Exportiere", "Exporting"), move || {
+            let r = cad_io::write(&parts, ext).and_then(|b| write_atomic(&p, &b).map_err(|e| Error::File(e.message(de()))));
+            Box::new(move |a: &mut App| match r {
+                Ok(()) => a.toast(format!("{} {}", t("Exportiert:", "Exported:"), file_name(&p))),
+                Err(e) => a.cad_fail(&e),
+            })
+        });
+    }
+    fn cad_export_sketch(&mut self) {
+        let Some(d) = self.m() else { return };
+        let st = d.design.state();
+        let id = d.sel.iter().find_map(|(p, _)| if let Pick::Sketch(s) | Pick::Region(s, _) | Pick::Curve(s, _) | Pick::Step(s) = p { Some(*s) } else { None });
+        let Some(s) = id.and_then(|i| st.sketches.get(&i)).or(st.sketches.values().last()) else {
+            self.toast(t("Es gibt noch keine Skizze.", "There is no sketch yet."));
+            return;
+        };
+        let Some(p) = self.picker().set_title(t("Exportieren", "Export")).add_filter("DXF", &["dxf"]).add_filter("SVG", &["svg"]).set_file_name(format!("{}.dxf", cad_stem(&d.title))).save_file() else { return };
+        let (p, text) = if io::extension(&p) == "svg" { (p, cad_io::svg(&s.sketch)) } else { (with_ext(p, "dxf"), cad_io::dxf(&s.sketch)) };
+        match write_atomic(&p, text.as_bytes()) {
+            Ok(()) => self.toast(format!("{} {}", t("Exportiert:", "Exported:"), file_name(&p))),
+            Err(e) => self.error(msg(e.message(de()))),
+        }
+    }
+
+    // ---- Sicherungen ----
+
+    pub fn cad_autosave(&mut self) {
+        let due: Vec<_> = self.cad.docs.iter().filter(|d| d.dirty() && (d.autosaved != d.rev || matches!(&d.mode, Mode::Sketch(s) if s.changed()))).map(|d| (d.uid, d.rev, d.to_save(), Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() })).collect();
+        for (uid, rev, m, b) in due {
+            let Some([file, info]) = self.session.files3d(uid) else { return };
+            self.spawn(t("Sichere", "Backing up"), move || {
+                let r = backup(&m, &b, &file, &info);
+                Box::new(move |a: &mut App| {
+                    match (r, a.cad.docs.iter_mut().find(|d| d.uid == uid)) {
+                        (Ok(()), Some(d)) => d.autosaved = rev,
+                        (Ok(()), None) => a.session.forget(uid),
+                        (Err(e), _) => a.error(format!("{} {}", t("Die automatische Sicherung ist fehlgeschlagen.", "The automatic backup failed."), msg(e.message(de())))),
+                    }
+                    a.clear_backups();
+                })
+            });
+        }
+    }
+}
+pub fn backup(m: &Model, b: &Backup, file: &std::path::Path, info: &std::path::Path) -> io::Result<()> {
+    let data = cad_io::save(m, None).map_err(|e| io::Error::Io(std::io::Error::other(e.message(de()))))?;
+    write_atomic(file, &data)?;
+    write_atomic(info, &serde_json::to_vec(b).unwrap_or_default())
+}
+fn mesh_model(b: &[u8], ext: &str) -> Result<(Model, bool), Error> {
+    let mut m = Model::default();
+    let (s, fixed) = cad_io::read(b, ext, 2)?;
+    add_mesh(&mut m, s);
+    Ok((m, fixed))
+}
+pub fn add_mesh(m: &mut Model, s: Solid) -> u32 {
+    let blob = m.id();
+    m.blobs.insert(blob, Blob::Mesh(Arc::new(s)));
+    m.push(Kind::Mesh { blob })
+}
+fn stem_any(p: &std::path::Path) -> String {
+    p.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+}
+/// Titel ohne unsere Endung.
+pub fn cad_stem(title: &str) -> String {
+    title.strip_suffix(&format!(".{}", cad_io::EXT)).map_or_else(|| stem(title), Into::into)
+}
+pub fn clashes(d: &CadDoc) -> Vec<(BodyId, BodyId, f64)> {
+    let st = d.design.state();
+    let l: Vec<_> = st.bodies.iter().filter(|b| !d.hidden(b.id)).collect();
+    let mut v = vec![];
+    for i in 0..l.len() {
+        for j in i + 1..l.len() {
+            let x = inspect::overlap(&l[i].solid, &l[j].solid);
+            if x > 1e-3 {
+                v.push((l[i].id, l[j].id, x));
+            }
+        }
+    }
+    v
+}
+/// Masse in Gramm.
+pub fn grams(volume: f64, material: usize) -> f64 {
+    volume / 1000.0 * MATERIALS.get(material).map_or(1.24, |m| m.2)
+}
+/// Zahl für die Anzeige mit höchstens drei Stellen, im Deutschen mit Komma.
+pub fn num(v: f64) -> String {
+    let d: i32 = if v.abs() >= 1000.0 { 0 } else if v.abs() >= 100.0 { 1 } else { 3 };
+    let p = 10f64.powi(d);
+    let s = pixelflop_cad::expr::show((v * p).round() / p);
+    if de() { s.replace('.', ",") } else { s }
+}

@@ -1,6 +1,6 @@
 # PixelFlop: Gesamtarchitektur
 
-PixelFlop ist ein nativer Bildbearbeitungs-Editor in Rust. Er nutzt keinen Browser, keine Web-Ansicht und kein Electron.
+PixelFlop ist ein natives Programm für Bildbearbeitung und 3D-Zeichnen in Rust. Er nutzt keinen Browser, keine Web-Ansicht und kein Electron.
 `pixelflop.html` ist nur noch die visuelle Vorlage.
 
 Mit **[ANNAHME]** markierte Punkte sind Festlegungen, die nicht ausdrücklich vorgegeben waren.
@@ -9,15 +9,15 @@ Mit **[ANNAHME]** markierte Punkte sind Festlegungen, die nicht ausdrücklich vo
 
 ```
 crates/pixelflop          Desktop-App: Fenster, Themes, Menüs, Paneele, Werkzeuge, Dialoge
-   │            │
-   ▼            ▼
-pixelflop-core  pixelflop-update
-Dokument,       Release suchen, laden,
-Rechnen,        prüfen, installieren,
-Dateiformate    neu starten
+   │            │               │
+   ▼            ▼               ▼
+pixelflop-core  pixelflop-cad   pixelflop-update
+Dokument,       Skizzen,        Release suchen, laden,
+Rechnen,        Körper,         prüfen, installieren,
+Dateiformate    Zeitleiste      neu starten
 ```
 
-Der Kern kennt weder Fenster noch Oberfläche. Deshalb ist er ohne Bildschirm testbar.
+Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschirm testbar.
 
 ## 1. Rust-Kern (`pixelflop-core`)
 
@@ -31,7 +31,8 @@ Der Kern kennt weder Fenster noch Oberfläche. Deshalb ist er ohne Bildschirm te
 | `filters` | Weichzeichnen, Schärfen, Verzerren, Stilisieren, Rendern |
 | `selection` | Rechteck, Ellipse, Lasso, Zauberstab, weiche Kante, Erweitern, Farbbereich |
 | `paint` | Pinsel, Radierer, Stempel, Reparatur, Abwedeln, Wischen, Verlauf, Füllen |
-| `text` / `shape` | Bearbeitbare Text- und Formebenen, die bei Bedarf gerastert werden |
+| `text` / `shape` | Bearbeitbare Text- und Formebenen, die bei Bedarf gerastert werden, Text auf Pfaden und in Formen |
+| `figures` / `web` | Mitgelieferte Formen, Ebenen als CSS und SVG |
 | `photo` / `io::raw` | RAW-Dateien lesen und entwickeln, Objektiv- und Weitwinkelkorrektur |
 | `stitch` | Aufnahmen ausrichten und überblenden, Panorama, HDR |
 | `segment` / `scans` | Motiv, Himmel, Schärfe und Haare finden, Fotos auf einem Scan erkennen |
@@ -64,6 +65,7 @@ die anderen nicht können.
 |---|---|
 | `cli` / `mcp` | Kommandozeile und MCP-Server, auf Wunsch unsichtbar mit eigenen Bildern |
 | `bridge` | Verbindung eines MCP-Servers zum offenen Fenster, nur auf diesem Rechner und mit zufälligem Schlüssel |
+| `net` | MCP über HTTP für andere Rechner im Netz, abgeschaltet bis zur Freigabe, nur mit Schlüssel |
 | `script` | Skripte (Rhai), ohne eigenen Zugriff auf Netz oder Programme |
 | `ai` / `assist` / `generate` | Anbieter, Gespräch mit Werkzeugen, Bilder erzeugen |
 
@@ -78,7 +80,27 @@ Dateizugriffe des Modells bestätigt der Benutzer. Schlüssel stehen in `keys.js
 RAW-Dateien liest die Bibliothek `rawler` (LGPL-2.1), unverändert von crates.io. PixelFlop selbst steht unter MIT mit offenem Quelltext, jeder
 kann das Programm also mit einer geänderten Fassung der Bibliothek neu bauen. Die Lizenztexte liegen den Paketen bei.
 
-## 2. Oberfläche und Darstellung (`pixelflop`)
+## 2. 3D-Kern (`pixelflop-cad`)
+
+Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die Körper jederzeit neu, deshalb bleibt jeder Schritt änderbar.
+
+| Modul | Aufgabe |
+|---|---|
+| `sketch` / `solve` / `region` | Skizzen mit Maßen und Bedingungen lösen, geschlossene Flächen finden |
+| `make` | Extrudieren, Drehen, Führen, Übergang, Grundkörper, Gewinde, Relief aus Bild |
+| `blend` / `offset` | Verrunden und Fasen, Aushöhlen, Flächen verschieben, Formschräge |
+| `solid` | Körper als geschlossenes Dreiecksnetz, jedes Dreieck kennt seine Fläche |
+| `refs` | Findet Flächen und Kanten wieder, wenn sich frühere Schritte ändern |
+| `model` / `expr` | Schritte, Zeitleiste, Rückgängig, Parameter und Formeln mit Einheiten |
+| `inspect` | Messen, Gewicht, Überschneidungen, Druckprüfung |
+| `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pixelflop3d`; Zeichnen der Ansicht |
+
+- Körper sind Netze, keine exakten Flächen. Für den 3D-Druck reicht das, STEP geht damit nicht. Rundungen sind so fein geteilt, dass sie glatt gedruckt werden.
+- Körper verrechnet die Bibliothek `manifold-rust`. Ihr Ergebnis ist immer ein geschlossenes Netz.
+- Die Ansicht rechnet der Prozessor. Sie sieht dadurch auf allen Systemen gleich aus und braucht keine Grafikkarte.
+- Lange Berechnungen laufen im Hintergrund, die Oberfläche bleibt bedienbar.
+
+## 3. Oberfläche und Darstellung (`pixelflop`)
 
 - **egui/eframe mit wgpu**: Metal auf macOS, DirectX 12 oder Vulkan auf Windows, Vulkan oder OpenGL unter Linux.
   Die Themes sind damit vollständig selbst gestaltet und auf allen Systemen gleich.
@@ -88,6 +110,7 @@ kann das Programm also mit einer geänderten Fassung der Bibliothek neu bauen. D
   Die Tastenkürzel entsprechen den gewohnten (V, M, L, W, B, S, E, G, T, U, Strg/Cmd+J, Strg/Cmd+T und so weiter).
 - Vier Sprachen: Deutsch und Englisch stehen im Code nebeneinander (`t("Datei", "File")`), Französisch und Spanisch in
   `crates/pixelflop/i18n/*.json` mit dem englischen Text als Schlüssel. Ein Test meldet jeden fehlenden oder überzähligen Eintrag.
+- Der 3D-Bereich (`cad`) teilt sich Fenster, Themes, Einstellungen und Assistent mit der Bildbearbeitung. Text und Formen haben ihr eigenes Fenster (`typeset`).
 - Eigene Farben und Maße (`design`) legen sich über das Theme. Schrift und Akzent werden so abgestimmt, dass sie lesbar bleiben.
 
 ### Themes
@@ -100,7 +123,7 @@ kann das Programm also mit einer geänderten Fassung der Bibliothek neu bauen. D
 | `lite dark` | Wie `lite`, in dunklen Grautönen |
 | `modern` | Tiefes Blauviolett mit dem Verlauf des Logos, größere Rundungen, schwebende Paneele |
 
-## 3. Dateizugriff, Installation, Deinstallation
+## 4. Dateizugriff, Installation, Deinstallation
 
 - Öffnen und Speichern laufen über die Systemdialoge (`rfd`). Gespeichert wird erst in eine Nachbardatei und dann umbenannt,
   damit ein Absturz keine vorhandene Datei zerstört.
@@ -116,7 +139,7 @@ kann das Programm also mit einer geänderten Fassung der Bibliothek neu bauen. D
 **Warum zwei Linux-Pakete:** Das AppImage läuft auf fast jeder Distribution und kann sich ohne Root-Rechte selbst ersetzen.
 Das `.deb` fügt sich in Startmenü, Dateizuordnung und die normale Deinstallation ein.
 
-## 4. Auto-Updater (`pixelflop-update`)
+## 5. Auto-Updater (`pixelflop-update`)
 
 1. Beim Start, höchstens stündlich und bei laufender App einmal täglich, fragt die App das neueste GitHub-Release ab. Das ist in den Einstellungen abschaltbar.
 2. Ist die Version neuer, erscheint ein Hinweis mit den Neuerungen.
@@ -134,7 +157,7 @@ Das `.deb` fügt sich in Startmenü, Dateizuordnung und die normale Deinstallati
 **Sicherheit:** Die Prüfsumme erkennt beschädigte Downloads, aber kein gekapertes GitHub-Konto. Dafür ist eine
 minisign-Signatur vorgesehen: Ist beim Bauen ein öffentlicher Schlüssel hinterlegt, akzeptiert die App nur signierte Updates.
 
-## 5. GitHub-Workflow
+## 6. GitHub-Workflow
 
 `release.yml` startet bei einem veröffentlichten Release, baut auf macOS-, Windows- und Linux-Runnern und hängt
 `.dmg`, `.exe`, `.AppImage`, `.deb` und `SHA256SUMS` an dieses Release an. `ci.yml` prüft jeden Push.

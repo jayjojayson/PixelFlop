@@ -76,7 +76,54 @@ Schnappschüsse gelten, solange das Bild geöffnet ist.
 
 Unter Windows heißt das Programm für die Kommandozeile `pixelflop-cli.exe`.
 
+### Seit 0.2.4: Text und Vektoren
+
+| Bereich | Umfang |
+|---|---|
+| Text | Auf Pfaden und in Formen, Grundlinie, Breite, Höhe, hoch- und tiefgestellt, Unterschneidung, OpenType-Merkmale, Einzüge und Abstände je Absatz |
+| Formate | Zeichen- und Absatzformate, denen Texte folgen |
+| Schreiben | Glyphen, Suchen und Ersetzen über alle Textebenen, Rechtschreibprüfung, fehlende Schriften ersetzen, Punkttext in Absatztext und zurück |
+| Formen | 36 fertige Formen, eigene Formen sichern, Auswahl in Form umwandeln |
+| Austausch | Ebene als CSS oder SVG kopieren |
+
+Die Rechtschreibprüfung nutzt Hunspell-Wörterbücher, die auf dem Rechner liegen oder die du lädst. PixelFlop bringt keine mit.
+
+### Seit 0.2.4: 3D-Zeichnen
+
+| Bereich | Umfang |
+|---|---|
+| Skizze | Linie, Rechtecke, Kreise, Bögen, Vieleck, Langloch, Ellipse, weiche Kurve, Punkt und Text auf Ebenen und ebenen Flächen; Stutzen, Verlängern, Auftrennen, Versetzen, Spiegeln, Ecken runden, Kanten übernehmen |
+| Maße und Bedingungen | Waagerecht/senkrecht, parallel, rechtwinklig, tangential, gleich, gemeinsame Mitte, symmetrisch und weitere; die Skizze zeigt, was noch frei beweglich ist |
+| Körper aus Skizzen | Extrudieren, Drehen, Führen, Übergang |
+| Grundkörper | Quader, Zylinder, Kegel, Kugel, Ring, Vieleck-Säule, Keil, Rohr, Spirale |
+| Ändern | Bohrung mit Senkung oder Gewinde, Gewinde, Verrunden, Fase, Aushöhlen, Formschräge, Drücken/Ziehen, Kombinieren, Teilen, Verschieben, Skalieren, Spiegeln, Muster |
+| Ablauf | Zeitleiste zum Bearbeiten, Umsortieren, Ausschalten und Abspielen des Aufbaus, Parameter mit Formeln und Einheiten, Rückgängig |
+| Prüfen | Messen, Schnitt, Überschneidungen, Druckprüfung mit Bauraum, Überhang, Wandstärke und Gewicht |
+| Dateien | Eigenes Format `.pixelflop3d`; STL, 3MF und OBJ lesen und schreiben, PLY schreiben, SVG und DXF als Skizze lesen und schreiben |
+| Verbindung zum Bild | Bild als Relief oder Vorlage, Ansicht als Bild |
+| Automatisierung | 15 Werkzeuge für Assistent, MCP und Skripte, Umwandeln und Auskunft auf der Kommandozeile |
+
+### Seit 0.2.4: MCP über das Netzwerk
+
+Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
+„Eintrag mit Schlüssel kopieren“ liefert die Angaben für den Client.
+
+| Angabe | Wert |
+|---|---|
+| Adresse | `http://<Adresse dieses Rechners>:7425/mcp`, der Port ist einstellbar |
+| Übertragung | Streamable HTTP; ältere Clients nehmen `http://<Adresse>:7425/sse` |
+| Kopfzeile | `Authorization: Bearer <Schlüssel>` |
+
+- Der Zugang ist abgeschaltet, bis du ihn einschaltest. Ohne Schlüssel und aus Webseiten heraus antwortet er nicht.
+- PixelFlop muss geöffnet sein. Vor dem Öffnen, Speichern und Schließen von Dateien fragt es nach, das lässt sich abschalten.
+- Dateipfade gelten auf dem Rechner, auf dem PixelFlop läuft. Bilder zum Ansehen schickt PixelFlop der KI direkt.
+- Die Verbindung ist nicht verschlüsselt und nur für das eigene Netz gedacht. Fragt die Firewall nach, eingehende Verbindungen erlauben.
+
 ## Fehlt oder ungeprüft
+
+- 3D: Es gibt noch kein STEP, keine Baugruppen mit Gelenken und keine technischen Zeichnungen.
+- 3D: Aushöhlen klappt nicht, wenn die Wand dicker ist als eine vorhandene Rundung. PixelFlop sagt das dann.
+- 3D: STL und 3MF sind durch Zurücklesen geprüft, noch nicht mit einem echten Druck oder allen Druckprogrammen.
 
 - PDN lässt sich nur lesen, nicht schreiben.
 - Einstellungsebenen stehen in PSD-Dateien nur im zusammengerechneten Bild.

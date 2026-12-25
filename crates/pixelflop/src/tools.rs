@@ -83,6 +83,7 @@ tools! {
     ShapeArrow, Arrow, "U", "Pfeil", "Arrow", "Umschalt hält die Proportion", "Shift keeps proportions";
     ShapeHeart, Heart, "U", "Herz", "Heart", "Umschalt hält die Proportion", "Shift keeps proportions";
     ShapeBubble, Bubble, "U", "Sprechblase", "Speech Bubble", "Umschalt hält die Proportion", "Shift keeps proportions";
+    ShapeOwn, ShapeOwn, "U", "Eigene Form", "Custom Shape", "Form im Paneel „Formen“ wählen, Umschalt hält die Proportion", "Pick a shape in the Shapes panel, Shift keeps proportions";
     Hand, Hand, "H", "Hand", "Hand", "Ziehen verschiebt die Ansicht, auch mit gedrückter Leertaste", "Drag to pan, also with Space held";
     Zoom, Zoom, "Z", "Zoom", "Zoom", "Klick vergrößert, Alt verkleinert, Ziehen zoomt stufenlos", "Click zooms in, Alt zooms out, drag for continuous zoom";
 }
@@ -107,7 +108,7 @@ pub const GROUPS: &[&[Tool]] = {
         &[Pen, PenFree],
         &[Text],
         &[PathSelect],
-        &[ShapeRect, ShapeEllipse, ShapeTriangle, ShapePolygon, ShapeStar, ShapeLine, ShapeArrow, ShapeHeart, ShapeBubble],
+        &[ShapeRect, ShapeEllipse, ShapeTriangle, ShapePolygon, ShapeStar, ShapeLine, ShapeArrow, ShapeHeart, ShapeBubble, ShapeOwn],
         &[Hand],
         &[Zoom],
     ]
@@ -130,7 +131,7 @@ impl Tool {
     }
     pub fn is_shape(self) -> bool {
         use Tool::*;
-        matches!(self, ShapeRect | ShapeEllipse | ShapeTriangle | ShapePolygon | ShapeStar | ShapeLine | ShapeArrow | ShapeHeart | ShapeBubble)
+        matches!(self, ShapeRect | ShapeEllipse | ShapeTriangle | ShapePolygon | ShapeStar | ShapeLine | ShapeArrow | ShapeHeart | ShapeBubble | ShapeOwn)
     }
     pub fn selects(self) -> bool {
         use Tool::*;
@@ -195,6 +196,8 @@ pub struct ToolOpts {
     pub move_extend: bool,
     /// Platz in der Mustersammlung.
     pub pattern: usize,
+    /// Gewählte Form im Paneel „Formen“, erst die mitgelieferten, dann die eigenen.
+    pub figure: usize,
     /// Mischpinsel: Nässe, Farbauftrag und Mischung.
     pub mixer: [f32; 3],
     pub bg_tolerance: f32,
@@ -278,6 +281,7 @@ impl Default for ToolOpts {
             patch_target: false,
             move_extend: false,
             pattern: 0,
+            figure: 0,
             mixer: [0.5, 0.75, 0.5],
             bg_tolerance: 0.2,
             bg_sample: Sampling::Continuous,
