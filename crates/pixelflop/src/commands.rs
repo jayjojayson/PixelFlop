@@ -982,7 +982,7 @@ impl App {
                 self.edit(&name, |d, _| d.selection.take().is_some());
             }
             Reselect => {
-                let old = self.d().and_then(|d| d.hist.entries[..=d.hist.pos].iter().rev().find_map(|e| e.doc.selection.clone()).filter(|s| s.w == d.doc.width && s.h == d.doc.height));
+                let old = self.d().and_then(|d| d.hist.last_selection(d.doc.width, d.doc.height));
                 self.edit(&name, |d, _| {
                     let ok = old.is_some() && d.selection.is_none();
                     if ok {

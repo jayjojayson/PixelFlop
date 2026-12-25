@@ -385,7 +385,7 @@ impl App {
             Act::PinDrag { from, what, .. } => {
                 if dist(from, p) * map.s < 2.0 {
                     if let Some(d) = self.dm() {
-                        d.doc = d.hist.current().doc.clone();
+                        d.doc = d.hist.now().clone();
                     }
                 } else if let Some(d) = self.dm() {
                     d.commit(match what {

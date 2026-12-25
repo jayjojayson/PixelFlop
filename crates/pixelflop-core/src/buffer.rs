@@ -1,5 +1,6 @@
 //! Pixelpuffer mit 8 oder 16 Bit je Kanal (nicht vormultipliziert) und Graustufenmasken.
 
+use crate::swap::Buf;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -72,9 +73,9 @@ impl IRect {
 pub struct PixelBuf {
     pub w: u32,
     pub h: u32,
-    pub data: Vec<u8>,
-    pub lo: Option<Vec<u8>>,
-    pub fl: Option<Vec<f32>>,
+    pub data: Buf<u8>,
+    pub lo: Option<Buf<u8>>,
+    pub fl: Option<Buf<f32>>,
     pub lab: bool,
     pub k: Option<Box<PixelBuf>>,
 }
@@ -133,12 +134,12 @@ fn split(v: f32) -> (u8, u8) {
 
 impl PixelBuf {
     pub fn new(w: u32, h: u32) -> Self {
-        Self::of(w, h, vec![0; w as usize * h as usize * 4])
+        Self { w, h, data: Buf::zeroed(w as usize * h as usize * 4), lo: None, fl: None, lab: false, k: None }
     }
     /// 8-Bit-Bild aus fertigen Bytes; die Länge muss stimmen.
     pub fn of(w: u32, h: u32, data: Vec<u8>) -> Self {
         debug_assert_eq!(data.len(), w as usize * h as usize * 4);
-        Self { w, h, data, lo: None, fl: None, lab: false, k: None }
+        Self { w, h, data: data.into(), lo: None, fl: None, lab: false, k: None }
     }
     pub fn filled(w: u32, h: u32, c: Rgba) -> Self {
         Self::of(w, h, c.repeat(w as usize * h as usize))
@@ -182,8 +183,8 @@ impl PixelBuf {
     /// Wie `like`, aber ohne den Schwarzkanal.
     pub fn plane_like(&self, w: u32, h: u32) -> Self {
         let mut o = Self::new(w, h);
-        o.lo = self.lo.is_some().then(|| vec![0; o.data.len()]);
-        o.fl = self.fl.is_some().then(|| vec![0.0; o.data.len()]);
+        o.lo = self.lo.is_some().then(|| Buf::zeroed(o.data.len()));
+        o.fl = self.fl.is_some().then(|| Buf::zeroed(o.data.len()));
         o.lab = self.lab;
         o
     }
@@ -198,7 +199,7 @@ impl PixelBuf {
     pub fn set_depth(&mut self, depth: u8) {
         self.set_deep(depth > 8);
         if depth == 32 && self.fl.is_none() {
-            let mut f = vec![0f32; self.data.len()];
+            let mut f = Buf::<f32>::zeroed(self.data.len());
             f.par_chunks_mut(4).enumerate().with_min_len(4096).for_each(|(i, p)| p.copy_from_slice(&self.at(i * 4)));
             self.fl = Some(f);
         } else if depth != 32 {
@@ -234,7 +235,7 @@ impl PixelBuf {
     }
     /// Speicherbedarf in Bytes.
     pub fn bytes(&self) -> usize {
-        self.data.len() + self.lo.as_ref().map_or(0, Vec::len) + self.fl.as_ref().map_or(0, |f| f.len() * 4) + self.k.as_ref().map_or(0, |k| k.bytes())
+        self.data.len() + self.lo.as_ref().map_or(0, |l| l.len()) + self.fl.as_ref().map_or(0, |f| f.len() * 4) + self.k.as_ref().map_or(0, |k| k.bytes())
     }
     /// Führt eine Berechnung auf den Farben und, falls vorhanden, genauso auf Schwarz aus.
     pub fn each(&self, f: &dyn Fn(&PixelBuf) -> PixelBuf) -> PixelBuf {
@@ -256,17 +257,23 @@ impl PixelBuf {
     }
     /// Alle Zeilen zum Schreiben, jeweils mit der passenden Zeile des Schwarzkanals.
     pub fn planes(&mut self) -> Vec<(Row<'_>, Option<Row<'_>>)> {
-        fn rows<'a>(d: &'a mut [u8], l: &'a mut Option<Vec<u8>>, f: &'a mut Option<Vec<f32>>, n: usize) -> Vec<Row<'a>> {
-            let mut l = l.as_mut().map(|l| l.chunks_mut(n));
-            let mut f = f.as_mut().map(|f| f.chunks_mut(n));
-            d.chunks_mut(n).map(|hi| Row { hi, lo: l.as_mut().and_then(Iterator::next), fl: f.as_mut().and_then(Iterator::next) }).collect()
+        self.planes_in(0..self.h as usize).into_iter().map(|r| r.1).collect()
+    }
+    /// Wie `planes`, aber nur die Zeilen eines Bereichs, jeweils mit ihrer Nummer.
+    pub fn planes_in(&mut self, r: std::ops::Range<usize>) -> Vec<(usize, (Row<'_>, Option<Row<'_>>))> {
+        fn rows<'a>(d: &'a mut [u8], l: &'a mut Option<Buf<u8>>, f: &'a mut Option<Buf<f32>>, n: usize, r: &std::ops::Range<usize>) -> Vec<Row<'a>> {
+            let at = r.start * n..r.end * n;
+            let mut l = l.as_mut().map(|l| l[at.clone()].chunks_mut(n));
+            let mut f = f.as_mut().map(|f| f[at.clone()].chunks_mut(n));
+            d[at].chunks_mut(n).map(|hi| Row { hi, lo: l.as_mut().and_then(Iterator::next), fl: f.as_mut().and_then(Iterator::next) }).collect()
         }
-        let n = (self.w as usize * 4).max(1);
-        let main = rows(&mut self.data, &mut self.lo, &mut self.fl, n);
-        match &mut self.k {
-            None => main.into_iter().map(|r| (r, None)).collect(),
-            Some(k) => main.into_iter().zip(rows(&mut k.data, &mut k.lo, &mut k.fl, n)).map(|(a, b)| (a, Some(b))).collect(),
+        if self.w == 0 {
+            return vec![];
         }
+        let n = self.w as usize * 4;
+        let main = rows(&mut self.data, &mut self.lo, &mut self.fl, n, &r);
+        let mut dark = self.k.as_mut().map(|k| rows(&mut k.data, &mut k.lo, &mut k.fl, n, &r).into_iter());
+        r.zip(main).map(|(y, a)| (y, (a, dark.as_mut().and_then(Iterator::next)))).collect()
     }
     pub fn rect(&self) -> IRect {
         IRect::from_size(0, 0, self.w, self.h)
@@ -398,18 +405,18 @@ impl PixelBuf {
     }
     /// Kleinstes Rechteck um alle nicht vollständig transparenten Pixel.
     pub fn content_bounds(&self) -> IRect {
-        let mut r = IRect::new(i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         if self.w == 0 {
             return IRect::EMPTY;
         }
-        for (y, row) in self.data.chunks_exact(self.w as usize * 4).enumerate() {
-            let Some(a) = row.chunks_exact(4).position(|p| p[3] != 0) else { continue };
+        let none = IRect::new(i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        let grow = |a: IRect, b: IRect| IRect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1));
+        let least = ((1 << 18) / self.w as usize).max(1);
+        let line = |(y, row): (usize, &[u8])| {
+            let Some(a) = row.chunks_exact(4).position(|p| p[3] != 0) else { return none };
             let b = row.chunks_exact(4).rposition(|p| p[3] != 0).unwrap_or(a);
-            r.x0 = r.x0.min(a as i32);
-            r.x1 = r.x1.max(b as i32 + 1);
-            r.y0 = r.y0.min(y as i32);
-            r.y1 = r.y1.max(y as i32 + 1);
-        }
+            IRect::new(a as i32, y as i32, b as i32 + 1, y as i32 + 1)
+        };
+        let r = self.data.par_chunks_exact(self.w as usize * 4).enumerate().with_min_len(least).map(line).reduce(|| none, grow);
         if r.x0 == i32::MAX { IRect::EMPTY } else { r }
     }
     /// Bilineare Probe mit korrekter Gewichtung der Deckkraft (Pixelmitte = +0.5).
@@ -477,12 +484,13 @@ impl PixelBuf {
 pub struct Mask {
     pub w: u32,
     pub h: u32,
-    pub data: Vec<u8>,
+    pub data: Buf<u8>,
 }
 
 impl Mask {
     pub fn new(w: u32, h: u32, v: u8) -> Self {
-        Self { w, h, data: vec![v; w as usize * h as usize] }
+        let n = w as usize * h as usize;
+        Self { w, h, data: if v == 0 { Buf::zeroed(n) } else { vec![v; n].into() } }
     }
     pub fn rect(&self) -> IRect {
         IRect::from_size(0, 0, self.w, self.h)

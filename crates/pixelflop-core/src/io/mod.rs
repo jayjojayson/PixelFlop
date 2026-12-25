@@ -51,6 +51,7 @@ pub const PLACES: &[(&str, &str)] = &[
     ("Vorgaben", "presets"),
     ("Kopf", "header"),
     ("Daten", "data"),
+    ("Verlauf", "history"),
     ("Farbprofil", "color profile"),
     ("Auswahl", "selection"),
     ("Ebenen", "layers"),
@@ -59,6 +60,7 @@ pub const PLACES: &[(&str, &str)] = &[
     ("PDN 1 und 2", "PDN 1 and 2"),
     ("TIFF mit Ebenen in diesem Farbmodus", "TIFF with layers in this color mode"),
     ("PSD mit mehr als 56 Kanälen", "PSD with more than 56 channels"),
+    ("PSD über 30.000 Pixel Kantenlänge, größere Bilder gehen als PSB", "PSD beyond 30,000 pixels per side, larger images can be saved as PSB"),
 ];
 fn english(w: &str) -> &str {
     PLACES.iter().find(|p| p.0 == w).map_or(w, |p| p.1)

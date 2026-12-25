@@ -240,15 +240,20 @@ impl App {
             return;
         }
         let label = format!("{} {}", t("Öffne", "Opening"), file_name(&p));
+        let keep = crate::memory::folder().filter(|_| self.set.memory.keep);
         self.spawn(&label, move || {
             if let Some(done) = crate::photo::open_raw(&p) {
                 return done;
             }
             let r = io::open(&p);
+            let kept = keep.filter(|_| r.is_ok() && io::extension(&p) == "pixelflop").and_then(|d| crate::memory::recall(&p, &d));
             Box::new(move |a: &mut App| match r {
                 Ok(o) => {
                     // Nur das eigene Format lässt sich verlustfrei an Ort und Stelle speichern.
                     a.add_doc(o.doc, file_name(&p), Some(p.clone()), t("Öffnen", "Open"));
+                    if let Some(k) = kept {
+                        a.resume(k);
+                    }
                     a.set.add_recent(&p);
                     a.set.save();
                     if !o.notes.is_empty() {
@@ -315,6 +320,7 @@ impl App {
                 self.set.add_recent(&path);
                 self.set.save();
                 self.toast(format!("{} {}", t("Gespeichert:", "Saved:"), file_name(&path)));
+                self.keep_history(i);
                 true
             }
             Err(e) => {
@@ -605,7 +611,7 @@ impl App {
         }
         self.last_autosave = now;
         self.ctx.request_repaint_after_secs(every as f32 + 1.0);
-        let due: Vec<_> = self.docs.iter().filter(|d| d.dirty() && d.autosaved != d.hist.current().id).map(|d| (d.uid, d.hist.current().id, d.hist.current().doc.clone(), d.title.clone(), d.path.clone())).collect();
+        let due: Vec<_> = self.docs.iter().filter(|d| d.dirty() && d.autosaved != d.hist.current().id).map(|d| (d.uid, d.hist.current().id, d.hist.now().clone(), d.title.clone(), d.path.clone())).collect();
         if due.is_empty() && !self.cad.docs.iter().any(crate::cad::CadDoc::dirty) {
             return;
         }

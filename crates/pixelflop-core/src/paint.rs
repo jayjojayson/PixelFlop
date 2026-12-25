@@ -4,7 +4,10 @@
 use crate::adjust::{lerp_px, rgb_to_hsl, hsl_to_rgb};
 use crate::buffer::{IRect, Mask, PixelBuf, Tint, lumaf};
 use crate::filters::rnd;
+use crate::kernel;
+use crate::swap::Buf;
 use crate::tile::{Tile, sample};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock};
 
@@ -62,6 +65,24 @@ pub struct Brush {
     pub purity: f32,
     /// Farbe sammelt sich am Rand wie bei Wasserfarben.
     pub wet: bool,
+    /// Farbeinstellungen gelten je Strich statt je Tupfer.
+    pub per_stroke: bool,
+    /// Wie stark ein geneigter Stift die Spitze flacher, größer und zarter macht, 0 bis 1.
+    pub tilt: f32,
+    /// Die Spitze dreht sich mit dem Stift.
+    pub barrel: bool,
+    /// Stabilisierung: So weit in Pixeln läuft der Pinsel dem Zeiger wie an einer Schnur nach.
+    pub rope: f32,
+    /// Am Ende des Strichs holt der Pinsel den Rest bis zum Zeiger auf.
+    pub catch_up: bool,
+}
+/// Lage des Stifts neben dem Druck.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pen {
+    /// Neigung nach rechts und nach unten, je -1 bis 1.
+    pub tilt: [f32; 2],
+    /// Drehung um die eigene Achse im Bogenmaß.
+    pub turn: f32,
 }
 impl Brush {
     fn recolors(&self) -> bool {
@@ -97,6 +118,11 @@ impl Default for Brush {
             val_jitter: 0.0,
             purity: 0.0,
             wet: false,
+            per_stroke: false,
+            tilt: 0.0,
+            barrel: false,
+            rope: 0.0,
+            catch_up: true,
         }
     }
 }
@@ -304,7 +330,7 @@ pub struct Stroke {
     pub selection: Option<Mask>,
     base: Arc<PixelBuf>,
     /// Im Schwarzkanal wird mit dem Schwarzanteil der Farbe gemalt.
-    cover: Vec<f32>,
+    cover: Buf<f32>,
     last: Option<([f32; 2], f32)>,
     lag: Option<[f32; 2]>,
     rest: f32,
@@ -313,7 +339,7 @@ pub struct Stroke {
     tip: Vec<Arc<Mask>>,
     dual_tip: Vec<Arc<Mask>>,
     /// Deckung der zweiten Spitze.
-    cover2: Vec<f32>,
+    cover2: Buf<f32>,
     rest2: f32,
     dir: f32,
     /// Restliche Farbe im Mischpinsel.
@@ -321,7 +347,7 @@ pub struct Stroke {
     /// Festgehaltene Farbe des Hintergrund-Radiergummis.
     held: Option<[f32; 3]>,
     /// Verschiebung je Pixel beim Verflüssigen: Dort liegt die Quelle.
-    field: Vec<[f32; 2]>,
+    field: Buf<[f32; 2]>,
     prev: Option<[f32; 2]>,
     /// Weitere Abbilder jedes Tupfers. Gilt nur für Werkzeuge, die Deckung sammeln.
     pub mirrors: Vec<Mirror>,
@@ -329,17 +355,51 @@ pub struct Stroke {
     pub parts: Vec<IRect>,
     /// Gesamter berührter Bereich.
     pub touched: IRect,
+    /// Abdrücke, die noch in die Deckung müssen.
+    pending: Vec<Print>,
+    /// Zufall dieses Strichs, aus dem Ansatzpunkt.
+    seed: i32,
+    /// Aktuelle Lage des Stifts.
+    pub pen: Pen,
+    /// Wo der Pinsel an der Schnur gerade hängt, und das Ziel.
+    pull: Option<([f32; 2], [f32; 2], f32)>,
 }
+/// Ein Abdruck, der Deckung hinterlässt.
+struct Print {
+    area: IRect,
+    form: Form,
+    flow: f32,
+    texture: f32,
+}
+impl Print {
+    #[inline]
+    fn at(&self, x: i32, y: i32) -> f32 {
+        rough(self.form.at(x, y), self.texture, x, y)
+    }
+}
+/// Raut einen Abdruck auf.
+#[inline]
+fn rough(a: f32, texture: f32, x: i32, y: i32) -> f32 {
+    if texture <= 0.0 {
+        return a;
+    }
+    let g = rnd(x / 2, y / 2, 77) * 0.6 + rnd(x, y, 78) * 0.4;
+    a * (1.0 - texture * g * 1.3).clamp(0.0, 1.0)
+}
+/// So viele Pixel lohnen mehrere Kerne.
+const MANY: usize = 1 << 15;
+/// Ab so vielen berechneten Punkten hilft die Grafikkarte.
+const HEAVY: usize = 3 << 20;
 
 impl Stroke {
     pub fn new(kind: PaintKind, brush: Brush, color: impl Into<Tint>, base: Arc<PixelBuf>) -> Self {
         let n = if matches!(kind, PaintKind::Blur | PaintKind::Sharpen | PaintKind::Smudge | PaintKind::Mixer { .. } | PaintKind::Liquify(_) | PaintKind::ArtHistory { .. }) { 0 } else { base.w as usize * base.h as usize };
-        let field = if matches!(kind, PaintKind::Liquify(_)) { vec![[0.0; 2]; base.w as usize * base.h as usize] } else { vec![] };
+        let field = if matches!(kind, PaintKind::Liquify(_)) { Buf::zeroed(base.w as usize * base.h as usize) } else { Buf::default() };
         let color = color.into();
         Self {
             tip: brush.tip.as_ref().map_or(vec![], Tile::levels),
             dual_tip: brush.dual.as_ref().and_then(|d| d.tip.as_ref()).map_or(vec![], Tile::levels),
-            cover2: if brush.dual.is_some() { vec![0.0; n] } else { vec![] },
+            cover2: Buf::zeroed(if brush.dual.is_some() { n } else { 0 }),
             rest2: 0.0,
             dir: 0.0,
             paint_left: 1.0,
@@ -351,7 +411,11 @@ impl Stroke {
             lock_alpha: false,
             selection: None,
             base,
-            cover: vec![0.0; n],
+            cover: Buf::zeroed(n),
+            pending: vec![],
+            seed: 0,
+            pen: Pen::default(),
+            pull: None,
             last: None,
             lag: None,
             rest: 0.0,
@@ -367,6 +431,44 @@ impl Stroke {
 
     /// Führt den Strich zu `p` (Pufferkoordinaten) und gibt den geänderten Bereich zurück.
     pub fn to(&mut self, buf: &mut PixelBuf, p: [f32; 2], pressure: f32) -> IRect {
+        if self.count == 0 {
+            self.seed = (p[0] * 8.0) as i32 ^ ((p[1] * 8.0) as i32).rotate_left(12);
+        }
+        let p = match self.pull {
+            Some((at, ..)) if self.brush.rope > 0.0 => {
+                let d = (p[0] - at[0]).hypot(p[1] - at[1]);
+                if d <= self.brush.rope {
+                    self.pull = Some((at, p, pressure));
+                    self.parts.clear();
+                    return IRect::EMPTY;
+                }
+                let k = 1.0 - self.brush.rope / d;
+                let new = [at[0] + (p[0] - at[0]) * k, at[1] + (p[1] - at[1]) * k];
+                self.pull = Some((new, p, pressure));
+                new
+            }
+            _ => {
+                self.pull = Some((p, p, pressure));
+                p
+            }
+        };
+        self.advance(buf, p, pressure)
+    }
+    /// Wo der Pinsel an der Schnur hängt.
+    pub fn hook(&self) -> Option<[f32; 2]> {
+        self.pull.map(|p| p.0).filter(|_| self.brush.rope > 0.0)
+    }
+    /// Holt am Ende den Rest der Schnur auf, wenn der Pinsel das so möchte.
+    pub fn catch_up(&mut self, buf: &mut PixelBuf) -> IRect {
+        match self.pull.take() {
+            Some((at, to, pressure)) if self.brush.rope > 0.0 && self.brush.catch_up && at != to => {
+                self.lag = None;
+                self.advance(buf, to, pressure)
+            }
+            _ => IRect::EMPTY,
+        }
+    }
+    fn advance(&mut self, buf: &mut PixelBuf, p: [f32; 2], pressure: f32) -> IRect {
         let p = match (self.lag, self.brush.smoothing > 0.0) {
             (Some(l), true) => {
                 let k = 1.0 - self.brush.smoothing.clamp(0.0, 0.95);
@@ -415,6 +517,7 @@ impl Stroke {
             }
         }
         self.last = Some((p, pressure));
+        self.flush();
         let dirty = dirty.intersect(&buf.rect());
         self.touched = self.touched.union(&dirty);
         if self.mirrors.is_empty() {
@@ -493,9 +596,17 @@ impl Stroke {
         r
     }
     fn one_dab(&mut self, buf: &mut PixelBuf, p: [f32; 2], pressure: f32, mirror: Option<Mirror>) -> IRect {
+        if self.brush.per_stroke && self.brush.recolors() && matches!(self.kind, PaintKind::Brush | PaintKind::Pencil) {
+            // Einmal je Strich gewürfelt, danach ist es ein gewöhnlicher Pinsel.
+            self.color = self.varied(self.seed);
+            let b = &mut self.brush;
+            (b.color_jitter, b.back_jitter, b.sat_jitter, b.val_jitter, b.purity) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        }
         let b = &self.brush;
         let n = self.count;
-        let mut size = b.size;
+        // 0 steht senkrecht, 1 liegt flach.
+        let lean = (self.pen.tilt[0].hypot(self.pen.tilt[1]).min(1.0) * b.tilt).clamp(0.0, 1.0);
+        let mut size = b.size * (1.0 + lean);
         if b.pressure_size {
             size *= pressure.clamp(0.02, 1.0);
         }
@@ -517,23 +628,19 @@ impl Stroke {
         if area.is_empty() {
             return area;
         }
-        let turn = b.angle.to_radians() + if b.follow { -self.dir } else { 0.0 } + (rnd(n, 7, 8) - 0.5) * std::f32::consts::TAU * b.angle_jitter;
+        // Ein geneigter Stift legt die lange Seite der Spitze in seine Richtung.
+        let side = if lean > 0.02 { -self.pen.tilt[1].atan2(self.pen.tilt[0]) } else { b.angle.to_radians() };
+        let turn = side + if b.barrel { self.pen.turn } else { 0.0 } + if b.follow { -self.dir } else { 0.0 } + (rnd(n, 7, 8) - 0.5) * std::f32::consts::TAU * b.angle_jitter;
         // `turn` zählt gegen den Bildsinn, deshalb umgekehrte Vorzeichen.
         let turn = mirror.map_or(turn, |m| if m.flip { -turn - m.angle } else { turn - m.angle });
         let pencil = matches!(self.kind, PaintKind::Pencil);
         // Nasse Kanten brauchen einen weichen Übergang, in dem sich die Farbe sammeln kann.
         let hard = if pencil { 1.0 } else { b.hardness.clamp(0.0, if b.wet { 0.8 } else { 1.0 }) };
-        let flow = b.flow * if b.pressure_opacity { pressure } else { 1.0 };
+        let flow = b.flow * if b.pressure_opacity { pressure } else { 1.0 } * (1.0 - 0.5 * lean);
         let texture = b.texture;
-        let form = Form::new(c, r, turn, b.roundness.clamp(0.05, 1.0), hard, pencil, &self.tip);
-        let shape = move |x: i32, y: i32| -> f32 {
-            let mut a = form.at(x, y);
-            if texture > 0.0 {
-                let g = rnd(x / 2, y / 2, 77) * 0.6 + rnd(x, y, 78) * 0.4;
-                a *= (1.0 - texture * g * 1.3).clamp(0.0, 1.0);
-            }
-            a
-        };
+        let form = Form::new(c, r, turn, (b.roundness * (1.0 - 0.7 * lean)).clamp(0.05, 1.0), hard, pencil, &self.tip);
+        let print = Print { area, form, flow, texture };
+        let shape = |x: i32, y: i32| print.at(x, y);
         match self.kind {
             PaintKind::Blur | PaintKind::Sharpen => self.focus_dab(buf, area, &shape, flow),
             PaintKind::Smudge => self.smudge_dab(buf, c, r, &shape, flow),
@@ -548,67 +655,110 @@ impl Stroke {
                 let w = buf.w as usize;
                 if self.brush.recolors() && matches!(self.kind, PaintKind::Brush | PaintKind::Pencil) {
                     // Farbvariation wirkt je Tupfer; die Deckung davor wird festgeschrieben.
-                    let b = &self.brush;
-                    let t = rnd(n, 6, 7) * b.back_jitter;
-                    let mut own = self.color;
-                    own.px = [0, 1, 2, 3].map(|i| own.px[i] + (self.back.px[i] - own.px[i]) * t);
-                    own.k += (self.back.k - own.k) * t;
-                    let ink = own.k;
-                    if self.base.lab {
-                        own = crate::color::tint_to_wide(own);
-                    }
-                    let mut h = rgb_to_hsl([own.px[0], own.px[1], own.px[2]].map(|v| v / 255.0));
-                    h[0] += (rnd(n, 5, 6) - 0.5) * 360.0 * b.color_jitter;
-                    if b.color_jitter > 0.0 {
-                        (h[1], h[2]) = (h[1].max(0.4), h[2].clamp(0.25, 0.8));
-                    }
-                    h[1] = (h[1] + (rnd(n, 8, 9) - 0.5) * 2.0 * b.sat_jitter + b.purity * if b.purity > 0.0 { 1.0 - h[1] } else { h[1] }).clamp(0.0, 1.0);
-                    h[2] = (h[2] + (rnd(n, 9, 10) - 0.5) * b.val_jitter).clamp(0.0, 1.0);
-                    let mut c = hsl_to_rgb(h).map(|v| v * 255.0);
-                    if self.base.lab {
-                        c = crate::color::wide_to_lab(c.map(|v| v / 255.0)).map(|v| v * 255.0);
-                    }
+                    let own = self.varied(n);
+                    let (c, ink) = (own.px, own.k);
                     let black = [ink, ink, ink, 255.0];
                     let mut base = std::mem::take(&mut self.base);
-                    let base2 = Arc::make_mut(&mut base);
-                    for y in area.y0..area.y1 {
+                    let me = &*self;
+                    Arc::make_mut(&mut base).planes_in(area.y0 as usize..area.y1 as usize).into_par_iter().with_min_len(16).for_each(|(yy, (mut row, mut dark))| {
+                        let y = yy as i32;
                         for x in area.x0..area.x1 {
-                            let s = self.selection.as_ref().map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
-                            let two = self.cover2.get(y as usize * w + x as usize).copied().unwrap_or(1.0);
-                            let a = shape(x, y) * flow * self.brush.opacity * s * self.grain_at(x, y) * two;
-                            let base = &mut *base2;
+                            let s = me.selection.as_ref().map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
+                            let two = me.cover2.get(yy * w + x as usize).copied().unwrap_or(1.0);
+                            let a = shape(x, y) * flow * me.brush.opacity * s * me.grain_at(x, y) * two;
                             if a > 0.0 {
-                                let v = paint_over(base.px(x, y), [c[0], c[1], c[2], 255.0], a, self.lock_alpha);
-                                base.put(x, y, v);
-                                if let Some(k) = &mut base.k {
-                                    k.put(x, y, paint_over(k.px(x, y), black, a, self.lock_alpha));
+                                let x = x as usize;
+                                row.put(x, paint_over(row.px(x), [c[0], c[1], c[2], 255.0], a, me.lock_alpha));
+                                if let Some(k) = &mut dark {
+                                    k.put(x, paint_over(k.px(x), black, a, me.lock_alpha));
                                 }
                             }
                         }
-                    }
+                    });
                     self.base = base;
                 } else {
-                    for y in area.y0..area.y1 {
-                        for x in area.x0..area.x1 {
-                            let a = shape(x, y) * flow;
-                            if a > 0.0 {
-                                let e = &mut self.cover[y as usize * w + x as usize];
-                                *e += (1.0 - *e) * a;
-                            }
-                        }
-                    }
+                    self.pending.push(print);
                 }
             }
         }
         area
     }
 
+    /// Malfarbe nach den Farbeinstellungen, `n` wählt den Zufall.
+    fn varied(&self, n: i32) -> Tint {
+        let b = &self.brush;
+        let t = rnd(n, 6, 7) * b.back_jitter;
+        let mut own = self.color;
+        own.px = [0, 1, 2, 3].map(|i| own.px[i] + (self.back.px[i] - own.px[i]) * t);
+        own.k += (self.back.k - own.k) * t;
+        let ink = own.k;
+        if self.base.lab {
+            own = crate::color::tint_to_wide(own);
+        }
+        let mut h = rgb_to_hsl([own.px[0], own.px[1], own.px[2]].map(|v| v / 255.0));
+        h[0] += (rnd(n, 5, 6) - 0.5) * 360.0 * b.color_jitter;
+        if b.color_jitter > 0.0 {
+            (h[1], h[2]) = (h[1].max(0.4), h[2].clamp(0.25, 0.8));
+        }
+        h[1] = (h[1] + (rnd(n, 8, 9) - 0.5) * 2.0 * b.sat_jitter + b.purity * if b.purity > 0.0 { 1.0 - h[1] } else { h[1] }).clamp(0.0, 1.0);
+        h[2] = (h[2] + (rnd(n, 9, 10) - 0.5) * b.val_jitter).clamp(0.0, 1.0);
+        let mut c = hsl_to_rgb(h).map(|v| v * 255.0);
+        if self.base.lab {
+            c = crate::color::wide_to_lab(c.map(|v| v / 255.0)).map(|v| v * 255.0);
+        }
+        Tint { px: [c[0], c[1], c[2], own.px[3]], k: ink }
+    }
+
+    /// Trägt gesammelte Abdrücke in die Deckung ein, bei viel Arbeit auf der Grafikkarte oder allen Kernen.
+    fn flush(&mut self) {
+        let list = std::mem::take(&mut self.pending);
+        let area = list.iter().fold(IRect::EMPTY, |r, p| r.union(&p.area));
+        if area.is_empty() {
+            return;
+        }
+        let size = |r: &IRect| r.w() as usize * r.h() as usize;
+        let work: usize = list.iter().map(|p| size(&p.area)).sum();
+        let (w, x0, wide) = (self.base.w as usize, area.x0 as usize, area.w() as usize);
+        let plain = |p: &Print| p.texture <= 0.0 && !p.form.pencil && p.form.tip.is_none();
+        // Weit verstreute Abdrücke würden auf der Karte vor allem Leere rechnen.
+        if work > HEAVY && size(&area) * list.len() < work * 3 && list.iter().all(plain) {
+            if let Some(e) = kernel::engine() {
+                let dabs: Vec<kernel::Dab> = list.iter().map(|p| kernel::Dab { c: p.form.c, r: p.form.r, turn: [p.form.sn, p.form.cs], round: p.form.round, hard: p.form.hard, flow: p.flow }).collect();
+                let rows = || (area.y0 as usize..area.y1 as usize).map(|y| y * w + x0);
+                let mut part: Vec<f32> = rows().flat_map(|i| &self.cover[i..i + wide]).copied().collect();
+                if e.dabs(&mut part, area, &dabs).is_some() {
+                    rows().zip(part.chunks_exact(wide)).for_each(|(i, p)| self.cover[i..i + wide].copy_from_slice(p));
+                    return;
+                }
+            }
+        }
+        let line = |(y, row): (usize, &mut [f32])| {
+            let y = y as i32 + area.y0;
+            for p in list.iter().filter(|p| (p.area.y0..p.area.y1).contains(&y)) {
+                for x in p.area.x0..p.area.x1 {
+                    let a = p.at(x, y) * p.flow;
+                    if a > 0.0 {
+                        let e = &mut row[x as usize];
+                        *e += (1.0 - *e) * a;
+                    }
+                }
+            }
+        };
+        let part = &mut self.cover[area.y0 as usize * w..area.y1 as usize * w];
+        if work > MANY {
+            part.par_chunks_exact_mut(w).enumerate().with_min_len(8).for_each(line);
+        } else {
+            part.chunks_exact_mut(w).enumerate().for_each(line);
+        }
+    }
+
     /// Rechnet den Bereich aus Ausgangsbild und Deckung neu.
     fn resolve(&self, buf: &mut PixelBuf, r: IRect) {
         let w = buf.w as usize;
-        for y in r.y0..r.y1 {
+        let line = |(yy, (mut row, mut dark)): (usize, (crate::buffer::Row, Option<crate::buffer::Row>))| {
+            let y = yy as i32;
             for x in r.x0..r.x1 {
-                let i = y as usize * w + x as usize;
+                let i = yy * w + x as usize;
                 let mut a = self.cover[i].min(1.0);
                 if self.brush.wet {
                     // In der Mitte dünn, zum Rand hin kräftig, ganz außen läuft es aus.
@@ -625,12 +775,21 @@ impl Stroke {
                     a *= s.get(x, y) as f32 / 255.0;
                 }
                 let b = self.base.px(x, y);
-                buf.put(x, y, if a <= 0.0 { b } else { self.mix(b, x, y, a) });
-                if let (Some(k), Some(kb)) = (&mut buf.k, &self.base.k) {
+                row.put(x as usize, if a <= 0.0 { b } else { self.mix(b, x, y, a) });
+                if let (Some(k), Some(kb)) = (&mut dark, &self.base.k) {
                     let p = kb.px(x, y);
-                    k.put(x, y, if a <= 0.0 { p } else { self.mix_black(p, b, x, y, a) });
+                    k.put(x as usize, if a <= 0.0 { p } else { self.mix_black(p, b, x, y, a) });
                 }
             }
+        };
+        if r.is_empty() {
+            return;
+        }
+        let rows = buf.planes_in(r.y0 as usize..r.y1 as usize);
+        if r.w() as usize * r.h() as usize > MANY {
+            rows.into_par_iter().with_min_len(8).for_each(line);
+        } else {
+            rows.into_iter().for_each(line);
         }
     }
 

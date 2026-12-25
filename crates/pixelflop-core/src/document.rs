@@ -775,8 +775,8 @@ impl Tonemap {
 }
 
 /// Größte erlaubte Kantenlänge; schützt vor Speicherüberlauf bei beschädigten Dateien.
-pub const MAX_SIDE: u32 = 30_000;
-pub const MAX_PIXELS: u64 = 400_000_000;
+pub const MAX_SIDE: u32 = 100_000;
+pub const MAX_PIXELS: u64 = 1_000_000_000;
 
 pub fn size_ok(w: u32, h: u32) -> bool {
     w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && w as u64 * h as u64 <= MAX_PIXELS

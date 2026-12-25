@@ -866,7 +866,7 @@ impl App {
         self.save_text(csv, &name, "csv");
     }
     /// Sichert Text über den Systemdialog.
-    fn save_text(&mut self, text: String, name: &str, ext: &'static str) {
+    pub fn save_text(&mut self, text: String, name: &str, ext: &'static str) {
         let Some(p) = self.picker().add_filter(ext.to_uppercase(), &[ext]).set_file_name(name).save_file() else { return };
         let p = with_ext(p, ext);
         // Tabellenprogramme erkennen UTF-8 an dieser Marke.

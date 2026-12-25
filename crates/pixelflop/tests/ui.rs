@@ -1382,6 +1382,12 @@ fn own_designs_change_colors_font_and_shape() {
     h.state_mut().run(Cmd::Prefs);
     h.run_steps(3);
     shot(&mut h, "einstellungen-allgemein");
+    h.state_mut().open_prefs(3);
+    h.run_steps(3);
+    h.get_by_label("Protokoll gespeicherter Bilder nach dem Schließen behalten");
+    shot(&mut h, "einstellungen-speicher");
+    h.state_mut().open_prefs(0);
+    h.run_steps(3);
     h.get_by_label("Design").click();
     h.run_steps(3);
     shot(&mut h, "einstellungen-design");
@@ -1950,6 +1956,9 @@ fn spelling_finds_and_corrects_words() {
     h.run_steps(3);
     settle(&mut h);
     shot(&mut h, "text-rechtschreibung");
+    h.get_by_label("Wörterbuch aus dem Internet").click();
+    h.run_steps(8);
+    shot(&mut h, "text-woerterbuch");
     h.get_by_label("Haus").click();
     h.run_steps(4);
     assert_eq!(text_of(&h).text, "Haus und Garten Pixelo");
@@ -2647,4 +2656,181 @@ fn art_history_paints_the_marked_state() {
     assert!(hit > 15, "{hit}");
     h.run_steps(3);
     shot(&mut h, "kunstprotokoll");
+}
+
+#[test]
+fn history_survives_closing() {
+    let mut h = app(Theme::Dark);
+    let dir = std::env::temp_dir().join(format!("pixelflop-kept-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("Verlauf.pixelflop");
+    std::fs::write(&p, pixelflop_core::io::project::encode(&scene()).unwrap()).unwrap();
+    h.state_mut().open_path(p.clone());
+    settle(&mut h);
+    let layers = h.state().d().unwrap().doc.all_layers().len();
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().run(Cmd::NewLayer);
+    h.state_mut().run(Cmd::Save);
+    settle(&mut h);
+    h.state_mut().close(0);
+    settle(&mut h);
+    assert!(h.state().docs.is_empty());
+    h.state_mut().open_path(p.clone());
+    settle(&mut h);
+    let d = h.state().d().unwrap();
+    assert!(!d.dirty() && d.hist.can_undo());
+    assert_eq!(d.doc.all_layers().len(), layers + 2);
+    h.state_mut().run(Cmd::Undo);
+    h.state_mut().run(Cmd::Undo);
+    assert_eq!(h.state().d().unwrap().doc.all_layers().len(), layers);
+    // Wurde die Datei anderswo geändert, passt das Protokoll nicht mehr.
+    h.state_mut().docs.clear();
+    std::fs::write(&p, pixelflop_core::io::project::encode(&scene()).unwrap()).unwrap();
+    h.state_mut().open_path(p);
+    settle(&mut h);
+    assert!(!h.state().d().unwrap().hist.can_undo());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Alle Finger kommen im selben Bild an wie im echten Fenster.
+fn fingers(h: &mut H, phase: TouchPhase, pts: &[Pos2]) {
+    for (i, p) in pts.iter().enumerate() {
+        h.input_mut().events.push(Event::Touch { device_id: TouchDeviceId(7), id: TouchId(i as u64), phase, pos: *p, force: None });
+        // Der erste Finger bewegt wie im echten Fenster auch den Zeiger.
+        if i == 0 {
+            if phase == TouchPhase::Move {
+                h.input_mut().events.push(Event::PointerMoved(*p));
+            } else {
+                h.input_mut().events.push(Event::PointerButton { pos: *p, button: PointerButton::Primary, pressed: phase == TouchPhase::Start, modifiers: Default::default() });
+            }
+        }
+    }
+    h.step();
+}
+
+#[test]
+fn fingers_move_the_view_and_undo() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    h.state_mut().tool = Tool::Brush;
+    let c = scr(&h, [200.0, 150.0]);
+    h.event(Event::PointerMoved(c));
+    h.run_steps(2);
+    let before = h.state().d().unwrap().view.unwrap();
+    let steps = h.state().d().unwrap().hist.current().id;
+    let at = |r: f32, a: f32, o: Vec2| [c + o + Vec2::angled(a) * r, c + o - Vec2::angled(a) * r];
+    fingers(&mut h, TouchPhase::Start, &at(60.0, 0.0, Vec2::ZERO));
+    for i in 1..=10 {
+        let k = i as f32 / 10.0;
+        fingers(&mut h, TouchPhase::Move, &at(60.0 + 60.0 * k, 0.7 * k, vec2(30.0 * k, 0.0)));
+    }
+    fingers(&mut h, TouchPhase::End, &at(120.0, 0.7, vec2(30.0, 0.0)));
+    h.run_steps(3);
+    let v = h.state().d().unwrap().view.unwrap();
+    assert!((v.zoom / before.zoom - 2.0).abs() < 0.1, "{} {}", v.zoom, before.zoom);
+    // Der Anlauf bis zum Greifen der Drehung fehlt.
+    assert!((v.angle - 0.55).abs() < 0.12, "{}", v.angle);
+    // Dabei darf nichts gemalt werden.
+    assert_eq!(h.state().d().unwrap().hist.current().id, steps);
+    let white = |h: &H| h.state().d().unwrap().doc.active_layer().unwrap().pixels.data.iter().all(|v| *v == 255);
+    assert!(white(&h));
+    // Kurzes Tippen mit zwei Fingern nimmt den letzten Schritt zurück.
+    h.state_mut().run(Cmd::NewLayer);
+    let now = h.state().d().unwrap().hist.now().layers.len();
+    fingers(&mut h, TouchPhase::Start, &at(30.0, 0.0, Vec2::ZERO));
+    fingers(&mut h, TouchPhase::End, &at(30.0, 0.0, Vec2::ZERO));
+    h.run_steps(3);
+    assert_eq!(h.state().d().unwrap().doc.layers.len(), now - 1);
+}
+
+#[test]
+fn trackpad_turns_the_view_and_snaps() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    let c = scr(&h, [200.0, 150.0]);
+    h.event(Event::PointerMoved(c));
+    h.step();
+    let turn = |h: &mut H, a: f32| {
+        h.event(Event::Rotate(a));
+        h.step();
+        h.state().d().unwrap().view.unwrap().angle
+    };
+    // Ein leichtes Verdrehen beim Zoomen zählt nicht.
+    assert_eq!(turn(&mut h, 0.05), 0.0);
+    turn(&mut h, 0.15);
+    assert!(turn(&mut h, 0.3) > 0.3);
+    let mut a = 0.0;
+    for _ in 0..40 {
+        a = turn(&mut h, 0.05);
+        if (a - std::f32::consts::FRAC_PI_2).abs() < 1e-4 {
+            break;
+        }
+    }
+    assert!((a - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "{a}");
+    h.state_mut().set.turn_gesture = false;
+    assert_eq!(turn(&mut h, 0.6), a);
+}
+
+#[test]
+fn rope_holds_the_brush_back_and_actions_keep_the_pen() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    h.state_mut().tool = Tool::Brush;
+    {
+        let b = h.state_mut().opt.brush_mut(Tool::Brush);
+        (b.size, b.hardness, b.rope, b.catch_up, b.tilt) = (10.0, 1.0, 60.0, false, 1.0);
+    }
+    drag(&mut h, &[[100.0, 150.0], [150.0, 150.0], [250.0, 150.0], [300.0, 150.0]], Modifiers::NONE);
+    let ink = |h: &H, x: i32| h.state().d().unwrap().doc.active_layer().unwrap().pixels.get(x, 150)[0] < 128;
+    assert!(ink(&h, 200) && !ink(&h, 280));
+    h.state_mut().run(Cmd::Undo);
+    h.state_mut().opt.brush_mut(Tool::Brush).catch_up = true;
+    drag(&mut h, &[[100.0, 150.0], [150.0, 150.0], [250.0, 150.0], [300.0, 150.0]], Modifiers::NONE);
+    assert!(ink(&h, 200) && ink(&h, 295));
+    h.state_mut().show_pane(Pane::Brushes);
+    h.state_mut().set.panels.right[1].share = 0.9;
+    // Mitten im Strich ist die Schnur zu sehen.
+    let v: Vec<Pos2> = [[80.0, 60.0], [200.0, 80.0], [300.0, 60.0]].iter().map(|p| scr(&h, *p)).collect();
+    h.event(Event::PointerMoved(v[0]));
+    h.event(Event::PointerButton { pos: v[0], button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.event(Event::PointerMoved(v[1]));
+    h.event(Event::PointerMoved(v[2]));
+    h.run_steps(4);
+    shot(&mut h, "pinsel-stift");
+}
+
+/// Misst die Bedienung an einem Bild mit 300 Megapixeln: `cargo test --release -p pixelflop --test ui huge -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn huge_image_stays_usable() {
+    let mut h = app(Theme::Dark);
+    let time = |n: &str, h: &mut H, f: &mut dyn FnMut(&mut H)| {
+        let t = std::time::Instant::now();
+        f(h);
+        h.step();
+        println!("{n}: {:?}, Speicher und Auslagerung {:?} MB", t.elapsed(), pixelflop_core::swap::used().map(|b| b >> 20));
+    };
+    time("Anlegen", &mut h, &mut |h| blank(h, 20_000, 15_000));
+    time("Ebene", &mut h, &mut |h| h.state_mut().run(Cmd::NewLayer));
+    h.state_mut().tool = Tool::Brush;
+    h.state_mut().opt.brush_mut(Tool::Brush).size = 800.0;
+    time("Strich über das ganze Bild", &mut h, &mut |h| drag(h, &[[2000.0, 2000.0], [8000.0, 9000.0], [15000.0, 6000.0], [18000.0, 13000.0]], Modifiers::NONE));
+    time("Bild danach", &mut h, &mut |_| ());
+    time("Rückgängig", &mut h, &mut |h| h.state_mut().run(Cmd::Undo));
+    time("Wiederholen", &mut h, &mut |h| h.state_mut().run(Cmd::Redo));
+    time("Originalgröße", &mut h, &mut |h| h.state_mut().run(Cmd::Zoom100));
+    h.state_mut().opt.brush_mut(Tool::Brush).size = 40.0;
+    for _ in 0..2 {
+        let v = [[10000.0, 7500.0], [10100.0, 7500.0], [10200.0, 7600.0]].map(|p| scr(&h, p));
+        time("Pinsel ansetzen", &mut h, &mut |h| {
+            h.event(Event::PointerMoved(v[0]));
+            h.event(Event::PointerButton { pos: v[0], button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        });
+        time("Ein Stück malen", &mut h, &mut |h| h.event(Event::PointerMoved(v[1])));
+        time("Noch ein Stück", &mut h, &mut |h| h.event(Event::PointerMoved(v[2])));
+        time("Pinsel abheben", &mut h, &mut |h| h.event(Event::PointerButton { pos: v[2], button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }));
+        time("Bild danach", &mut h, &mut |_| ());
+    }
+    time("Hundert ruhige Bilder", &mut h, &mut |h| h.run_steps(100));
+    settle(&mut h);
 }

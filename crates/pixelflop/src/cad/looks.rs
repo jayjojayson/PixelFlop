@@ -39,6 +39,10 @@ pub enum CadAsk {
     History { note: String },
     View { name: String },
     Set { name: String },
+    /// Zuschnittliste, Abwicklung und Plattenaufteilung.
+    Cut,
+    Flat(Box<super::shop::FlatAsk>),
+    Nest(Box<super::shop::NestAsk>),
 }
 impl CadAsk {
     pub fn title(&self) -> &'static str {
@@ -51,11 +55,16 @@ impl CadAsk {
             CadAsk::History { .. } => CadCmd::History.name(),
             CadAsk::View { .. } => CadCmd::SaveView.name(),
             CadAsk::Set { .. } => CadCmd::KeepSet.name(),
+            CadAsk::Cut => CadCmd::CutList.name(),
+            CadAsk::Flat(_) => CadCmd::FlatOut.name(),
+            CadAsk::Nest(_) => CadCmd::Nest.name(),
         }
     }
     pub fn width(&self) -> f32 {
         match self {
-            CadAsk::Parts => 620.0,
+            CadAsk::Parts | CadAsk::Cut => 620.0,
+            CadAsk::Flat(_) => 480.0,
+            CadAsk::Nest(_) => 780.0,
             CadAsk::Variants => 560.0,
             CadAsk::Render(_) => 720.0,
             CadAsk::Compare(_) | CadAsk::History { .. } => 420.0,
@@ -260,6 +269,7 @@ impl App {
         let Some(d) = self.mm() else { return };
         let ask = |a| Some(Dialog::Ask(Ask::Cad(a)));
         match c {
+            CadCmd::CutList | CadCmd::FlatOut | CadCmd::Nest => self.shop_run(c),
             CadCmd::Variants => self.dialog = ask(CadAsk::Variants),
             CadCmd::Mass => {
                 d.mass = !d.mass;
@@ -574,6 +584,9 @@ impl App {
     pub fn cad_ask_ui(&mut self, ui: &mut Ui, a: &mut CadAsk) -> End {
         match a {
             CadAsk::Parts => self.parts_ui(ui),
+            CadAsk::Cut => self.cut_ui(ui),
+            CadAsk::Flat(a) => self.flat_ui(ui, a),
+            CadAsk::Nest(a) => self.nest_ui(ui, a),
             CadAsk::Variants => self.variants_ui(ui),
             CadAsk::Film(f) => self.film_ask_ui(ui, f),
             CadAsk::Render(r) => self.render_ui(ui, r),
@@ -588,6 +601,9 @@ impl App {
     pub fn cad_ask_done(&mut self, a: CadAsk) {
         match a {
             CadAsk::Parts => self.parts_done(),
+            CadAsk::Cut => self.cut_done(),
+            CadAsk::Flat(a) => self.flat_done(&a),
+            CadAsk::Nest(a) => self.nest_done(&a),
             CadAsk::Film(f) => self.film_done(f),
             CadAsk::Render(r) => self.render_done(r.shot),
             CadAsk::Compare(c) => self.compare_done(c.with),

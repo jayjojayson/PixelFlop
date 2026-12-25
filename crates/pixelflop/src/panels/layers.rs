@@ -381,8 +381,7 @@ impl App {
                     action = Some(Box::new(move |a: &mut App| {
                         // Auf- und Zuklappen ist kein Bearbeitungsschritt.
                         if let Some(d) = a.dm() {
-                            let n = d.hist.pos;
-                            for doc in [&mut d.doc, &mut d.hist.entries[n].doc] {
+                            for doc in [&mut d.doc, d.hist.now_mut()] {
                                 if let Some(LayerKind::Group { open, .. }) = doc.layer_mut(id).map(|l| &mut l.kind) {
                                     *open = !*open;
                                 }

@@ -13,6 +13,7 @@ use pixelflop_core::buffer::{IRect, Mask, PixelBuf, Tint};
 use pixelflop_core::color::wide_matrices;
 use pixelflop_core::compose::{Accelerator, Scene, fill_color};
 use pixelflop_core::document::{FillSpec, Layer, LayerId, LayerKind, LayerMask};
+use pixelflop_core::kernel::{Dab, Engine, Kernel};
 use pixelflop_core::style::{Piece, StyleRender};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -336,6 +337,7 @@ pub struct Gpu {
     state: Mutex<State>,
     dead: AtomicBool,
     runs: AtomicU64,
+    work: Option<crate::work::Work>,
     pub name: String,
 }
 
@@ -373,7 +375,7 @@ impl Gpu {
         let budget = if info.backend == Backend::Metal || info.device_type == DeviceType::DiscreteGpu { 1 << 30 } else { 384 << 20 };
         let dummy = d.create_buffer(&BufferDescriptor { label: None, size: 256, usage: BufferUsages::STORAGE, mapped_at_creation: false });
         let align = l.min_uniform_buffer_offset_alignment.max(l.min_storage_buffer_offset_alignment).max(256) as u64;
-        Some(Arc::new(Gpu { device: d.clone(), queue: r.queue.clone(), layout, pack_layout, main, pack, dummy, align, budget, state: Mutex::default(), dead: AtomicBool::new(false), runs: AtomicU64::new(0), name: info.name }))
+        Some(Arc::new(Gpu { device: d.clone(), queue: r.queue.clone(), layout, pack_layout, main, pack, dummy, align, budget, state: Mutex::default(), dead: AtomicBool::new(false), runs: AtomicU64::new(0), work: crate::work::Work::new(d), name: info.name }))
     }
 
     /// Wie viele Ausschnitte hier gerechnet wurden.
@@ -603,6 +605,21 @@ impl Gpu {
             take(out, &data[at..at + size(b) as usize], b.translate(-s.region.x0, -s.region.y0), words);
             at += size(b).next_multiple_of(self.align) as usize;
         }
+        Some(())
+    }
+}
+
+impl Engine for Gpu {
+    fn filter(&self, b: &PixelBuf, k: &Kernel) -> Option<PixelBuf> {
+        let w = self.work.as_ref().filter(|_| !self.dead.load(Ordering::Relaxed))?;
+        let o = w.filter(&self.device, &self.queue, b, k)?;
+        self.runs.fetch_add(1, Ordering::Relaxed);
+        Some(o)
+    }
+    fn dabs(&self, cover: &mut [f32], area: IRect, dabs: &[Dab]) -> Option<()> {
+        let w = self.work.as_ref().filter(|_| !self.dead.load(Ordering::Relaxed))?;
+        w.dabs(&self.device, &self.queue, cover, area, dabs)?;
+        self.runs.fetch_add(1, Ordering::Relaxed);
         Some(())
     }
 }

@@ -940,6 +940,10 @@ pub fn encode(doc: &Document, c: &Compositor, big: bool) -> Result<(Vec<u8>, Vec
         return Err(Error::Unsupported("PSD mit mehr als 56 Kanälen".into()));
     }
 
+    if !big && doc.width.max(doc.height) > 30_000 {
+        return Err(Error::Unsupported("PSD über 30.000 Pixel Kantenlänge, größere Bilder gehen als PSB".into()));
+    }
+
     let mut out = Vec::new();
     out.extend(b"8BPS");
     out.extend(if big { 2u16 } else { 1 }.to_be_bytes());

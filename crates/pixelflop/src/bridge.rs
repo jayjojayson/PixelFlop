@@ -56,7 +56,7 @@ impl Call {
     fn risky(&self) -> bool {
         matches!(self.name.as_str(), "open_image" | "save_image" | "place_image" | "close_image" | "open_model" | "save_model" | "close_model" | "save_animation")
             // Ein Pfad schreibt eine Datei, ohne ihn ist es nur ein Blick.
-            || self.name == "render_model" && !self.args["path"].is_null()
+            || matches!(self.name.as_str(), "render_model" | "flat_pattern" | "nest_parts") && !self.args["path"].is_null()
     }
     /// Verstößt der Aufruf einer Erweiterung gegen ihre Rechte?
     fn barred(&self) -> bool {

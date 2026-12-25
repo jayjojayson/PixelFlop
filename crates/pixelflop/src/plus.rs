@@ -283,7 +283,7 @@ impl App {
                     let new = list.clone();
                     if let Some(d) = self.dm() {
                         // Immer vom Ausgangsbild aus, sonst verschmelzen Farben, die kurz gleich waren.
-                        d.doc = d.hist.current().doc.clone();
+                        d.doc = d.hist.now().clone();
                         d.doc.recolor(new);
                         d.touch_all();
                     }
@@ -569,7 +569,7 @@ impl App {
             PlusAsk::Indexed { src, count, how, amount } => self.to_indexed(src, count, how, amount),
             PlusAsk::Bitmap { dpi, how, lpi, angle, dot } => self.to_bitmap(dpi, screen(how, lpi, angle, dot)),
             PlusAsk::Colors { list, .. } => {
-                let Some(base) = self.d().map(|d| d.hist.current().doc.clone()) else { return };
+                let Some(base) = self.d().map(|d| d.hist.now().clone()) else { return };
                 self.edit(title, |d, _| {
                     *d = base;
                     d.recolor(list)
@@ -610,7 +610,7 @@ impl App {
     /// Verwirft die Vorschau der Farbtabelle.
     pub fn plus_cancel(&mut self, a: &PlusAsk) {
         if let (PlusAsk::Colors { .. }, Some(d)) = (a, self.dm()) {
-            d.doc = d.hist.current().doc.clone();
+            d.doc = d.hist.now().clone();
             d.touch_all();
         }
     }

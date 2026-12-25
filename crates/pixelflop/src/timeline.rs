@@ -136,7 +136,7 @@ impl App {
         }
         let Some(d) = self.d() else { return };
         // Solange gezogen wird, ändert sich der Stand laufend; erst der fertige zählt.
-        let (doc, comp, ctx) = (d.hist.current().doc.clone(), d.comp.clone(), self.ctx.clone());
+        let (doc, comp, ctx) = (d.hist.now().clone(), d.comp.clone(), self.ctx.clone());
         let (tx, rx) = channel();
         self.tl.job = Some(rx);
         std::thread::spawn(move || {
@@ -405,7 +405,7 @@ impl Doc {
     /// Vor dem Festhalten eines Schritts: Das aktuelle Einzelbild übernimmt, was sich geändert hat.
     pub fn sync_frames(&mut self) {
         if self.doc.timeline.is_some() {
-            let old = self.hist.current().doc.clone();
+            let old = self.hist.now().clone();
             self.doc.sync_timeline(&old);
         }
     }

@@ -34,7 +34,7 @@ pub struct Typeset {
     renaming: Option<usize>,
     find: Find,
     glyphs: Glyphs,
-    spell: Spell,
+    pub(crate) spell: Spell,
     /// Vorschaubilder der Formen.
     pub figs: HashMap<String, TextureHandle>,
 }
@@ -57,11 +57,13 @@ struct Glyphs {
     recent: Vec<char>,
 }
 #[derive(Default)]
-struct Spell {
+pub(crate) struct Spell {
     /// Gefundene Wörterbücher, gesucht beim ersten Bedarf.
-    known: Option<Vec<(String, PathBuf)>>,
-    name: String,
-    dict: Option<Arc<spellbook::Dictionary>>,
+    pub(crate) known: Option<Vec<(String, PathBuf)>>,
+    pub(crate) name: String,
+    pub(crate) dict: Option<Arc<spellbook::Dictionary>>,
+    /// Lädt gerade eines aus dem Netz?
+    pub(crate) fetching: bool,
     loading: bool,
     skip: BTreeSet<String>,
     /// Vorschläge für ein Wort.
@@ -781,6 +783,7 @@ impl App {
             ui.add_space(4.0);
             hint(ui, t("Auf diesem Rechner wurde kein Wörterbuch gefunden. PixelFlop liest Hunspell-Wörterbücher, wie sie viele Schreib- und Mailprogramme mitbringen.", "No dictionary was found on this computer. PixelFlop reads Hunspell dictionaries, as shipped with many office and mail programs."));
         }
+        self.lexicon_ui(ui, known.is_empty());
         if add {
             self.add_dictionary();
             return;
@@ -1033,7 +1036,7 @@ fn dictionaries() -> Vec<(String, PathBuf)> {
     v
 }
 /// Liest ein Wörterbuch; ältere liegen in einer Kodierung mit einem Byte je Zeichen vor.
-fn read_dictionary(p: &std::path::Path) -> Option<spellbook::Dictionary> {
+pub(crate) fn read_dictionary(p: &std::path::Path) -> Option<spellbook::Dictionary> {
     let text = |p: &std::path::Path| {
         let b = std::fs::read(p).ok()?;
         Some(String::from_utf8(b).unwrap_or_else(|e| e.as_bytes().iter().map(|b| *b as char).collect()))

@@ -41,6 +41,9 @@ pub struct Settings {
     pub history_steps: usize,
     /// Ebenen für die Anzeige auf der Grafikkarte zusammenrechnen.
     pub gpu: bool,
+    pub memory: crate::memory::Memory,
+    /// Die Drehgeste dreht die Ansicht.
+    pub turn_gesture: bool,
     /// Profil des Monitors: leer vom System, „-“ keins, sonst der Name.
     pub monitor: String,
     /// Ausgeschaltete Erweiterungen nach Dateinamen.
@@ -71,6 +74,8 @@ pub struct Settings {
     pub ai: crate::ai::AiSettings,
     /// Grenzwerte der Druckprüfung im 3D-Bereich.
     pub print3d: Print3d,
+    /// Platten, Stangen und Biegen.
+    pub shop: crate::cad::shop::Shop,
     /// Druckprogramm für die Übergabe; leer nimmt das erste gefundene.
     pub slicer: PathBuf,
     #[serde(skip_serializing)]
@@ -122,6 +127,8 @@ impl Default for Settings {
             autosave_minutes: 5,
             history_steps: 100,
             gpu: true,
+            memory: Default::default(),
+            turn_gesture: true,
             monitor: String::new(),
             ext_off: vec![],
             sheets: vec![],
@@ -140,6 +147,7 @@ impl Default for Settings {
             simple: false,
             ai: Default::default(),
             print3d: Default::default(),
+            shop: Default::default(),
             slicer: PathBuf::new(),
             shapes: vec![],
             dictionary: String::new(),

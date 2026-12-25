@@ -3644,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "directories",
  "eframe",
@@ -3669,7 +3669,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-cad"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "manifold-rust",
  "pixelflop-core",
@@ -3683,9 +3683,10 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-core"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "base64",
+ "bytemuck",
  "exr",
  "flate2",
  "fontdb",
@@ -3694,6 +3695,7 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "moxcms",
+ "pixelflop-sys",
  "png",
  "rawler",
  "rayon",
@@ -3705,14 +3707,17 @@ dependencies = [
  "tiff",
  "tiny-skia",
  "unicode-bidi",
+ "xxhash-rust",
  "zune-jpeg",
 ]
 
 [[package]]
 name = "pixelflop-sys"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "block2 0.6.2",
+ "libc",
+ "memmap2",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -3722,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-update"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "minisign-verify",
  "semver",
@@ -6136,6 +6141,12 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "y4m"

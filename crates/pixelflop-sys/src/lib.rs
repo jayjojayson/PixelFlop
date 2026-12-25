@@ -1,10 +1,13 @@
-//! Was nur das Betriebssystem weiß: Farbprofil des Monitors, Dateien aus dem Finder, Menüleiste und Stiftdruck auf dem Mac.
+//! Was nur das Betriebssystem weiß: Farbprofil des Monitors, Dateien aus dem Finder, Menüleiste und Trackpad auf dem Mac,
+//! Druck und Lage des Stifts auf Mac und Windows.
 //!
 //! Auf Systemen ohne die jeweilige Funktion tun die Aufrufe nichts.
 
+pub mod swap;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -49,8 +52,25 @@ pub struct Home {
 static FILES: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
 static PICKS: Mutex<Vec<u32>> = Mutex::new(vec![]);
 static WAKE: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
-/// Druck als Bits einer Kommazahl; negativ heißt: kein Stift.
-static PEN: AtomicU32 = AtomicU32::new(0xbf80_0000);
+static PEN: Mutex<Option<Pen>> = Mutex::new(None);
+static TAPPED: AtomicBool = AtomicBool::new(false);
+
+/// Ein aufliegender Stift.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pen {
+    /// Druck von 0 bis 1.
+    pub pressure: f32,
+    /// Neigung nach rechts und nach unten, je -1 bis 1.
+    pub tilt: [f32; 2],
+    /// Drehung um die eigene Achse im Bogenmaß.
+    pub turn: f32,
+}
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+fn set_pen(p: Option<Pen>) {
+    if let Ok(mut l) = PEN.lock() {
+        *l = p;
+    }
+}
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn wake() {
@@ -79,9 +99,13 @@ pub fn files() -> Vec<PathBuf> {
 pub fn picks() -> Vec<u32> {
     PICKS.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default()
 }
-/// Druck des Stifts von 0 bis 1, solange einer aufliegt.
-pub fn pen() -> Option<f32> {
-    Some(f32::from_bits(PEN.load(Relaxed))).filter(|v| *v >= 0.0)
+/// Druck und Lage des Stifts, solange einer aufliegt.
+pub fn pen() -> Option<Pen> {
+    PEN.lock().ok().and_then(|p| *p)
+}
+/// Wurde das Trackpad seit dem letzten Aufruf mit zwei Fingern doppelt angetippt?
+pub fn tapped() -> bool {
+    TAPPED.swap(false, Relaxed)
 }
 /// Gibt es außerhalb des Fensters eine Menüleiste?
 pub const HAS_MENU: bool = cfg!(target_os = "macos");

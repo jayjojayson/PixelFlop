@@ -182,7 +182,7 @@ impl App {
             Err(e) => self.help.lines.push(Line::Error(e)),
             Ok((name, args)) => self.assist_run(move |p, stop| {
                 let r = p.call(&name, args, false, stop)?;
-                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "save_animation" | "render_model" | "describe_drawing" | "view_drawing");
+                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "save_animation" | "render_model" | "describe_drawing" | "view_drawing" | "cut_list" | "flat_pattern" | "nest_parts");
                 p.post(move |a| match r {
                     Out::Image(b) => {
                         let c = a.ctx.clone();
@@ -316,7 +316,7 @@ impl App {
         let what = match c.name.as_str() {
             "open_image" | "open_model" => t("möchte eine Datei öffnen:", "wants to open a file:"),
             "place_image" => t("möchte eine Datei einfügen:", "wants to insert a file:"),
-            "save_image" | "save_model" | "save_animation" | "render_model" => t("möchte eine Datei speichern:", "wants to save a file:"),
+            "save_image" | "save_model" | "save_animation" | "render_model" | "flat_pattern" | "nest_parts" => t("möchte eine Datei speichern:", "wants to save a file:"),
             "close_model" => t("möchte ein 3D-Modell schließen. Ungesichertes geht verloren.", "wants to close a 3D model. Unsaved changes are lost."),
             _ => t("möchte ein Bild schließen. Ungesichertes geht verloren.", "wants to close an image. Unsaved changes are lost."),
         };

@@ -132,8 +132,29 @@ impl App {
         let key = d.hist.current().id ^ d.uid << 32;
         if self.ui.hist.as_ref().is_none_or(|h| h.0 != key) {
             // Außer bei RGB zeigt das Histogramm die Bildschirmfarben.
-            let img = if d.doc.color.translates() { d.comp.view(&d.doc, d.doc.rect(), &Default::default()) } else { d.comp.flatten(&d.doc) };
-            self.ui.hist = Some((key, Box::new(pixelflop_core::adjust::histogram(&img, d.doc.selection.as_deref()))));
+            let count = |r: pixelflop_core::buffer::IRect| {
+                let img = if d.doc.color.translates() { d.comp.view(&d.doc, r, &Default::default()) } else { d.comp.render(&d.doc, r) };
+                let sel = d.doc.selection.as_ref().map(|s| s.crop(r, 0));
+                pixelflop_core::adjust::histogram(&img, sel.as_ref())
+            };
+            let (w, h) = (d.doc.width as i32, d.doc.height as i32);
+            let all = w as i64 * h as i64;
+            // Bei sehr großen Bildern genügen gleichmäßig verteilte Streifen, hochgerechnet auf das ganze Bild.
+            const BAND: i32 = 32;
+            let n = (20_000_000 / (w as i64 * BAND as i64)).clamp(8, 4096) as i32;
+            let hist = if all <= 24_000_000 || n * BAND * 2 > h {
+                count(d.doc.rect())
+            } else {
+                let mut sum = [[0u32; 256]; 4];
+                for i in 0..n {
+                    let y = ((h - BAND) as i64 * i as i64 / (n - 1) as i64) as i32;
+                    let part = count(pixelflop_core::buffer::IRect::new(0, y, w, y + BAND));
+                    sum.iter_mut().flatten().zip(part.iter().flatten()).for_each(|(a, b)| *a += b);
+                }
+                let k = h as f64 / (n * BAND) as f64;
+                sum.map(|c| c.map(|v| (v as f64 * k).round() as u32))
+            };
+            self.ui.hist = Some((key, Box::new(hist)));
         }
         self.ui.hist.as_ref().map(|h| &*h.1)
     }
@@ -252,6 +273,13 @@ impl App {
             if slider(ui, t("Reinheit", "Purity"), &mut v, -100.0..=100.0, "%").changed() {
                 b.purity = v / 100.0;
             }
+            ui.checkbox(&mut b.per_stroke, t("Einmal je Strich statt je Tupfer", "Once per stroke instead of per dab"));
+        });
+        fold(ui, t("Stift und Stabilisierung", "Pen and Stabilizer"), b.tilt + b.rope > 0.0 || b.barrel, &mut |ui| {
+            pct(ui, t("Neigung formt die Spitze", "Tilt shapes the tip"), &mut b.tilt, 100.0);
+            ui.checkbox(&mut b.barrel, t("Spitze dreht sich mit dem Stift", "Tip rotates with the pen"));
+            slider(ui, t("Schnurlänge", "Rope Length"), &mut b.rope, 0.0..=300.0, "px").on_hover_text(t("Der Pinsel läuft dem Zeiger wie an einer Schnur nach. Das hält lange Linien ruhig.", "The brush trails the pointer as if pulled by a rope. This keeps long lines steady."));
+            ui.checkbox(&mut b.catch_up, t("Am Ende bis zum Zeiger aufholen", "Catch up with the pointer at the end"));
         });
         ui.checkbox(&mut b.wet, t("Nasse Kanten", "Wet Edges"));
         ui.checkbox(&mut b.pressure_size, t("Stiftdruck steuert die Größe", "Pen pressure controls size"));

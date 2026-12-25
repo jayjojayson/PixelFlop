@@ -39,7 +39,7 @@ For 3D objects: create a model with new_model; the 3D tools take its `model` num
 Define the main sizes with set_parameter, draw a sketch with add_sketch, then extrude it with add_feature and refine it; list_options shows the form of all features and shapes. \
 Check sizes with describe_model, look with view_model and use check_model before exporting STL with save_model. \
 Moving assemblies are made with set_component and add_joint, technical drawings with add_drawing and edit_drawing. \
-Files are only written by save_image, save_model, save_animation and render_model with a path.";
+Files are only written by save_image, save_model, save_animation, and by render_model, flat_pattern and nest_parts with a path.";
 
 /// Liest Anfragen Zeile für Zeile, bis die Eingabe endet.
 pub fn serve() {
@@ -282,6 +282,12 @@ const TOOLS: &[Row] = &[
           ("auto", "strings", "Add what is missing: sizes, center_lines, holes, balloons"), ("delete", "boolean", "Delete the drawing")], false),
     ("set_component", "Assemblies: group bodies into a component that moves as one, copy a component, or change one. Bodies and features stay in the position in which they were modeled; the component is moved as a whole.",
         &[MODEL, ("component", "integer", "Component to change; omit to create one"), ("bodies", "pairs", "Bodies for a new component"), ("copy_of", "integer", "Create a copy that always follows this component"), ("name", "string", ""), ("position", "numbers", "Shift [x, y, z] in mm, numbers or expressions"), ("rotation", "numbers", "Angles about x, y and z in degrees"), ("fixed", "boolean", "Does not move with joints"), ("visible", "boolean", ""), ("delete", "boolean", "Dissolve the component, bodies stay")], false),
+    ("cut_list", "Cut list of all frame members and pipes: section, length, cut angles, quantity, weight and bend table, spread over stock bars, and the length of all welds.",
+        &[MODEL, ("bar", "number", "Length of a stock bar in mm"), ("kerf", "number", "Width of the saw cut in mm")], true),
+    ("flat_pattern", "Lay a bent sheet metal body or a plate out flat: size, cut length and bend lines. With a path it is saved as dxf or svg with separate layers for cuts and bends.",
+        &[MODEL, ("body*", "pair", "Body from describe_model"), ("k", "number", "K-factor from 0 to 1, default 0.44"), ("path", "string", "Optional dxf or svg file"), ("overwrite", "boolean", "Replace an existing file, default false")], false),
+    ("nest_parts", "Arrange flat bodies on sheets to save material, separately for each material and thickness. With a path each sheet is saved as dxf or svg.",
+        &[MODEL, ("bodies", "pairs", "Default all visible bodies"), ("copies", "integer", "How many of each, default 1"), ("sheet", "numbers", "Sheet size [width, height] in mm"), ("gap", "number", "Distance between parts in mm"), ("margin", "number", "Distance to the edge in mm"), ("turns", "integer", "Allowed rotations per full turn: 1 none, 2, 4, 8 …"), ("k", "number", "K-factor from 0 to 1"), ("path", "string", "Optional dxf or svg file; several sheets are numbered"), ("overwrite", "boolean", "Replace existing files, default false")], false),
     ("add_joint", "Connect two components so that one can move against the other. The axis of the joint is the axis of a hole or round edge, or the normal of a flat face. Points are given in the position in which the bodies were modeled.",
         &[MODEL, ("way*", "string:rigid|turn|slide|cylinder|ball", "Kind of motion"), ("moving*", "object", "Spot on the moving part: {\"body\": [n, n], \"face\": [x, y, z]} or with edge instead of face"), ("against*", "object", "Matching spot on the other part"), ("keep", "boolean", "Leave the parts where they are instead of bringing both spots together, default false"), ("name", "string", "")], false),
     ("set_joint", "Move a joint, limit it, drive it from another joint, or delete it.",
@@ -334,7 +340,7 @@ pub fn tools() -> Vec<Value> {
                 }
                 props.insert(key.into(), s);
             }
-            let writes = matches!(*name, "save_image" | "close_image" | "save_model" | "close_model" | "render_model" | "save_animation");
+            let writes = matches!(*name, "save_image" | "close_image" | "save_model" | "close_model" | "render_model" | "save_animation" | "flat_pattern" | "nest_parts");
             json!({
                 "name": name,
                 "description": text,
@@ -657,7 +663,7 @@ fn tool(r: &mut Remote, name: &str, v: Value) -> Res<Out> {
             let first = points.first().copied().ok_or("At least one point is needed.")?;
             let tool = a.tool.unwrap_or_else(|| "Brush".into());
             let brush = Brush { size: a.size.unwrap_or(20.0).clamp(1.0, 5000.0), hardness: a.hardness.unwrap_or(0.8).clamp(0.0, 1.0), opacity: a.opacity.unwrap_or(1.0).clamp(0.0, 1.0), ..Default::default() };
-            let s = Stroke { tool, brush, set: Default::default(), mask: a.on_mask, offset: a.source.map(|s| [s[0] - first[0], s[1] - first[1]]), points };
+            let s = Stroke { tool, brush, set: Default::default(), mask: a.on_mask, offset: a.source.map(|s| [s[0] - first[0], s[1] - first[1]]), points, pens: vec![] };
             let c = ink(&a.color)?;
             r.run(doc, vec![Step::Colors { fg: c, bg: [255; 4] }, Step::Paint(Box::new(s))])?;
         }
@@ -739,7 +745,7 @@ fn options(r: &mut Remote, kind: &str) -> Res<Value> {
                 Step::Layer("Background".into()),
                 Step::Move(10, -5),
                 Step::Style(Some(Box::default())),
-                Step::Paint(Box::new(Stroke { tool: "Brush".into(), brush: Brush::default(), set: Default::default(), mask: false, offset: None, points: vec![[10.0, 10.0, 1.0], [100.0, 60.0, 1.0]] })),
+                Step::Paint(Box::new(Stroke { tool: "Brush".into(), brush: Brush::default(), set: Default::default(), mask: false, offset: None, points: vec![[10.0, 10.0, 1.0], [100.0, 60.0, 1.0]], pens: vec![] })),
             ];
             examples.iter().map(|s| serde_json::to_value(s).unwrap_or_default()).collect()
         }

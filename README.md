@@ -2,7 +2,7 @@
 
 # PixelFlop
 
-Bilder bearbeiten und 3D-Teile zeichnen, in einem eigenständigen Programm für macOS, Windows und Linux, geschrieben in Rust.
+Kombiniertes Tool für Bildberarbeitung und 3D Objekterstellung, in einem eigenständigen Programm für macOS, Windows und Linux, geschrieben in Rust.
 Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederzeit zwischen „Bild“ und „3D“ wechseln.
 
 ## Bildbearbeitung
@@ -12,6 +12,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 - Ebenen, Masken, 16 Einstellungsebenen, Ebenenstile, Smartobjekte, Formen und Text
 - Text auf Pfaden und in Formen, Zeichen- und Absatzformate, Glyphen, Suchen und Ersetzen, Rechtschreibprüfung
 - 64 Werkzeuge und 131 Filter mit Vorschau im Bild
+- Sehr große Bilder bis eine Milliarde Pixel, Filter und Pinsel auf der Grafikkarte
+- Pinsel mit Druck, Neigung und Drehung des Stifts, Stabilisierung, Gesten für Trackpad und Touchbildschirm
 - RAW-Entwicklung, Panorama, HDR, Korrekturpinsel und Auswahl von Motiv, Himmel und Schärfe
 - Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
 - RGB, CMYK, Lab und Graustufen, bis 32 Bit je Kanal, Farbprofile und Farbproof
@@ -27,12 +29,14 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 
 - Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
+- Metallbau: Blechteile mit Abwicklung, Rahmen aus Profilen mit Zuschnittliste, Rohre, Kabel und Schweißnähte
 - Baugruppen mit Gelenken, Bewegungsstudie, Explosionsansicht und Stückliste
 - Technische Zeichnungen mit Schnitten, Bemaßung, Schriftfeld und Stückliste als PDF, DXF oder SVG
 - Texturen, gerenderte Bilder und Varianten eines Teils als Tabelle
 - Teilebibliothek mit Schrauben, Muttern und Lagern samt passender Bohrung
 - Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht, Vorschlag für die Ausrichtung
 - Fertige Bausteine: Zahnräder, Riemenscheiben, Schraubdome, Schnapphaken, Fingerzinken und Wabengitter
+- Teile platzsparend auf Platten verteilen, für Laser und Fräse als DXF oder SVG
 - Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker und STEP für CAD-Programme, liest STEP, STL, 3MF, OBJ, SVG und DXF
 - Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
 

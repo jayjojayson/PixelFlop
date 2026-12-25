@@ -2,6 +2,7 @@
 //!
 //! Zeichenfilter arbeiten mit zwei Farben: Vordergrund ist die Tinte, Hintergrund das Papier.
 
+use crate::kernel::{self, Kernel, Path};
 use crate::adjust::lerp_px;
 use crate::buffer::{PixelBuf, lumaf};
 use crate::filters::*;
@@ -124,24 +125,16 @@ pub(crate) fn apply(id: &str, b: &PixelBuf, g: &(dyn Fn(usize) -> f32 + Sync), f
         "shapeblur" => {
             let r = a0.max(1.0);
             let (n, sides) = (((r * r) as usize).clamp(20, 200), a1.round().max(3.0));
-            let pts: Vec<(i32, i32)> = (0..n)
+            let pts: Vec<[i32; 2]> = (0..n)
                 .map(|i| {
                     let (a, d) = (i as f32 * 2.399_963, ((i as f32 + 0.5) / n as f32).sqrt());
                     // Abstand zur Kante des Vielecks in dieser Richtung.
                     let half = std::f32::consts::PI / sides;
                     let k = half.cos() / ((a + half).rem_euclid(2.0 * half) - half).cos();
-                    ((a.sin() * d * k * r).round() as i32, (-a.cos() * d * k * r).round() as i32)
+                    [(a.sin() * d * k * r).round() as i32, (-a.cos() * d * k * r).round() as i32]
                 })
                 .collect();
-            per_px(b, |x, y| {
-                let (mut s, mut k) = ([0f32; 3], 0f32);
-                for (dx, dy) in &pts {
-                    let p = b.px_clamped(x + dx, y + dy);
-                    (0..3).for_each(|i| s[i] += p[i] * p[3]);
-                    k += p[3];
-                }
-                if k <= 0.0 { [0.0; 4] } else { with_a(s.map(|v| v / k), k / n as f32) }
-            })
+            kernel::run(b, &Kernel::Points { pts: &pts, boost: 0.0 })
         }
         "fieldblur" => {
             // Weichzeichnung nimmt entlang einer Richtung von `a0` nach `a1` zu.
@@ -154,11 +147,7 @@ pub(crate) fn apply(id: &str, b: &PixelBuf, g: &(dyn Fn(usize) -> f32 + Sync), f
             })
         }
         "pathblur" => {
-            let (len, bend, a) = (a0, a1 / 100.0, a2.to_radians());
-            streak(b, (len.ceil() as usize + 1).min(120), |x, y, t| {
-                let (s, c) = (a + bend * t * 3.0).sin_cos();
-                (x + c * len * t, y - s * len * t)
-            })
+            streak(b, (a0.ceil() as usize + 1).min(120), Path::Bend { len: a0, bend: a1 / 100.0, a: a2.to_radians() })
         }
         "sharpenmore" => zip(b, &gaussian(b, 1.0), |a, s| a + (a - s) * 3.0),
         "sharpenedges" => {

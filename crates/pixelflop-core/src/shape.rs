@@ -352,7 +352,7 @@ impl ShapeSpec {
 
 /// Größter zulässiger Puffer für eine Form oder einen Text.
 fn bounded(r: tiny_skia::Rect, m: f32) -> Option<IRect> {
-    let lim = 30_000.0;
+    let lim = crate::document::MAX_SIDE as f32;
     let f = |v: f32| v.clamp(-lim, lim);
     let i = IRect::new(
         f(r.left() - m).floor() as i32,
@@ -368,7 +368,7 @@ pub fn rasterize_path(p: &Path) -> Option<(Mask, i32, i32)> {
     let r = bounded(p.bounds(), 1.0)?;
     let mut m = tiny_skia::Mask::new(r.w() as u32, r.h() as u32)?;
     m.fill_path(p, FillRule::Winding, true, Transform::from_translate(-r.x0 as f32, -r.y0 as f32));
-    Some((Mask { w: m.width(), h: m.height(), data: m.data().to_vec() }, r.x0, r.y0))
+    Some((Mask { w: m.width(), h: m.height(), data: m.data().to_vec().into() }, r.x0, r.y0))
 }
 
 pub fn stroke_path(p: &Path, width: f32, dash: f32) -> Option<Path> {

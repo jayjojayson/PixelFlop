@@ -1351,6 +1351,10 @@ impl App {
                         ("X", t("Farben tauschen", "Swap colors")),
                         ("D", t("Schwarz und Weiß", "Black and white")),
                         (t("Umschalt + Taste", "Shift + key"), t("Werkzeug der Gruppe wechseln", "Cycle tool group")),
+                        (t("Zwei Finger", "Two fingers"), t("Verschieben, zoomen, drehen", "Pan, zoom, rotate")),
+                        (t("Trackpad doppelt tippen", "Double-tap trackpad"), t("Ganzes Bild oder 100 %", "Fit or 100 %")),
+                        (t("Tippen, 2 Finger (Touch)", "Tap, 2 fingers (touch)"), t("Rückgängig", "Undo")),
+                        (t("Tippen, 3 Finger (Touch)", "Tap, 3 fingers (touch)"), t("Wiederherstellen", "Redo")),
                     ] {
                         let (r, _) = c[1].allocate_exact_size(vec2(c[1].available_width(), 19.0), Sense::hover());
                         c[1].painter().text(r.left_center(), Align2::LEFT_CENTER, b, FontId::proportional(11.5), k.text);
@@ -1520,7 +1524,7 @@ impl App {
         let tab_id = Id::unique("prefs-tab");
         let mut tab: usize = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
         ui.horizontal(|ui| {
-            for (i, n) in [t("Allgemein", "General"), t("Design", "Design"), t("KI", "AI")].into_iter().enumerate() {
+            for (i, n) in [(0, t("Allgemein", "General")), (1, t("Design", "Design")), (3, t("Speicher", "Memory")), (2, t("KI", "AI"))] {
                 if ui.selectable_label(tab == i, n).clicked() {
                     tab = i;
                 }
@@ -1531,6 +1535,7 @@ impl App {
         match tab {
             0 => self.prefs_general(ui),
             1 => self.prefs_design(ui),
+            3 => self.prefs_memory(ui),
             _ => self.prefs_ai(ui),
         }
         let e = close_button(ui);
@@ -1607,21 +1612,17 @@ impl App {
         field(ui, t("Sicherung", "Backup"), |ui| {
             choice(ui, "autosave", &mut self.set.autosave_minutes, &[(0, t("Aus", "Off")), (1, t("Jede Minute", "Every minute")), (5, t("Alle 5 Minuten", "Every 5 minutes")), (10, t("Alle 10 Minuten", "Every 10 minutes")), (30, t("Alle 30 Minuten", "Every 30 minutes"))], 150.0);
         });
-        field(ui, t("Protokoll", "History"), |ui| {
-            if ui.add(DragValue::new(&mut self.set.history_steps).range(5..=1000).suffix(t(" Schritte", " steps"))).changed() {
-                let n = self.set.history_steps;
-                self.docs.iter_mut().for_each(|d| d.hist.max_steps = n);
-            }
-        });
+        ui.checkbox(&mut self.set.turn_gesture, t("Ansicht mit zwei Fingern drehen", "Rotate the view with two fingers")).on_hover_text(t("Gilt für Trackpad und Touchbildschirm. Gerade Lagen rasten ein.", "For trackpads and touch screens. Straight angles snap."));
         let name = self.gpu.as_ref().map(|g| g.name.clone());
         ui.add_enabled_ui(name.is_some(), |ui| {
             let tip = match &name {
-                Some(n) => format!("{n}. {}", t("Gilt für die Anzeige. Gespeichert wird immer das Ergebnis des Prozessors.", "For display only. Saved files always use the processor's result.")),
+                Some(n) => format!("{n}. {}", t("Ebenen fasst beim Speichern immer der Prozessor zusammen. Aufwendige Filter und große Pinsel weichen auf der Grafikkarte in der Regel höchstens um eine Tonstufe ab.", "Layers are always merged by the processor when saving. Heavy filters and large brushes usually differ by one tonal level at most on the graphics card.")),
                 None => t("Diese Grafikkarte eignet sich nicht dafür.", "This graphics card is not suitable.").into(),
             };
             let mut on = self.set.gpu && name.is_some();
-            if ui.checkbox(&mut on, t("Bild und 3D-Ansicht auf der Grafikkarte berechnen", "Use the graphics card for images and the 3D view")).on_hover_text(&tip).on_disabled_hover_text(&tip).changed() {
+            if ui.checkbox(&mut on, t("Bild, Filter, Pinsel und 3D-Ansicht auf der Grafikkarte berechnen", "Use the graphics card for images, filters, brushes and the 3D view")).on_hover_text(&tip).on_disabled_hover_text(&tip).changed() {
                 self.set.gpu = on;
+                self.sync_engine();
                 for i in 0..self.docs.len() {
                     self.docs[i].comp = self.compositor();
                     self.docs[i].touch_all();

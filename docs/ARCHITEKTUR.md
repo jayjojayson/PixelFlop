@@ -47,7 +47,9 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `segment` / `scans` | Motiv, Himmel, Schärfe und Haare finden, Fotos auf einem Scan erkennen |
 | `mesh` / `carve` / `calc` | Formgitter und Flächen, inhaltsbasiertes Skalieren, Bild- und Kanalberechnungen |
 | `transform` | Skalieren, Drehen, Spiegeln, freies Transformieren, Bild- und Arbeitsflächengröße |
-| `history` | Protokoll mit Rückgängig und Wiederholen |
+| `history` / `pack` | Protokoll mit Rückgängig und Wiederholen; ältere Schritte als gepackte Kacheln, gleiche Kacheln nur einmal |
+| `swap` | Pixelspeicher, der bei vollem Arbeitsspeicher auf die Festplatte ausweicht |
+| `kernel` | Aufwendige Rechenkerne mit fester Schnittstelle, auf dem Prozessor oder über eine angemeldete Grafikkarte |
 | `io` | `.pixelflop`, PSD (lesen und schreiben) sowie PNG, JPEG, WebP, TIFF, BMP, GIF und weitere |
 
 Pixeldaten liegen hinter `Arc`. Ein Protokollschritt kopiert deshalb nur die Ebenen, die sich wirklich geändert haben.
@@ -76,6 +78,9 @@ die anderen nicht können.
 | `bridge` | Verbindung eines MCP-Servers zum offenen Fenster, nur auf diesem Rechner und mit zufälligem Schlüssel |
 | `net` | MCP über HTTP für andere Rechner im Netz, abgeschaltet bis zur Freigabe, nur mit Schlüssel |
 | `script` / `ext` | Skripte (Rhai) und Erweiterungen, ohne eigenen Zugriff auf Netz oder Programme |
+| `work` | Filter und Pinsel als Rechenprogramme der Grafikkarte |
+| `memory` / `words` | Speichergrenzen und aufgehobene Protokolle; Wörterbücher aus dem Netz |
+| `cad::shop` | Zuschnittliste, Abwicklung und Plattenbelegung |
 | `ai` / `assist` / `generate` | Anbieter, Gespräch mit Werkzeugen, Bilder erzeugen |
 
 Dateizugriffe des Modells bestätigt der Benutzer. Schlüssel stehen in `keys.json` neben den Einstellungen, lesbar nur für das eigene Konto.
@@ -96,6 +101,8 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | Modul | Aufgabe |
 |---|---|
 | `sketch` / `solve` / `region` | Skizzen mit Maßen und Bedingungen lösen, geschlossene Flächen finden |
+| `metal` / `frame` / `route` | Blech und Abwicklung, Rahmen aus Profilen mit Zuschnitt, Rohre, Kabel und Schweißnähte |
+| `nest` | Teile platzsparend auf Platten verteilen |
 | `draw` / `parts` | Weitere Kurven und Bearbeitungen in Skizzen, Normteile |
 | `make` | Extrudieren, Drehen, Führen, Übergang, Grundkörper, Gewinde, Relief aus Bild |
 | `blend` / `offset` / `faces` | Verrunden und Fasen, Aushöhlen, Flächen verschieben, löschen, teilen, ersetzen und prägen, Formschräge |

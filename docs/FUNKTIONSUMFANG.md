@@ -188,6 +188,28 @@ Die Rechtschreibprüfung nutzt Hunspell-Wörterbücher, die auf dem Rechner lieg
 | macOS | Öffnen aus dem Finder, Menüleiste, Stiftdruck |
 | Erweiterungen | Eigene Befehle und 3D-Bausteine als `.pfext`, siehe [Erweiterungen schreiben](ERWEITERUNGEN.md) |
 
+### Seit 0.2.9: Bildbearbeitung
+
+| Bereich | Umfang |
+|---|---|
+| Große Bilder | Bis 100.000 Pixel Kantenlänge und eine Milliarde Pixel, Auslagern auf die Festplatte, Anzeige in Stücken |
+| Grafikkarte | Bewegungs-, Dreh-, Zoom-, Pfad-, Form- und Objektivunschärfe, Matter machen, Ölfarbe, große runde Pinsel |
+| Protokoll | Gepackt im Speicher, bei Projekten nach dem Schließen erhalten, Platz einstellbar |
+| Pinsel | Neigung und Drehung des Stifts, Stabilisierung, Farbdynamik je Strich |
+| Gesten | Drehen, Zoomen und Verschieben mit zwei Fingern, Tippen für Rückgängig und Wiederherstellen |
+| Wörterbücher | 21 Sprachen zum Herunterladen |
+
+### Seit 0.2.9: Metallbau
+
+| Bereich | Umfang |
+|---|---|
+| Blech | Grundblech, Laschen, Biegen an einer Linie, Freischnitt, K-Faktor |
+| Abwicklung | Als Körper oder als DXF und SVG mit Biegelinien und Biegetabelle |
+| Rahmen | Neun Profilarten und eigener Querschnitt, Gehrung oder stumpf, Zuschnittliste |
+| Rohre und Kabel | Durch Punkte oder entlang einer Skizze, mit Bögen, weich oder mit Durchhang |
+| Schweißnähte | Kehlnähte, durchgehend oder unterbrochen, mit Gesamtlänge |
+| Platten | Teile platzsparend verteilen, je Werkstoff und Dicke |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
@@ -211,6 +233,9 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 - 3D: Beim Lesen von STEP werden Flächen zu feinen Netzen. Die Schritte, aus denen ein Teil in einem anderen Programm entstand, stehen nicht in der Datei. Frei geformte Flächen schreibt PixelFlop als viele kleine Ebenen.
 - 3D: STL und 3MF sind durch Zurücklesen geprüft, noch nicht mit einem echten Druck oder allen Druckprogrammen.
 
+- 3D: Profile haben scharfe Kanten, die Rundungen gewalzter Träger fehlen.
+- Neigung und Drehung sind noch nicht mit einem echten Stift geprüft, Gesten für Touchbildschirme nur mit nachgestellten Eingaben. Unter Linux liefert das System Neigung und Drehung nicht an PixelFlop.
+- PSD endet bei 30.000 Pixeln Kantenlänge, größere Bilder gehen als PSB.
 - PDN-Dateien aus PixelFlop sind durch Zurücklesen geprüft, noch nicht mit dem Ursprungsprogramm.
 - Programme zum Daraufziehen sind als Ablauf geprüft, noch nicht auf allen drei Systemen gestartet. Sie brauchen das installierte PixelFlop.
 - Die Zeitleiste kennt Einzelbilder, keine Videoebenen.

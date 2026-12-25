@@ -632,10 +632,10 @@ fn flat_formats_round_trip() {
 fn history_undo_redo_shares_pixels() {
     let mut d = doc(100, 100, WHITE);
     let mut h = History::new("Neu", d.clone());
-    let one = h.bytes();
     d.insert_above_active(Layer::raster("r", PixelBuf::filled(10, 10, RED), 0, 0));
     h.push("Ebene", &d);
-    assert_eq!(h.bytes(), one + 400);
+    // Der aktuelle Schritt zählt nicht, der ältere hält nur noch die gemeinsame Ebene.
+    assert!(h.bytes() <= 40_000, "{}", h.bytes());
     assert_eq!(h.goto(0).layers.len(), 1);
     assert!(h.can_redo());
     assert_eq!(h.goto(1), d);
@@ -1163,4 +1163,48 @@ fn the_view_follows_the_monitor() {
     // Ein Bild im Farbraum des Monitors kommt unverändert an.
     d.assign_profile(wide.clone());
     assert_eq!(see(&d, Some(&wide)), [255, 0, 0, 255]);
+}
+
+#[test]
+fn brushes_follow_pen_and_stroke() {
+    use pixelflop_core::paint::{Brush, PaintKind, Pen, Stroke};
+    let base = Arc::new(PixelBuf::filled(200, 200, WHITE));
+    let draw = |b: Brush, pen: Pen, seed: f32| {
+        let mut buf = (*base).clone();
+        let mut s = Stroke::new(PaintKind::Brush, b, RED, base.clone());
+        s.pen = pen;
+        s.to(&mut buf, [60.0 + seed, 100.0], 1.0);
+        s.to(&mut buf, [140.0 + seed, 100.0], 1.0);
+        s.finish(&mut buf);
+        buf
+    };
+    let spot = |b: Brush, pen: Pen| {
+        let mut buf = (*base).clone();
+        let mut s = Stroke::new(PaintKind::Brush, b, RED, base.clone());
+        s.pen = pen;
+        s.to(&mut buf, [100.0, 100.0], 1.0);
+        s.finish(&mut buf);
+        let hit = |x, y| buf.get(x, y) != WHITE;
+        ((0..200).filter(|x| hit(*x, 100)).count(), (0..200).filter(|y| hit(100, *y)).count())
+    };
+    let b = Brush { size: 60.0, hardness: 1.0, ..Default::default() };
+    let (w, h) = spot(b.clone(), Pen { tilt: [0.9, 0.0], turn: 0.0 });
+    assert!(w.abs_diff(h) < 3, "ohne Einstellung bleibt die Spitze rund: {w} {h}");
+    let t = Brush { tilt: 1.0, ..b.clone() };
+    let (w, h) = spot(t.clone(), Pen { tilt: [0.9, 0.0], turn: 0.0 });
+    assert!(w as f32 > h as f32 * 1.3, "{w} {h}");
+    let (w, h) = spot(t, Pen { tilt: [0.0, 0.9], turn: 0.0 });
+    assert!(h as f32 > w as f32 * 1.3, "{w} {h}");
+    // Eine flache Spitze dreht sich mit dem Stift.
+    let flat = Brush { barrel: true, roundness: 0.3, ..b.clone() };
+    let (w, h) = spot(flat.clone(), Pen::default());
+    let (w2, h2) = spot(flat, Pen { tilt: [0.0; 2], turn: std::f32::consts::FRAC_PI_2 });
+    assert!(w > h * 2 && h2 > w2 * 2, "{w} {h} {w2} {h2}");
+    // Je Strich gibt es nur eine Farbe, je Tupfer viele.
+    let colours = |per: bool| {
+        let o = draw(Brush { size: 12.0, spacing: 1.5, color_jitter: 1.0, per_stroke: per, ..b.clone() }, Pen::default(), 0.0);
+        (50..150).map(|x| o.get(x, 100)).filter(|c| *c != WHITE).collect::<std::collections::HashSet<_>>().len()
+    };
+    let (one, many) = (colours(true), colours(false));
+    assert!(one < many && one <= 3, "{one} {many}");
 }

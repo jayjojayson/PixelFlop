@@ -8,6 +8,7 @@ pub mod looks;
 pub mod panels;
 pub mod paper;
 pub mod sketch;
+pub mod shop;
 pub mod slicer;
 pub mod tools;
 pub mod view;

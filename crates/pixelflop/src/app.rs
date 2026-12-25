@@ -51,11 +51,18 @@ pub struct UiState {
     pub tone: usize,
     pub selective: usize,
     pub hist: Option<(u64, Box<[[u32; 256]; 4]>)>,
+    /// Umriss der aktiven Ebene samt dem Stand, zu dem er gehört.
+    pub bounds: Option<(u64, pixelflop_core::buffer::IRect)>,
     pub panels_hidden: bool,
     pub canvas: Option<Rect>,
     pub cursor: Option<[f32; 2]>,
     /// Kachel der Mustervorschau, in der gerade gearbeitet wird.
     pub fold: [f32; 2],
+    /// Lage des Stifts.
+    pub pen: pixelflop_core::paint::Pen,
+    /// Laufende Geste mit mehreren Fingern.
+    pub fingers: Option<crate::views::Fingers>,
+    pub twist: crate::views::Twist,
 }
 
 pub struct App {
@@ -227,6 +234,11 @@ impl App {
     pub fn use_gpu(&mut self, r: Option<&eframe::egui_wgpu::RenderState>) {
         self.gpu = r.and_then(crate::gpu::Gpu::new);
         self.cad.card = r.and_then(crate::cad::card::Card::new);
+        self.sync_engine();
+    }
+    /// Filter und Pinsel rechnen auf der Grafikkarte mit, wenn die Einstellungen es erlauben.
+    pub fn sync_engine(&self) {
+        pixelflop_core::kernel::use_engine(self.gpu.clone().filter(|_| self.set.gpu).map(|g| g as Arc<dyn pixelflop_core::kernel::Engine>));
     }
     /// Der Rechenweg für neue Dokumente nach den Einstellungen.
     pub fn compositor(&self) -> Arc<Compositor> {
@@ -235,6 +247,7 @@ impl App {
     }
     /// Start mit Dateien von der Befehlszeile, Wiederherstellung und Updateprüfung.
     pub fn start(&mut self, files: Vec<PathBuf>) {
+        self.set.memory.apply();
         self.offer_recovery();
         for f in std::mem::take(&mut self.set.reopen).into_iter().chain(files) {
             self.open_path(f);
@@ -280,7 +293,7 @@ impl App {
         let c = d.comp.clone();
         if !f(&mut d.doc, &c) {
             // Ein abgebrochener Versuch darf keine Spuren hinterlassen.
-            d.doc = d.hist.current().doc.clone();
+            d.doc = d.hist.now().clone();
             return false;
         }
         d.commit(name);
@@ -316,7 +329,7 @@ impl App {
     pub fn tweak(&mut self, name: &str, f: impl FnOnce(&mut Document)) {
         let Some(d) = self.dm() else { return };
         f(&mut d.doc);
-        actions::note_change(&d.hist.current().doc, &d.doc);
+        actions::note_change(d.hist.now(), &d.doc);
         d.commit_merged(name);
         d.touch_all();
     }
@@ -475,6 +488,7 @@ impl eframe::App for App {
             self.run(Cmd::Quit);
         }
         self.autosave_tick();
+        self.check_history();
         self.links_tick();
         self.library_tick();
         crate::panels::color::begin(self.d().map(|d| &d.doc.color));

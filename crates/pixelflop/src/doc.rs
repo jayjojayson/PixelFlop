@@ -136,10 +136,64 @@ impl View {
 
 const CELL: i32 = 256;
 const TILE: i32 = 512;
+/// So groß sind die Stücke höchstens, aus denen eine Kachel nach und nach entsteht, in Bildpunkten.
+const BLOCK: i32 = 2048;
 
+/// Ausschnitt des Bilds in einer Verkleinerungsstufe. Neu gefüllt werden nur die veralteten Stücke.
 struct Tile {
     tex: TextureHandle,
-    fresh: bool,
+    /// Lage im Bild
+    r: IRect,
+    /// Verkleinerung 2^n
+    level: u32,
+    /// Veraltete Teile, je Stück einer
+    stale: Vec<IRect>,
+}
+impl Tile {
+    fn new(ctx: &Context, r: IRect, level: u32, opts: TextureOptions) -> Self {
+        let size = [r.w(), r.h()].map(|v| (v as usize).div_ceil(1 << level));
+        let mut t = Self { tex: ctx.load_texture("tile", ColorImage::filled(size, Color32::TRANSPARENT), opts), r, level, stale: vec![IRect::EMPTY; (r.w().div_euclid(BLOCK) + 1) as usize * (r.h().div_euclid(BLOCK) + 1) as usize] };
+        t.touch(r);
+        t
+    }
+    fn touch(&mut self, r: IRect) {
+        let r = r.intersect(&self.r);
+        if r.is_empty() {
+            return;
+        }
+        let cols = self.r.w().div_euclid(BLOCK) + 1;
+        for y in (r.y0 - self.r.y0) / BLOCK..=(r.y1 - 1 - self.r.y0) / BLOCK {
+            for x in (r.x0 - self.r.x0) / BLOCK..=(r.x1 - 1 - self.r.x0) / BLOCK {
+                let b = IRect::from_size(self.r.x0 + x * BLOCK, self.r.y0 + y * BLOCK, BLOCK as u32, BLOCK as u32).intersect(&r);
+                let s = &mut self.stale[(y * cols + x) as usize];
+                *s = s.union(&b);
+            }
+        }
+    }
+    fn fresh(&self) -> bool {
+        self.stale.iter().all(IRect::is_empty)
+    }
+}
+/// Bis wann in diesem Bild gerechnet wird. Ein Stück kommt immer dran.
+struct Budget {
+    end: Instant,
+    used: bool,
+}
+impl Budget {
+    fn new(ms: u64) -> Self {
+        Self { end: Instant::now() + Duration::from_millis(ms), used: false }
+    }
+    fn next(&mut self) -> bool {
+        !std::mem::replace(&mut self.used, true) || Instant::now() < self.end
+    }
+}
+/// Was gezeigt wird.
+struct Look<'a> {
+    doc: &'a Document,
+    comp: &'a Compositor,
+    show: Show,
+    quick: bool,
+    proof: Proof,
 }
 
 /// Zusammengerechnetes Bild und seine Texturen. Gerechnet wird nur, was sichtbar und veraltet ist.
@@ -150,13 +204,15 @@ pub struct Tiles {
     tex: HashMap<(Level, i32, i32), Tile>,
     /// Zuletzt fertige Stufe je Fenster.
     levels: HashMap<usize, Level>,
+    /// Verkleinertes Gesamtbild für den Navigator
+    over: Option<Tile>,
 }
 /// Verkleinerung 2^n und ob einzelne Pixel hart gezeigt werden.
 type Level = (u32, bool);
 
 impl Tiles {
     fn new() -> Self {
-        Self { comp: PixelBuf::new(0, 0), cols: 0, stale: vec![], tex: HashMap::new(), levels: HashMap::new() }
+        Self { comp: PixelBuf::new(0, 0), cols: 0, stale: vec![], tex: HashMap::new(), levels: HashMap::new(), over: None }
     }
     fn fit(&mut self, w: u32, h: u32) {
         if self.comp.w == w && self.comp.h == h {
@@ -168,6 +224,7 @@ impl Tiles {
         let full = self.comp.rect();
         self.stale = (0..self.cols * rows).map(|i| IRect::from_size(i % self.cols * CELL, i / self.cols * CELL, CELL as u32, CELL as u32).intersect(&full)).collect();
         self.tex.clear();
+        self.over = None;
     }
     fn cells(&self, r: IRect) -> Vec<usize> {
         let r = r.intersect(&self.comp.rect());
@@ -196,12 +253,30 @@ impl Tiles {
     }
     /// Texturen neu füllen, ohne das Bild neu zu rechnen.
     fn retexture(&mut self, r: IRect) {
-        for ((l, x, y), t) in &mut self.tex {
-            let s = TILE << l.0;
-            if !IRect::new(x * s, y * s, (x + 1) * s, (y + 1) * s).intersect(&r).is_empty() {
-                t.fresh = false;
+        self.tex.values_mut().chain(&mut self.over).for_each(|t| t.touch(r));
+    }
+    /// Füllt die veralteten Stücke einer Kachel, die nächsten zu `c` zuerst. Gibt zurück, ob alles fertig ist.
+    fn fill(&mut self, t: &mut Tile, l: &Look, c: [i32; 2], opts: TextureOptions, time: &mut Budget) -> bool {
+        let f = 1 << t.level;
+        let mut todo: Vec<usize> = (0..t.stale.len()).filter(|i| !t.stale[*i].is_empty()).collect();
+        todo.sort_by_key(|i| {
+            let r = t.stale[*i];
+            ((r.x0 + r.x1) / 2 - c[0]).abs().max(((r.y0 + r.y1) / 2 - c[1]).abs())
+        });
+        for i in todo {
+            if !time.next() {
+                return false;
             }
+            // Ganze Bildpunkte der Verkleinerung, die Kachel beginnt immer auf einem.
+            let s = std::mem::replace(&mut t.stale[i], IRect::EMPTY);
+            let r = IRect::new(s.x0.div_euclid(f) * f, s.y0.div_euclid(f) * f, (s.x1 + f - 1).div_euclid(f) * f, (s.y1 + f - 1).div_euclid(f) * f).intersect(&t.r);
+            self.compose(r, l.doc, l.comp, l.show, &l.proof);
+            let mut b = shrink(&self.comp, r, t.level);
+            overlay(&mut b, r, t.level, l.doc, l.show, l.quick);
+            let img = ColorImage::from_rgba_unmultiplied([b.w as usize, b.h as usize], &b.data);
+            t.tex.set_partial([((r.x0 - t.r.x0) / f) as usize, ((r.y0 - t.r.y0) / f) as usize], img, opts);
         }
+        true
     }
     /// Rechnet Veraltetes neu. Das Zwischenbild ist fertig für den Bildschirm: 8 Bit im Profil des Monitors, sonst sRGB.
     fn compose(&mut self, r: IRect, doc: &Document, c: &Compositor, show: Show, proof: &Proof) {
@@ -317,7 +392,6 @@ pub struct Doc {
     pub snap_seq: usize,
     ants: Option<(Arc<Mask>, Vec<[[i32; 2]; 2]>)>,
     thumbs: HashMap<(LayerId, bool), Thumb>,
-    over: Option<(u64, TextureHandle)>,
     /// Schritt für den Protokollpinsel.
     pub brush_source: usize,
     /// Farbproof: Zielprofil und Umrechnung, dazu ob er an ist und ob er Unerreichbares markiert.
@@ -368,7 +442,6 @@ impl Doc {
             snap_seq: 0,
             ants: None,
             thumbs: HashMap::new(),
-            over: None,
             brush_source: 0,
             proof_for: (color::coated(), Intent::Relative),
             proofing: false,
@@ -569,17 +642,24 @@ impl Doc {
         Some(tid)
     }
 
-    /// Verkleinertes Gesamtbild für den Navigator, erneuert nach jedem Schritt.
+    fn look<'a>(doc: &'a Document, comp: &'a Compositor, show: Show, quick: bool, proof: Proof) -> Look<'a> {
+        Look { doc, comp, show, quick, proof }
+    }
+    /// Verkleinertes Gesamtbild für den Navigator. Große Bilder entstehen über mehrere Durchgänge.
     pub fn overview(&mut self, ctx: &Context) -> Option<TextureId> {
-        let id = self.hist.current().id;
-        if self.over.as_ref().is_none_or(|o| o.0 != id) {
-            let b = self.comp.view(&self.doc, self.doc.rect(), &Proof::default());
-            let level = (b.w.max(b.h) as f32 / 500.0).log2().ceil().max(0.0) as u32;
-            let s = shrink(&b, b.rect(), level);
-            let img = ColorImage::from_rgba_unmultiplied([s.w as usize, s.h as usize], &s.data);
-            self.over = Some((id, ctx.load_texture("overview", img, TextureOptions::LINEAR)));
+        let proof = self.proof();
+        let doc = self.preview.as_ref().unwrap_or(&self.doc);
+        self.tiles.fit(doc.width, doc.height);
+        let level = (doc.width.max(doc.height) as f32 / 500.0).log2().ceil().max(0.0) as u32;
+        let opts = TextureOptions::LINEAR;
+        let mut t = self.tiles.over.take().unwrap_or_else(|| Tile::new(ctx, doc.rect(), level, opts));
+        let look = Self::look(doc, &self.comp, self.show, self.quick, proof);
+        if !self.tiles.fill(&mut t, &look, [0; 2], opts, &mut Budget::new(6)) {
+            ctx.request_repaint();
         }
-        self.over.as_ref().map(|o| o.1.id())
+        let id = t.tex.id();
+        self.tiles.over = Some(t);
+        Some(id)
     }
 
     /// Zeichnet das Bild. `to_screen` bildet Dokumentpunkte auf Bildschirmpunkte ab.
@@ -591,42 +671,30 @@ impl Doc {
         let full = doc.rect();
         let view = visible;
         let visible = if self.repeat && full.intersect(&visible) != visible { full } else { visible.intersect(&full) };
-        let level = if zoom >= 1.0 { 0 } else { (1.0 / zoom).log2().floor().clamp(0.0, 6.0) as u32 };
+        let level = if zoom >= 1.0 { 0 } else { (1.0 / zoom).log2().floor().clamp(0.0, 8.0) as u32 };
         let near = zoom >= 2.0;
         let own: Level = (level, near);
         let s = TILE << level;
         let opts = TextureOptions { magnification: if near { TextureFilter::Nearest } else { TextureFilter::Linear }, minification: TextureFilter::Linear, ..Default::default() };
         let mut pending = false;
         if !visible.is_empty() {
-            let start = Instant::now();
-            let mut done = 0;
+            let mut time = Budget::new(22);
+            let look = Self::look(doc, &self.comp, self.show, self.quick, proof);
             // Erst die Mitte, dann nach außen.
             let mut want: Vec<(i32, i32)> = (visible.y0 / s..=(visible.y1 - 1) / s).flat_map(|y| (visible.x0 / s..=(visible.x1 - 1) / s).map(move |x| (x, y))).collect();
             let (cx, cy) = ((visible.x0 + visible.x1) / 2, (visible.y0 + visible.y1) / 2);
             want.sort_by_key(|(x, y)| (x * s + s / 2 - cx).abs().max((y * s + s / 2 - cy).abs()));
             for (x, y) in want {
-                if self.tiles.tex.get(&(own, x, y)).is_some_and(|t| t.fresh) {
+                if self.tiles.tex.get(&(own, x, y)).is_some_and(Tile::fresh) {
                     continue;
                 }
-                if done > 0 && start.elapsed() > Duration::from_millis(22) {
+                let r = IRect::new(x * s, y * s, (x + 1) * s, (y + 1) * s).intersect(&full);
+                let mut t = self.tiles.tex.remove(&(own, x, y)).unwrap_or_else(|| Tile::new(p.ctx(), r, level, opts));
+                let done = self.tiles.fill(&mut t, &look, [cx, cy], opts, &mut time);
+                self.tiles.tex.insert((own, x, y), t);
+                if !done {
                     pending = true;
                     break;
-                }
-                done += 1;
-                let r = IRect::new(x * s, y * s, (x + 1) * s, (y + 1) * s).intersect(&full);
-                self.tiles.compose(r, doc, &self.comp, self.show, &proof);
-                let mut b = shrink(&self.tiles.comp, r, level);
-                overlay(&mut b, r, level, doc, self.show, self.quick);
-                let img = ColorImage::from_rgba_unmultiplied([b.w as usize, b.h as usize], &b.data);
-                match self.tiles.tex.get_mut(&(own, x, y)) {
-                    Some(t) => {
-                        t.tex.set(img, opts);
-                        t.fresh = true;
-                    }
-                    None => {
-                        let tex = p.ctx().load_texture("tile", img, opts);
-                        self.tiles.tex.insert((own, x, y), Tile { tex, fresh: true });
-                    }
                 }
             }
         }

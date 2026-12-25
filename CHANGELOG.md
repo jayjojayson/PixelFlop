@@ -3,6 +3,34 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.9] – 2026-12-25
+
+### Neu: Große Bilder und Geschwindigkeit
+- **Sehr große Bilder:** bis 100.000 Pixel Kantenlänge und eine Milliarde Pixel. PixelFlop berechnet für die Anzeige nur die sichtbaren und veränderten Teile. Reicht der Arbeitsspeicher nicht, weicht es auf die Festplatte aus.
+- **Filter und Pinsel auf der Grafikkarte:** Bewegungs-, Dreh-, Zoom-, Form- und Pfadunschärfe, Objektivunschärfe, Matter machen, Ölfarbe und große runde Pinsel. Ohne passende Grafikkarte rechnet weiter der Prozessor.
+- **Protokoll:** Die Schritte liegen gepackt im Speicher und brauchen viel weniger Platz. Bei Projekten sind sie auch nach dem Schließen und erneuten Öffnen noch da.
+- Neue Einstellungsseite **Speicher** für Arbeitsspeicher, Auslagerungsordner und Protokoll.
+
+### Neu: Pinsel und Bedienung
+- **Stift:** Neigung formt die Spitze, die Drehung des Stifts dreht sie mit (macOS und Windows).
+- **Stabilisierung:** Der Pinsel läuft dem Zeiger wie an einer Schnur nach, auf Wunsch holt er am Ende auf.
+- **Farbdynamik je Strich** statt je Tupfer.
+- **Gesten:** Ansicht mit zwei Fingern drehen, auf dem Mac-Trackpad mit zwei Fingern doppelt tippen für ganzes Bild oder 100 %. Auf Touchbildschirmen verschieben, zoomen und drehen zwei Finger, kurzes Tippen mit zwei oder drei Fingern nimmt zurück oder wiederholt.
+- **Wörterbücher** für 21 Sprachen im Programm laden, mit Angabe der Lizenz.
+
+### Neu: Metallbau im 3D-Bereich
+- **Blechteile** aus einem Profil oder Linienzug, Laschen mit Biegung und Freischnitt, Biegen an einer Linie.
+- **Abwicklung** mit Biegelinien und Biegetabelle als DXF oder SVG.
+- **Rahmen aus Profilen:** Rohre, Winkel, Träger, Flach- und Rundstäbe, Aluprofile oder ein eigener Querschnitt, mit Gehrung oder stumpf gestoßen. Die **Zuschnittliste** verteilt die Stücke auf Stangen.
+- **Rohr- und Kabelwege** durch Punkte oder entlang einer Skizze, **Schweißnähte** dort, wo Körper aneinanderstoßen.
+- **Auf Platten verteilen:** flache Teile platzsparend anordnen und als DXF oder SVG ausgeben.
+- Drei neue Werkzeuge für Assistent, MCP und Skripte.
+
+### Geändert
+- PSD-Dateien enden wie vom Format vorgesehen bei 30.000 Pixeln Kantenlänge, größere Bilder gehen als PSB.
+- DXF-Dateien mit Linienzügen der alten Bauart werden gelesen.
+- Geschlossene Hohlräume in Körpern bleiben beim Rechnen erhalten.
+
 ## [0.2.8] – 2026-12-25
 
 ### Neu: Technische Zeichnungen im 3D-Bereich

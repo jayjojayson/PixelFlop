@@ -56,7 +56,7 @@ pub const MAX_TEXTURE: u32 = 4096;
 impl Texture {
     pub fn new(name: &str, p: &PixelBuf) -> Option<Arc<Texture>> {
         let ok = p.w > 0 && p.h > 0 && p.w <= MAX_TEXTURE && p.h <= MAX_TEXTURE;
-        ok.then(|| Arc::new(Texture { name: name.into(), w: p.w, h: p.h, data: p.data.clone() }))
+        ok.then(|| Arc::new(Texture { name: name.into(), w: p.w, h: p.h, data: p.data.to_vec() }))
     }
     pub fn to_pixels(&self) -> PixelBuf {
         PixelBuf::of(self.w, self.h, self.data.clone())
@@ -139,7 +139,7 @@ impl<'de> Deserialize<'de> for Tile {
         if data.len() != n {
             return Err(bad());
         }
-        Ok(Tile { name: p.name, map: Arc::new(Mask { w: p.w, h: p.h, data }) })
+        Ok(Tile { name: p.name, map: Arc::new(Mask { w: p.w, h: p.h, data: data.into() }) })
     }
 }
 

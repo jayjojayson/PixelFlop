@@ -76,6 +76,8 @@ pub struct Moving {
     copy: bool,
     moved: bool,
     snap: (Option<f32>, Option<f32>),
+    /// Umriss der Ebenen vor dem Verschieben, einmal berechnet.
+    area: Option<IRect>,
 }
 
 pub struct Crop {
@@ -446,7 +448,7 @@ impl App {
         }
         let float = Self::lift(&mut orig);
         let ids = float.map_or(ids, |f| vec![f.1]);
-        self.act = Act::Move(Moving { from: p, orig, ids, float, copy: snap_on, moved: false, snap: (None, None) });
+        self.act = Act::Move(Moving { from: p, orig, ids, float, copy: snap_on, moved: false, snap: (None, None), area: None });
     }
     fn drag_move(&mut self, p: P, m: Modifiers, map: Map) {
         let snap_on = self.set.snap && !m.ctrl;
@@ -483,7 +485,8 @@ impl App {
         }
         mv.snap = (None, None);
         if snap_on {
-            let b = mv.ids.iter().filter_map(|i| mv.orig.layer(*i)).fold(IRect::EMPTY, |r, l| r.union(&l.content_bounds()));
+            let (ids, orig) = (&mv.ids, &mv.orig);
+            let b = *mv.area.get_or_insert_with(|| ids.iter().filter_map(|i| orig.layer(*i)).fold(IRect::EMPTY, |r, l| r.union(&l.content_bounds())));
             if !b.is_empty() {
                 let o = &mv.orig;
                 let tol = 6.0 / map.s;
@@ -530,7 +533,7 @@ impl App {
         if !mv.moved {
             // Ein Klick wählt höchstens eine Ebene aus.
             let (a, s) = (d.doc.active, d.doc.selected.clone());
-            d.doc = d.hist.current().doc.clone();
+            d.doc = d.hist.now().clone();
             if d.doc.layer(a).is_some() {
                 (d.doc.active, d.doc.selected) = (a, s);
             }
@@ -539,7 +542,7 @@ impl App {
         if let Some(f) = mv.float {
             Self::drop_float(&mut d.doc, f);
         } else if !mv.copy {
-            actions::note_change(&d.hist.current().doc, &d.doc);
+            actions::note_change(d.hist.now(), &d.doc);
         }
         d.commit(if mv.copy { t("Kopie verschieben", "Move Copy") } else { t("Verschieben", "Move") });
         d.touch_all();
@@ -582,8 +585,8 @@ impl App {
             Tool::Sponge => PaintKind::Sponge { saturate: self.opt.saturate },
             Tool::HistoryBrush => {
                 let d = self.d()?;
-                let old = d.hist.entries.get(d.brush_source)?.doc.layer(l.id);
-                let Some(o) = old.filter(|o| o.has_pixels()) else {
+                let old = d.hist.doc(d.brush_source)?;
+                let Some(o) = old.layer(l.id).filter(|o| o.has_pixels()) else {
                     self.toast(t("Diese Ebene gab es im markierten Protokollschritt noch nicht.", "This layer did not exist in the marked history state."));
                     return None;
                 };
@@ -592,8 +595,8 @@ impl App {
             Tool::ArtHistory => {
                 let d = self.d()?;
                 // Gemalt wird aus dem markierten Stand, so wie das ganze Bild damals aussah.
-                let old = d.hist.entries.get(d.brush_source)?;
-                let source = Arc::new(d.comp.render(&old.doc, l.rect()));
+                let old = d.hist.doc(d.brush_source)?;
+                let source = Arc::new(d.comp.render(&old, l.rect()));
                 PaintKind::ArtHistory { source, set: self.opt.art }
             }
             Tool::Stamp | Tool::Heal if self.opt.in_plane && self.d().is_some_and(|d| d.plane.is_some()) => self.clone_in_plane(l, p, tool == Tool::Heal)?,
@@ -627,7 +630,7 @@ impl App {
         let erase = tool == Tool::Correct && self.ctx.input(|i| i.modifiers.alt);
         let brush = self.opt.brush(tool);
         let mask = tool != Tool::Correct && self.d().is_some_and(|d| d.grey().is_some());
-        let mut track = Box::new(actions::Stroke { tool: format!("{tool:?}"), brush: brush.clone(), set: self.opt.paint_set(), mask, offset: None, points: vec![] });
+        let mut track = Box::new(actions::Stroke { tool: format!("{tool:?}"), brush: brush.clone(), set: self.opt.paint_set(), mask, offset: None, points: vec![], pens: vec![] });
         let (fg, bg) = (self.fg, self.bg);
         let name = tool.name().to_string();
         let uid = self.d().map(|d| d.uid);
@@ -709,7 +712,7 @@ impl App {
             }
             let Some(kind) = self.paint_kind(&l, p) else {
                 if let Some(d) = self.dm() {
-                    d.doc = d.hist.current().doc.clone();
+                    d.doc = d.hist.now().clone();
                 }
                 return;
             };
@@ -733,9 +736,13 @@ impl App {
         self.paint_to(p, pressure);
     }
     pub fn paint_to(&mut self, p: P, pressure: f32) {
-        let App { act: Act::Paint(pt), docs, cur, .. } = self else { return };
+        let App { act: Act::Paint(pt), docs, cur, ui, .. } = self else { return };
         let Some(d) = docs.get_mut(*cur) else { return };
         pt.last = p;
+        pt.stroke.pen = ui.pen;
+        if pt.track.brush.tilt > 0.0 || pt.track.brush.barrel {
+            pt.track.pens.push([ui.pen.tilt[0], ui.pen.tilt[1], ui.pen.turn].map(|v| (v * 1000.0).round() / 1000.0));
+        }
         pt.track.points.push([p[0], p[1], pressure].map(|v| (v * 100.0).round() / 100.0));
         if let Some((buf, x, y)) = &mut pt.mask {
             let r = pt.stroke.to(buf, [p[0] - *x as f32, p[1] - *y as f32], pressure);
@@ -781,13 +788,16 @@ impl App {
         if s.mask && self.d().is_some_and(|d| d.grey().is_none()) {
             self.toast(t("Die aktive Ebene hat keine Maske.", "The active layer has no mask."));
         } else {
+            let pen = self.ui.pen;
             for (i, p) in s.points.iter().enumerate() {
+                self.ui.pen = s.pens.get(i).map_or_else(Default::default, |v| pixelflop_core::paint::Pen { tilt: [v[0], v[1]], turn: v[2] });
                 if i == 0 {
                     self.start_paint([p[0], p[1]], p[2], false);
                 } else {
                     self.paint_to([p[0], p[1]], p[2]);
                 }
             }
+            self.ui.pen = pen;
             if let Act::Paint(pt) = std::mem::replace(&mut self.act, Act::None) {
                 self.end_paint(pt);
             }
@@ -801,20 +811,31 @@ impl App {
     }
     fn end_paint(&mut self, mut pt: Painting) {
         let Some(d) = self.docs.get_mut(self.cur) else { return };
+        // Nur der Strich hat sich geändert. Masken und Ebenenstile wirken weiter, dort wird alles neu gerechnet.
+        let mut area = None;
         if let Some((buf, ..)) = &mut pt.mask {
-            let r = pt.stroke.finish(buf);
+            let r = pt.stroke.catch_up(buf);
+            let r = r.union(&pt.stroke.finish(buf));
             if let Some(g) = pt.grey {
                 g.patch(&mut d.doc, buf, r);
             }
-        } else if let Some(l) = d.doc.active_mut() {
-            pt.stroke.finish(Arc::make_mut(&mut l.pixels));
+        } else {
+            let plain = d.doc.all_layers().iter().all(|l| l.style.is_none());
+            if let Some(l) = d.doc.active_mut() {
+                pt.stroke.catch_up(Arc::make_mut(&mut l.pixels));
+                pt.stroke.finish(Arc::make_mut(&mut l.pixels));
+                area = plain.then(|| pt.stroke.touched.translate(l.x, l.y).expand(2));
+            }
         }
         if pt.stroke.touched.is_empty() {
-            d.doc = d.hist.current().doc.clone();
+            d.doc = d.hist.now().clone();
             return;
         }
         d.commit(&pt.name);
-        d.touch_all();
+        match area {
+            Some(r) => d.touch(r),
+            None => d.touch_all(),
+        }
         self.last_paint = Some((d.uid, pt.last));
         self.note_colors();
         // Striche in Perspektive hängen an der Fläche dieses Bilds und lassen sich nicht übertragen.
@@ -1085,17 +1106,17 @@ impl App {
             _ => true,
         };
         if empty {
-            let was = d.hist.current().doc.layer(id).is_some();
+            let was = d.hist.now().layer(id).is_some();
             if was {
                 d.doc.remove_layer(id);
                 d.commit(t("Textebene löschen", "Delete Text Layer"));
             } else {
                 d.goto(d.hist.pos);
             }
-        } else if d.doc != d.hist.current().doc {
-            match (d.hist.current().doc.layer(id), d.doc.layer(id)) {
+        } else if &d.doc != d.hist.now() {
+            match (d.hist.now().layer(id), d.doc.layer(id)) {
                 (None, Some(l)) => actions::note(Step::Add { name: l.name.clone(), kind: l.kind.clone() }),
-                _ => actions::note_change(&d.hist.current().doc, &d.doc),
+                _ => actions::note_change(d.hist.now(), &d.doc),
             }
             d.commit("Text");
         }
@@ -1417,11 +1438,14 @@ impl App {
         if d.view.is_none_or(|v| v.fit) {
             d.view = Some(Self::fit_view(d, d.view, rect, ppp));
         }
+        let fingers = self.touching(ui, rect, &resp);
         self.navigate(ui, rect, &resp);
         let Some(view) = self.d().and_then(|d| d.view) else { return };
         let map = Map::new(rect, view, ppp);
         // In der Mustervorschau arbeitet man in jeder Kachel wie in der mittleren.
-        self.pointer(ui, rect, &resp, map.moved(self.ui.fold));
+        if !fingers {
+            self.pointer(ui, rect, &resp, map.moved(self.ui.fold));
+        }
 
         // Bild
         let play = self.play_texture();
@@ -1463,12 +1487,62 @@ impl App {
 
     /// Verschieben und Zoomen mit Rad, Trackpad und Leertaste.
     fn navigate(&mut self, ui: &mut Ui, rect: Rect, resp: &Response) {
-        if let (true, Some(d)) = (resp.contains_pointer(), self.dm()) {
+        let turns = self.set.turn_gesture;
+        let mut twist = self.ui.twist;
+        let tapped = pixelflop_sys::tapped();
+        if let (true, Some(d)) = (resp.contains_pointer() && self.dialog.is_none(), self.dm()) {
             let size = [d.doc.width as f32, d.doc.height as f32];
             if let Some(v) = &mut d.view {
                 v.navigate(ui, rect, size);
+                if turns {
+                    v.twist(ui, rect, &mut twist);
+                }
+                if tapped {
+                    // Doppeltippen mit zwei Fingern: zwischen ganzem Bild und Originalgröße wechseln.
+                    if (v.zoom - 1.0).abs() < 0.01 {
+                        v.fit = true;
+                    } else {
+                        let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
+                        v.zoom_at(1.0, (at - rect.center()) * ui.pixels_per_point());
+                    }
+                    ui.ctx().request_repaint();
+                }
             }
         }
+        self.ui.twist = twist;
+    }
+    /// Gesten mit mehreren Fingern auf dem Touchbildschirm. Solange sie laufen, malt der erste Finger nicht.
+    fn touching(&mut self, ui: &Ui, rect: Rect, resp: &Response) -> bool {
+        let (now, info, any) = ui.input(|i| (i.time, i.multi_touch(), i.any_touches()));
+        if let Some(m) = info {
+            if self.ui.fingers.is_none() {
+                if !rect.contains(m.center_pos) || self.dialog.is_some() || !resp.contains_pointer() {
+                    return false;
+                }
+                // Der erste Finger hat vielleicht schon einen Strich begonnen; der war nicht gemeint.
+                if !matches!(std::mem::replace(&mut self.act, Act::None), Act::None) {
+                    if let Some(d) = self.dm() {
+                        d.doc = d.hist.now().clone();
+                        d.touch_all();
+                    }
+                }
+                self.ui.fingers = Some(crate::views::Fingers { since: now, most: 0, way: 0.0 });
+            }
+            if let Some(f) = &mut self.ui.fingers {
+                f.most = f.most.max(m.num_touches);
+                f.way += m.translation_delta.length() + (m.zoom_delta - 1.0).abs() * 100.0 + m.rotation_delta.abs() * 60.0;
+            }
+            return true;
+        }
+        let Some(f) = self.ui.fingers else { return false };
+        if !any {
+            self.ui.fingers = None;
+            // Kurz angetippt: mit zwei Fingern rückgängig, mit drei wiederholen.
+            if now - f.since < 0.35 && f.way < 12.0 {
+                self.run(if f.most >= 3 { Cmd::Redo } else { Cmd::Undo });
+            }
+        }
+        true
     }
 
     fn pointer(&mut self, ui: &mut Ui, rect: Rect, resp: &Response, map: Map) {
@@ -1527,7 +1601,8 @@ impl App {
                     self.act = Act::Turn(v, pos);
                 }
             } else {
-                self.press(p, pos, m, map, dbl, pressure(&ctx));
+                let f = self.pressure(&ctx);
+                self.press(p, pos, m, map, dbl, f);
             }
             // Bei kurzem Antippen liegen Drücken und Loslassen im selben Bild.
             if up {
@@ -1544,7 +1619,8 @@ impl App {
         } else if self.tool == Tool::Liquify && self.opt.liquify != Liquify::Push {
             if let Act::Paint(pt) = &self.act {
                 let q = pt.last;
-                self.paint_to(q, pressure(&ctx));
+                let f = self.pressure(&ctx);
+                self.paint_to(q, f);
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
@@ -1806,7 +1882,7 @@ impl App {
             Act::Paint(_) => {
                 // Alle Zwischenpunkte des Bildes nutzen, sonst werden schnelle Striche eckig.
                 let pts: Vec<Pos2> = ctx.input(|i| i.events.iter().filter_map(|e| if let Event::PointerMoved(q) = e { Some(*q) } else { None }).collect());
-                let f = pressure(ctx);
+                let f = self.pressure(ctx);
                 let last = if let Act::Paint(pt) = &self.act { pt.last } else { p };
                 let axis = (p[0] - last[0]).abs() >= (p[1] - last[1]).abs();
                 for q in pts {
@@ -2088,7 +2164,7 @@ impl App {
                     if v.get(i).is_some_and(|g| *g < 0.0 || *g > lim) {
                         v.remove(i);
                     }
-                    if d.doc != d.hist.current().doc {
+                    if &d.doc != d.hist.now() {
                         d.commit(t("Hilfslinie", "Guide"));
                     }
                 }
@@ -2213,6 +2289,14 @@ impl App {
             p.rect_filled(r, 5.0, Color32::from_black_alpha(190));
             p.galley(r.min + vec2(7.0, 4.0), g, Color32::WHITE);
         };
+
+        // Schnur zwischen Zeiger und nachlaufendem Pinsel
+        if let (Act::Paint(pt), Some(c)) = (&self.act, self.ui.cursor) {
+            let at = pt.mask.as_ref().map_or_else(|| self.d().and_then(|d| d.doc.active_layer()).map_or([0, 0], |l| [l.x, l.y]), |m| [m.1, m.2]);
+            if let Some(h) = pt.stroke.hook() {
+                line(map.scr([h[0] + at[0] as f32, h[1] + at[1] as f32]), map.scr(c));
+            }
+        }
 
         // Raster und Hilfslinien
         let Some([dw, dh]) = self.d().map(|d| [d.shown().width as f32, d.shown().height as f32]) else { return };
@@ -2548,9 +2632,13 @@ impl App {
     }
 }
 
-/// Stiftdruck: als Berührung gemeldet oder, auf dem Mac, direkt vom Tablett. Sonst voller Druck.
-fn pressure(ctx: &Context) -> f32 {
-    ctx.input(|i| i.events.iter().rev().find_map(|e| if let Event::Touch { force: Some(f), .. } = e { Some(*f) } else { None })).or_else(pixelflop_sys::pen).unwrap_or(1.0)
+impl App {
+    /// Stiftdruck: als Berührung gemeldet oder direkt vom Tablett, sonst voller Druck. Merkt sich dabei die Lage des Stifts.
+    fn pressure(&mut self, ctx: &Context) -> f32 {
+        let pen = pixelflop_sys::pen();
+        self.ui.pen = pen.map_or_else(Default::default, |p| pixelflop_core::paint::Pen { tilt: p.tilt, turn: p.turn });
+        ctx.input(|i| i.events.iter().rev().find_map(|e| if let Event::Touch { force: Some(f), .. } = e { Some(*f) } else { None })).or(pen.map(|p| p.pressure)).unwrap_or(1.0)
+    }
 }
 
 /// Stelle mit der stärksten Kante in der Nähe.

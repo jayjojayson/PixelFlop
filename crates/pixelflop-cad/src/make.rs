@@ -124,15 +124,15 @@ fn name(feat: u32, part: u32) -> Name {
 }
 
 /// Verbindet Querschnitte gleicher Punktzahl zu einem Körper.
-struct Skin<'a> {
-    region: &'a Region,
-    rings: Vec<Vec<V3>>,
+pub(crate) struct Skin<'a> {
+    pub region: &'a Region,
+    pub rings: Vec<Vec<V3>>,
     /// Geht der letzte Querschnitt wieder in den ersten über?
-    ring: bool,
-    feat: u32,
+    pub ring: bool,
+    pub feat: u32,
 }
 impl Skin<'_> {
-    fn build(&self, face: &dyn Fn(usize, u32, Trace, [V3; 4]) -> (u32, Surf)) -> Result<Solid, Error> {
+    pub fn build(&self, face: &dyn Fn(usize, u32, Trace, [V3; 4]) -> (u32, Surf)) -> Result<Solid, Error> {
         let mut b = Builder::default();
         let m = self.rings.len();
         let same = |a: V3, b: V3| dist(a, b) < 1e-9;

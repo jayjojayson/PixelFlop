@@ -432,6 +432,25 @@ fn tidy(mut v: Vec<(Vec<V2>, bool)>) -> Vec<(Vec<V2>, bool)> {
     v.retain(|l| l.0.len() > 1);
     v
 }
+/// Linienzug, dessen Strecken Bögen sein können.
+fn bulged(pts: &[V2], bulge: &[f64], closed: bool) -> Vec<V2> {
+    let mut l = vec![];
+    for k in 0..pts.len() {
+        l.push(pts[k]);
+        let q = pts[(k + 1) % pts.len()];
+        if bulge[k] != 0.0 && (closed || k + 1 < pts.len()) {
+            // Bogen als Tangens eines Viertels seines Winkels.
+            let b = bulge[k];
+            let c = add2(lerp2(pts[k], q, 0.5), mul2(perp(sub2(q, pts[k])), (1.0 - b * b) / (4.0 * b)));
+            let mut a = if b > 0.0 { crate::sketch::arc_pts(c, pts[k], q) } else { crate::sketch::arc_pts(c, q, pts[k]) };
+            if b < 0.0 {
+                a.reverse();
+            }
+            l.extend(&a[1..a.len() - 1]);
+        }
+    }
+    l
+}
 fn dxf_lines(s: &str) -> Vec<(Vec<V2>, bool)> {
     let mut it = s.lines().map(str::trim);
     let mut codes: Vec<(i32, &str)> = vec![];
@@ -447,6 +466,7 @@ fn dxf_lines(s: &str) -> Vec<(Vec<V2>, bool)> {
     });
     let from = codes.iter().position(|c| *c == (2, "ENTITIES")).unwrap_or(0);
     let mut out = vec![];
+    let mut run: Option<(Vec<V2>, Vec<f64>, bool)> = None;
     let mut i = from;
     while i < codes.len() {
         if codes[i].0 != 0 {
@@ -484,23 +504,19 @@ fn dxf_lines(s: &str) -> Vec<(Vec<V2>, bool)> {
                     }
                 }
                 let closed = num(70) as i32 & 1 == 1;
-                let mut l = vec![];
-                for k in 0..pts.len() {
-                    l.push(pts[k]);
-                    let q = pts[(k + 1) % pts.len()];
-                    if bulge[k] != 0.0 && (closed || k + 1 < pts.len()) {
-                        // Bogen als Tangens eines Viertels seines Winkels.
-                        let b = bulge[k];
-                        let c = add2(lerp2(pts[k], q, 0.5), mul2(perp(sub2(q, pts[k])), (1.0 - b * b) / (4.0 * b)));
-                        let mut a = if b > 0.0 { crate::sketch::arc_pts(c, pts[k], q) } else { crate::sketch::arc_pts(c, q, pts[k]) };
-                        if b < 0.0 {
-                            a.reverse();
-                        }
-                        l.extend(&a[1..a.len() - 1]);
-                    }
-                }
-                out.push((l, closed));
+                out.push((bulged(&pts, &bulge, closed), closed));
             }
+            // Ältere Schreibweise: Die Ecken folgen als eigene Einträge.
+            "POLYLINE" => {
+                run = Some((vec![], vec![], num(70) as i32 & 1 == 1));
+            }
+            "VERTEX" => {
+                if let Some(r) = run.as_mut().filter(|_| num(70) as i32 & 16 == 0) {
+                    r.0.push(p(10));
+                    r.1.push(num(42));
+                }
+            }
+            "SEQEND" => out.extend(run.take().map(|(p, b, c)| (bulged(&p, &b, c), c))),
             _ => {}
         }
         i = end;

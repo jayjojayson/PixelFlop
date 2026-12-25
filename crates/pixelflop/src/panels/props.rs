@@ -12,11 +12,13 @@ use crate::theme::tk;
 use crate::widgets::*;
 use eframe::egui::*;
 use pixelflop_core::adjust::GradientStop;
-use pixelflop_core::document::{FillSpec, LayerId, LayerKind, LayerStyle};
+use pixelflop_core::buffer::IRect;
+use pixelflop_core::document::{FillSpec, Layer, LayerId, LayerKind, LayerStyle};
 use pixelflop_core::filters;
 use pixelflop_core::shape::{ShapeKind, ShapeSpec};
 use pixelflop_core::text::{self, TextSpec};
 use pixelflop_core::tile;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Füllung bearbeiten: Farbe, Verlauf oder Muster.
@@ -117,7 +119,7 @@ impl App {
             l.rerender();
         }
         if !editing {
-            crate::actions::note_change(&d.hist.current().doc, &d.doc);
+            crate::actions::note_change(d.hist.now(), &d.doc);
             d.commit_merged(t("Texteigenschaften", "Text Properties"));
         }
         d.touch_all();
@@ -237,7 +239,23 @@ impl App {
         let framed = l.frame;
         let has_mask = l.mask.is_some();
         let on_mask = d.target == Target::Mask && has_mask;
-        let bounds = l.content_bounds();
+        let bounds = if matches!(self.act, crate::canvas::Act::Paint(_)) && self.ui.bounds.is_some() {
+            // Beim Malen bleibt der letzte Umriss stehen, sonst müsste jedes Bild die ganze Ebene absuchen.
+            self.ui.bounds.map_or(IRect::EMPTY, |b| b.1)
+        } else {
+            let mut m = std::hash::DefaultHasher::new();
+            (d.uid, d.hist.current().id).hash(&mut m);
+            stand(l, &mut m);
+            let key = m.finish();
+            match self.ui.bounds {
+                Some((k, b)) if k == key => b,
+                _ => {
+                    let b = l.content_bounds();
+                    self.ui.bounds = Some((key, b));
+                    b
+                }
+            }
+        };
         ui.label(RichText::new(&name).font(crate::theme::semibold(12.5)));
         ui.add_space(2.0);
         match kind {
@@ -420,4 +438,13 @@ fn shape_ui(ui: &mut Ui, s: &mut ShapeSpec) -> bool {
     }
     let _: Option<GradientStop> = None;
     ch
+}
+
+/// Woran sich erkennen lässt, ob sich der Umriss einer Ebene geändert haben kann.
+fn stand(l: &Layer, m: &mut impl Hasher) {
+    (l.id, l.x, l.y, l.frame, Arc::as_ptr(&l.pixels) as usize).hash(m);
+    if let Some(b) = &l.board {
+        [b.rect.x0, b.rect.y0, b.rect.x1, b.rect.y1].hash(m);
+    }
+    l.children().into_iter().flatten().for_each(|c| stand(c, m));
 }

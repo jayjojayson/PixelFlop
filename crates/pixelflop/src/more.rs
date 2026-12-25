@@ -343,7 +343,7 @@ impl App {
             }
             Extra::Revert => {
                 let Some(d) = self.d() else { return };
-                let old = d.hist.entries.iter().find(|e| Some(e.id) == d.saved).map(|e| e.doc.clone());
+                let old = d.hist.entries.iter().position(|e| Some(e.id) == d.saved).and_then(|i| d.hist.doc(i));
                 match old {
                     _ if !d.dirty() => {}
                     Some(o) => {
@@ -415,10 +415,10 @@ impl App {
             }
             Extra::Fade => {
                 let ok = self.d().is_some_and(|d| {
-                    let old = d.hist.pos.checked_sub(1).map(|p| &d.hist.entries[p].doc);
+                    let old = d.hist.pos.checked_sub(1).and_then(|p| d.hist.doc(p));
                     let id = d.doc.active;
                     let px = |o: &Document| o.layer(id).filter(|l| l.is_raster()).map(|l| Arc::as_ptr(&l.pixels));
-                    old.and_then(px).is_some_and(|p| px(&d.doc).is_some_and(|q| p != q))
+                    old.as_ref().and_then(px).is_some_and(|p| px(&d.doc).is_some_and(|q| p != q))
                 });
                 if ok {
                     self.dialog = ask(Ask::Fade { opacity: 50.0, blend: BlendMode::Normal });
@@ -811,7 +811,7 @@ impl App {
             Ask::Preset { kind, index, name, group, was } => self.preset_rename(kind, index, &name, &group, &was),
             Ask::Workspace { name } => self.save_workspace(&name),
             Ask::Fade { opacity, blend } => {
-                let Some(old) = self.d().and_then(|d| d.hist.pos.checked_sub(1).map(|p| d.hist.entries[p].doc.clone())) else { return };
+                let Some(old) = self.d().and_then(|d| d.hist.pos.checked_sub(1).and_then(|p| d.hist.doc(p))) else { return };
                 self.edit_pixels(title, |d, _| d.fade(&old, opacity / 100.0, blend));
             }
             Ask::Match { doc, light, color, amount } => {

@@ -248,3 +248,81 @@ fn timing_graphics_card() {
         }
     }
 }
+
+/// Größte Abweichung und Anteil der Punkte, die um mehr als eine Tonstufe abweichen.
+fn differ(a: &PixelBuf, b: &PixelBuf) -> (f32, f64) {
+    let (mut max, mut bad) = (0f32, 0u64);
+    for y in 0..a.h as i32 {
+        for x in 0..a.w as i32 {
+            let (p, q) = (a.px(x, y), b.px(x, y));
+            let k = p[3].min(q[3]) / 255.0;
+            let e = (0..3).fold((p[3] - q[3]).abs(), |e, i| e.max((p[i] - q[i]).abs() * k));
+            max = max.max(e);
+            bad += u64::from(e > 1.01);
+        }
+    }
+    (max, bad as f64 / (a.w as f64 * a.h as f64))
+}
+
+#[test]
+fn heavy_filters_match_the_processor() {
+    use pixelflop_core::kernel::{Engine, Kernel, Path, on_cpu};
+    let Some(g) = gpu() else { return };
+    let pts: Vec<[i32; 2]> = (0..180).map(|i| [(i * 7) % 41 - 20, (i * 11) % 37 - 18]).collect();
+    let list = [
+        ("Bewegung", Kernel::Streak { n: 60, path: Path::Line { d: [40.0, -33.0] } }),
+        ("Drehung", Kernel::Streak { n: 60, path: Path::Spin { c: [500.0, 420.0], a: 0.2 } }),
+        ("Zoom", Kernel::Streak { n: 60, path: Path::Zoom { c: [600.0, 300.0], a: 0.3 } }),
+        ("Pfad", Kernel::Streak { n: 60, path: Path::Bend { len: 50.0, bend: 0.8, a: 0.6 } }),
+        ("Blende", Kernel::Points { pts: &pts, boost: 3.0 }),
+        ("Form", Kernel::Points { pts: &pts, boost: 0.0 }),
+        ("Matter", Kernel::Bilateral { r: 12, th: 30.0 }),
+        ("Ölfarbe", Kernel::Quadrants { r: 5 }),
+    ];
+    for depth in [8, 16, 32] {
+        let mut b = picture(1100, 1300, 3, true);
+        b.set_depth(depth);
+        for (n, k) in &list {
+            let t = std::time::Instant::now();
+            let a = on_cpu(&b, k);
+            let cpu = t.elapsed();
+            let t = std::time::Instant::now();
+            let o = g.filter(&b, k).unwrap_or_else(|| panic!("{n}: nicht gerechnet"));
+            let (max, bad) = differ(&a, &o);
+            println!("{depth} Bit {n}: Abweichung {max:.3}, Anteil {bad:.6}, Prozessor {cpu:?}, Grafikkarte {:?}", t.elapsed());
+            assert!(bad < 0.001, "{n}: {max} {bad}");
+            assert_eq!(a.depth(), o.depth());
+        }
+    }
+    // Kleinigkeiten bleiben auf dem Prozessor.
+    assert!(g.filter(&picture(50, 50, 1, false), &list[0].1).is_none());
+}
+
+#[test]
+fn large_brushes_match_the_processor() {
+    use pixelflop_core::kernel::use_engine;
+    use pixelflop_core::paint::{Brush, PaintKind, Stroke};
+    let Some(g) = gpu() else { return };
+    let base = Arc::new(picture(2200, 1800, 3, false));
+    let paint = |hard: f32| {
+        let mut buf = (*base).clone();
+        let mut s = Stroke::new(PaintKind::Brush, Brush { size: 900.0, hardness: hard, roundness: 0.6, angle: 25.0, flow: 0.3, spacing: 0.02, ..Default::default() }, [200, 30, 60, 255], base.clone());
+        let t = std::time::Instant::now();
+        for p in [[600.0, 700.0], [900.0, 800.0], [1500.0, 1100.0]] {
+            s.to(&mut buf, p, 1.0);
+        }
+        (buf, t.elapsed())
+    };
+    for hard in [0.0, 0.6, 1.0] {
+        use_engine(None);
+        let (a, cpu) = paint(hard);
+        let before = g.runs();
+        use_engine(Some(g.clone()));
+        let (b, card) = paint(hard);
+        use_engine(None);
+        assert!(g.runs() > before, "nicht auf der Grafikkarte gemalt");
+        let (max, bad) = differ(&a, &b);
+        println!("Pinsel {hard}: Abweichung {max:.3}, Prozessor {cpu:?}, Grafikkarte {card:?}");
+        assert!(max <= 1.01 && bad == 0.0);
+    }
+}

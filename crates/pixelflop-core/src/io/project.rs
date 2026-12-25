@@ -57,7 +57,7 @@ struct Header {
     blocks: Vec<Block>,
 }
 
-enum Slot<'a> {
+pub(crate) enum Slot<'a> {
     Pixels(&'a mut Arc<PixelBuf>),
     Mask(&'a mut Arc<Mask>),
     Doc(&'a mut Arc<Document>),
@@ -87,7 +87,7 @@ fn visit(l: &mut Layer, f: &mut dyn FnMut(Slot) -> Result<()>) -> Result<()> {
     }
     Ok(())
 }
-fn visit_doc(d: &mut Document, sel: bool, f: &mut dyn FnMut(Slot) -> Result<()>) -> Result<()> {
+pub(crate) fn visit_doc(d: &mut Document, sel: bool, f: &mut dyn FnMut(Slot) -> Result<()>) -> Result<()> {
     for l in &mut d.layers {
         visit(l, f)?;
     }
@@ -316,7 +316,7 @@ fn decode_v2(json: &[u8], rest: &[u8], depth: u32) -> Result<Document> {
         let (b, data) = it.next().ok_or(Error::Damaged("Daten"))?;
         match s {
             Slot::Pixels(p) if b.ch == 4 => *p = Arc::new(unpack(&b, data)),
-            Slot::Mask(m) if b.ch == 1 => *m = Arc::new(Mask { w: b.w, h: b.h, data }),
+            Slot::Mask(m) if b.ch == 1 => *m = Arc::new(Mask { w: b.w, h: b.h, data: data.into() }),
             Slot::Doc(d) if b.ch == 2 => *d = Arc::new(decode_at(&data, depth + 1)?),
             _ => return Err(Error::Damaged("Daten")),
         }
@@ -366,14 +366,14 @@ fn unpack(b: &Block, mut data: Vec<u8>) -> PixelBuf {
     let mut ink = data.split_off(n * 4 * if b.deep { 2 } else { 1 });
     let lo = b.deep.then(|| data.split_off(n * 4));
     let mut p = PixelBuf::of(b.w, b.h, data);
-    p.lo = lo;
+    p.lo = lo.map(Into::into);
     p.lab = b.lab;
     if b.ink {
         let low = b.deep.then(|| ink.split_off(n));
         // Der Schwarzkanal trägt dieselbe Deckkraft wie die Farben.
         let wide = |v: &[u8], a: &[u8]| -> Vec<u8> { v.iter().zip(a.chunks_exact(4)).flat_map(|(v, a)| [*v, *v, *v, a[3]]).collect() };
         let mut k = PixelBuf::of(b.w, b.h, wide(&ink, &p.data));
-        k.lo = low.zip(p.lo.as_ref()).map(|(l, a)| wide(&l, a));
+        k.lo = low.zip(p.lo.as_ref()).map(|(l, a)| wide(&l, a).into());
         p.k = Some(Box::new(k));
     }
     p

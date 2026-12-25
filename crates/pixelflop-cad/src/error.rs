@@ -76,6 +76,17 @@ errors! {
     OpenLoop = "Die Gelenke lassen sich so nicht schließen.", "The joints cannot be closed this way.";
     ScriptHead = "Der Erweiterung fehlen Name oder Befehle im Kopf.", "The extension has no name or no commands in its header.";
     ScriptLimit = "Das Skript rechnet zu lange oder erzeugt zu viel und wurde angehalten.", "The script takes too long or creates too much and was stopped.";
+    NotSheet = "Das ist kein Blech mit gleichmäßiger Dicke.", "This is not a sheet with an even thickness.";
+    SheetEdge = "Dafür braucht es eine gerade Außenkante eines Blechs.", "This needs a straight outer edge of a sheet.";
+    SheetClosed = "Das Blech läuft ringsum und lässt sich nicht abwickeln. Erst an einer Stelle auftrennen.", "The sheet runs all the way around and cannot be unfolded. Cut it open first.";
+    SheetOverlap = "Flach ausgelegt überlappt sich das Blech.", "The sheet overlaps itself when laid flat.";
+    FlangeShort = "Die Lasche ist für Radius, Dicke oder Abstände zu klein.", "The flange is too small for this radius, thickness or these gaps.";
+    FoldPlace = "In der Biegung liegt mehr als nur flaches Blech. Linie verschieben oder Radius verkleinern.", "There is more than flat sheet in the bend. Move the line or reduce the radius.";
+    FoldHits = "Nach dem Biegen stößt das Blech an sich selbst.", "The sheet would run into itself after bending.";
+    Members = "Hier ist keine Linie, an der ein Profil entlanglaufen könnte.", "There is no line here for a profile to follow.";
+    WeldEdge = "An dieser Kante berühren sich keine zwei Flächen für eine Naht.", "No two faces meet at this edge for a weld.";
+    NestFit = "Ein Teil ist größer als die Platte.", "One part is larger than the stock sheet.";
+    Stopped = "Abgebrochen.", "Cancelled.";
     Format = "Dieses 3D-Format wird nicht unterstützt.", "This 3D format is not supported.";
 }
 impl std::fmt::Display for Error {

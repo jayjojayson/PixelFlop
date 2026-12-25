@@ -19,6 +19,8 @@ pub enum Group {
     Modify,
     /// Maschinenteile, Verbindungen und Kunststoffteile.
     Kit,
+    /// Blech, Profile, Rohre und Nähte.
+    Metal,
     /// Bauteile, Gelenke und Bewegung.
     Asm,
     Repeat,
@@ -39,13 +41,14 @@ pub enum Group {
     Sign,
 }
 impl Group {
-    pub const MENUS: [Group; 13] = [Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
+    pub const MENUS: [Group; 14] = [Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
     pub fn name(self) -> &'static str {
         match self {
             Group::Sketch => t("Skizze", "Sketch"),
             Group::Create => t("Erstellen", "Create"),
             Group::Modify => t("Ändern", "Modify"),
             Group::Kit => t("Bauteile", "Parts"),
+            Group::Metal => t("Metallbau", "Metalwork"),
             Group::Asm => t("Baugruppe", "Assembly"),
             Group::Pick => t("Auswahl", "Select"),
             Group::Repeat => t("Muster", "Pattern"),
@@ -111,6 +114,16 @@ cads! {
     Fingers Kit CadFingers "" false "Fingerzinken" "Finger Joint" "Zwei Platten an der Ecke verzahnen" "Interlock two panels at the corner";
     Tabs Kit CadTabs "" false "Zapfen und Schlitze" "Tabs and Slots" "Zapfen an einer Kante und Schlitze im Gegenstück" "Tabs on one edge and slots in the counterpart";
     Dogbone Kit CadDogbone "" false "Fräsecken" "Dogbone Corners" "Innenecken freistellen, damit eckige Teile hineinpassen" "Relieve inner corners so that square parts fit";
+    Metal Metal CadMetal "" false "Blech" "Sheet Metal" "Aus einem Profil eine Platte oder aus einem Linienzug ein gebogenes Blech machen" "Turn a profile into a plate or a run of lines into a bent sheet";
+    Flange Metal CadFlange "" false "Lasche" "Flange" "An Blechkanten Laschen mit Biegung ansetzen" "Attach flanges with a bend to sheet edges";
+    Fold Metal CadFold "" false "Blech biegen" "Bend Sheet" "Ein Blech an einer gezeichneten Linie biegen" "Bend a sheet along a drawn line";
+    Unfold Metal CadUnfold "" false "Abwickeln" "Unfold" "Ein gebogenes Blech flach auslegen" "Lay a bent sheet out flat";
+    FlatOut Metal CadFlatOut "" false "Zuschnitt ausgeben" "Export Flat Pattern" "Abwicklung mit Biegelinien und Biegetabelle als DXF oder SVG" "Flat pattern with bend lines and bend table as DXF or SVG";
+    Nest Metal CadNest "" false "Auf Platten verteilen" "Nest on Sheets" "Flache Teile platzsparend auf Platten legen und als DXF oder SVG sichern" "Lay flat parts on sheets to save material and store them as DXF or SVG";
+    Frame Metal CadBeams "" false "Rahmen" "Frame" "Rohre, Träger und Stäbe entlang von Linien und Kanten" "Tubes, beams and bars along lines and edges";
+    Route Metal CadRoute "" false "Rohr oder Kabel" "Pipe or Cable" "Durch Punkte oder entlang einer Skizze verlegen" "Run through points or along a sketch";
+    Weld Metal CadWeldBead "" false "Schweißnaht" "Weld" "Naht dort, wo Körper aneinanderstoßen" "Seam where bodies meet";
+    CutList Metal CadCutList "" false "Zuschnittliste" "Cut List" "Längen, Schnitte und Biegungen aller Stäbe und Rohre, auf Stangen verteilt" "Lengths, cuts and bends of all bars and pipes, spread over stock lengths";
     Relief Create CadRelief "" false "Relief aus Bild" "Relief from Image" "Helligkeit eines Bildes in Höhe umsetzen" "Turn the brightness of an image into height";
     Fillet Modify CadFillet "F" true "Verrunden" "Fillet" "Kanten abrunden" "Round edges";
     Chamfer Modify CadChamfer "" true "Fase" "Chamfer" "Kanten abschrägen" "Bevel edges";
@@ -273,7 +286,7 @@ impl Group {
     fn tone(self) -> Color32 {
         match self {
             Group::Sketch | Group::Draw | Group::Output | Group::Sheet => icons::GREEN,
-            Group::Build | Group::Check | Group::Kit => icons::ORANGE,
+            Group::Build | Group::Check | Group::Kit | Group::Metal => icons::ORANGE,
             Group::Insert | Group::Rule | Group::Asm | Group::Pick | Group::Sign => icons::VIOLET,
             Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View | Group::Note => icons::BLUE,
         }
@@ -305,7 +318,7 @@ impl CadCmd {
     /// Fenster und Ansichten, die am Modell nichts bauen.
     pub fn shows(self) -> bool {
         use CadCmd::*;
-        matches!(self, Variants | Mass | Bend | Zebra | Reach | Compare | History | Render | SaveView | Quad)
+        matches!(self, Variants | CutList | FlatOut | Nest | Mass | Bend | Zebra | Reach | Compare | History | Render | SaveView | Quad)
     }
     pub fn draws(self) -> bool {
         matches!(self.group(), Group::Draw | Group::Change | Group::Rule)
@@ -378,7 +391,7 @@ impl App {
     pub fn cad_ribbon(&mut self, ui: &mut Ui) {
         let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
         let paper = matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_)));
-        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
+        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
         let mut go = None;
         let k = tk();
         if paper {

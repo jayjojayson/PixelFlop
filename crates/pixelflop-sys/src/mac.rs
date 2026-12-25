@@ -1,4 +1,4 @@
-use crate::{FILES, Home, Item, Keys, PEN, PICKS, wake};
+use crate::{FILES, Home, Item, Keys, PICKS, Pen, TAPPED, set_pen, wake};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, NSObjectProtocol, Sel};
@@ -98,11 +98,20 @@ pub fn listen() {
         // SAFETY: Das System übergibt ein gültiges Ereignis.
         let ev = unsafe { e.as_ref() };
         let up = ev.r#type() == NSEventType::LeftMouseUp;
-        let v = if !up && ev.subtype() == NSEventSubtype::TabletPoint { ev.pressure().clamp(0.0, 1.0) } else { -1.0 };
-        PEN.store(v.to_bits(), Relaxed);
+        if ev.r#type() == NSEventType::SmartMagnify {
+            TAPPED.store(true, Relaxed);
+            wake();
+            return e.as_ptr();
+        }
+        // Neigung und Drehung gibt es nur bei Ereignissen eines Tabletts.
+        let pen = (!up && ev.subtype() == NSEventSubtype::TabletPoint).then(|| {
+            let t = ev.tilt();
+            Pen { pressure: ev.pressure().clamp(0.0, 1.0), tilt: [t.x as f32, -t.y as f32], turn: ev.rotation().to_radians() }
+        });
+        set_pen(pen);
         e.as_ptr()
     });
-    let mask = NSEventMask::LeftMouseDown | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
+    let mask = NSEventMask::LeftMouseDown | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp | NSEventMask::SmartMagnify;
     // SAFETY: Der Block gibt das Ereignis unverändert zurück.
     if let Some(m) = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &pen) } {
         std::mem::forget(m);

@@ -27,9 +27,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const NAMES: [&str; 26] = [
+pub const NAMES: [&str; 29] = [
     "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "check_model", "to_relief", "undo_model", "save_model", "close_model",
     "set_component", "add_joint", "set_joint", "parts_list", "set_variant", "render_model", "save_animation", "add_drawing", "describe_drawing", "view_drawing", "edit_drawing",
+    "cut_list", "flat_pattern", "nest_parts",
 ];
 
 #[derive(Deserialize, Default)]
@@ -97,6 +98,14 @@ struct Args {
     views: Vec<Value>,
     marks: Vec<Value>,
     auto: Option<Vec<String>>,
+    bar: Option<f64>,
+    kerf: Option<f64>,
+    k: Option<f64>,
+    sheet: Option<[f64; 2]>,
+    gap: Option<f64>,
+    margin: Option<f64>,
+    turns: Option<u32>,
+    copies: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -207,6 +216,16 @@ const FEATURES: &str = r#"[
     {"type": "splined", "on": "xy", "at": [0, 0, 0], "n": 6, "inner": 16, "outer": 20, "b": 4, "len": 40, "op": "new"},
     {"type": "brick", "code": "//@ name: Clip\n//@ brick: clip | Clip\n//@ param: d | Cable | 6.0 | 1..40 | mm\nfn clip(p) { tube(p.d + 4, p.d, 10) - box(p.d * 0.7, 20, 30).move(0, 10, -10) }", "part": "clip", "values": {"d": 8}, "on": "xy", "at": [0, 0, 0], "op": "new"},
     {"type": "grid", "sketch": 3, "cell": "hex", "size": 8, "wall": 1.6, "border": 2, "whole": false, "depth": null},
+    {"type": "sheet", "sketch": 1, "t": 1.5, "op": "new"},
+    {"type": "sheet", "sketch": 1, "curves": [], "width": 40, "t": 1.5, "r": 1.5, "flip": false, "op": "new"},
+    {"type": "flange", "edges": [{"at": [20, 0, 1.5]}], "len": 20, "angle": 90, "r": 1.5, "gap": [0, 0], "seat": "inside", "relief": 0},
+    {"type": "fold", "face": {"at": [0, 0, 1.5]}, "line": {"line": [3, 1]}, "angle": 90, "r": 1.5, "k": 0.44, "flip": false},
+    {"type": "unfold", "face": {"at": [0, 0, 1.5]}, "k": 0.44, "keep": true},
+    {"type": "frame", "sketch": 1, "profile": "box", "size": [40, 40, 3, 0], "turn": 0, "corner": "miter"},
+    {"type": "frame", "edges": [{"at": [100, 0, 0]}], "profile": "beam", "size": [46, 80, 3.8, 5.2], "corner": "butt", "drop": true},
+    {"type": "route", "sketch": 1, "d": 12, "wall": 1, "r": 30},
+    {"type": "route", "points": [{"free": [0, 0, 0]}, {"free": [0, 0, 80]}, {"free": [60, 0, 80]}], "d": 6, "wall": 0, "soft": true, "sag": 10},
+    {"type": "weld", "edges": [{"at": [20, 0, 10]}], "a": 3, "dash": [30, 30]},
     {"type": "combine", "target": [2, 0], "tools": [[3, 0]], "op": "join"},
     {"type": "split", "bodies": [[2, 0]], "by": "xz"},
     {"type": "split", "bodies": [[2, 0]], "by": "yz", "pins": {"kind": "loose", "n": 2, "d": 5, "depth": 6, "play": 0.3}},
@@ -467,7 +486,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
     let i = app.cad.docs.iter().position(|d| d.uid == a.model).ok_or_else(|| format!("There is no open model with the number {}. See list_models.", a.model))?;
     app.set_space(true);
     app.cad.cur = i;
-    let limits = app.set.print3d;
+    let (limits, work) = (app.set.print3d, app.set.shop);
     let d = &mut app.cad.docs[i];
     if matches!(d.mode, Mode::Form(_) | Mode::Sketch(_)) {
         return Err("The user is editing a sketch or a step in this model. It has to be finished first.".into());
@@ -674,6 +693,70 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             let v: Vec<Value> = super::assembly::parts_list(d).into_iter().map(|l| json!({"name": l.name, "quantity": l.count, "material": l.material, "grams_each": r1(l.weight), "size": r3(l.size)})).collect();
             return Ok(Out::Json(json!({"model": d.uid, "parts": v})));
         }
+        "cut_list" => {
+            use super::shop;
+            let list = shop::rows(d);
+            let (bar, kerf) = (a.bar.unwrap_or(work.bar).clamp(1.0, 1e6), a.kerf.unwrap_or(work.kerf).clamp(0.0, 100.0));
+            let v: Vec<Value> = list
+                .iter()
+                .map(|r| {
+                    let bends: Vec<Value> = r.member.bends.iter().map(|b| json!({"straight_before": r3([b[0]; 3])[0], "rotation": r1(b[1]), "angle": r1(b[2]), "radius": r1(b[3])})).collect();
+                    json!({"section": r.what, "length": r1(r.member.len), "cut_angles": r.member.cuts.map(|c| r1(c.abs())), "quantity": r.bodies.len(), "grams_each": r1(r.weight), "bodies": r.bodies, "bends": bends, "straight_after": r1(r.member.tail)})
+                })
+                .collect();
+            let bars: Vec<Value> = shop::bars(&list, bar, kerf).into_iter().map(|b| json!({"section": b.what, "bars": b.list.map(|l| l.into_iter().map(|x| x.into_iter().map(r1).collect::<Vec<_>>()).collect::<Vec<_>>()), "total_length": r1(b.total)})).collect();
+            let welds: Vec<Value> = shop::welds(d).into_iter().map(|(a, l, n)| json!({"throat": a, "length": r1(l), "seams": n})).collect();
+            return Ok(Out::Json(json!({"model": d.uid, "members": v, "bar_length": bar, "saw_cut": kerf, "bars": bars, "welds": welds})));
+        }
+        "flat_pattern" => {
+            use super::shop;
+            let b = a.body.ok_or("Missing argument: body")?;
+            d.here().body(b).map_err(say)?;
+            let src = shop::sources(d, &[b]);
+            let s = src.first().ok_or("There is no such body.")?;
+            let f = pixelflop_cad::nest::flat_of(&s.2, a.k.unwrap_or(work.k)).map_err(say)?;
+            let bends: Vec<Value> = f.bends.iter().map(|b| json!({"from": b.a.map(r1), "to": b.b.map(r1), "angle": r1(b.angle), "radius": r1(b.r), "up": b.up})).collect();
+            let mut o = json!({"body": b, "size": f.size().map(r1), "thickness": r1(f.t), "cut_length": r1(f.cut_length()), "bends": bends});
+            if !a.path.as_os_str().is_empty() {
+                let p = drawing_path(a.path, a.overwrite)?;
+                store(&p, shop::text_of(&shop::labelled(&s.1, &f), &p).as_bytes())?;
+                o["saved"] = json!(p.display().to_string());
+            }
+            return Ok(Out::Json(o));
+        }
+        "nest_parts" => {
+            use super::shop;
+            use pixelflop_cad::nest::{Drawing, Piece, Stock as Plate, nest};
+            let w = work.stock;
+            let s = Plate { size: a.sheet.unwrap_or(w.size), gap: a.gap.unwrap_or(w.gap).max(0.0), margin: a.margin.unwrap_or(w.margin).max(0.0), turns: a.turns.unwrap_or(w.turns).clamp(1, 72) };
+            let (items, miss) = shop::flatten(&shop::sources(d, &a.bodies), a.k.unwrap_or(work.k));
+            if items.is_empty() {
+                return Err("None of the bodies is a plate or a bent sheet.".into());
+            }
+            let path = if a.path.as_os_str().is_empty() { None } else { Some(drawing_path(a.path, true)?) };
+            let sorts = shop::sorts(&items);
+            let (mut out, mut draws) = (vec![], vec![]);
+            for (material, t, list) in &sorts {
+                let p: Vec<Piece> = list.iter().map(|i| Piece { name: items[*i].name.clone(), flat: items[*i].flat.clone(), count: items[*i].ids.len() * a.copies.unwrap_or(1).clamp(1, 1000) }).collect();
+                let since = std::time::Instant::now();
+                let plan = nest(&p, &s, &|| since.elapsed().as_secs() > 30).map_err(say)?;
+                let spots: Vec<Value> = plan.spots.iter().map(|x| json!({"part": p[x.piece].name, "sheet": x.sheet + 1, "rotation": r1(x.angle.to_degrees()), "position": x.at.map(r1)})).collect();
+                out.push(json!({"material": MATERIALS.get(*material).map(|m| m.1), "thickness": r1(*t), "sheets": plan.sheets, "used_percent": r1(plan.used * 100.0), "placed": spots}));
+                draws.extend((0..plan.sheets).map(|i| Drawing::sheet(&p, &plan, &s, i)));
+            }
+            let mut o = json!({"sheet": s.size, "groups": out, "not_flat": miss});
+            if let Some(p) = path {
+                let files = shop::numbered(&p, draws.len());
+                if let Some(p) = files.iter().find(|p| !a.overwrite && p.exists()) {
+                    return Err(format!("{} {}", t("Die Datei gibt es schon:", "The file already exists:"), p.display()));
+                }
+                for (p, d) in files.iter().zip(&draws) {
+                    store(p, shop::text_of(d, p).as_bytes())?;
+                }
+                o["saved"] = json!(files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
+            }
+            return Ok(Out::Json(o));
+        }
         "set_variant" => {
             let n = a.name.ok_or("Missing argument: name")?;
             let v: std::collections::BTreeMap<String, Num> = if a.values.is_null() { Default::default() } else { read(a.values)? };
@@ -829,6 +912,13 @@ fn side(v: &str) -> Res<V3> {
     })
 }
 /// Prüft, ob an eine Stelle geschrieben werden darf.
+fn drawing_path(p: PathBuf, over: bool) -> Res<PathBuf> {
+    let p = target(p, over)?;
+    if matches!(pixelflop_core::io::extension(&p).as_str(), "dxf" | "svg") { Ok(p) } else { Err("Flat parts can be saved as dxf or svg.".into()) }
+}
+fn store(p: &Path, b: &[u8]) -> Res<()> {
+    write_atomic(p, b).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))
+}
 fn target(p: PathBuf, over: bool) -> Res<PathBuf> {
     let p = std::path::absolute(&p).unwrap_or(p);
     if !over && p.exists() {

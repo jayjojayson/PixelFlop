@@ -732,7 +732,7 @@ fn gpat(d: &[u8]) -> Result<Arc<Texture>> {
 // ---------------------------------------------------------------- Pinsel
 
 fn tip(name: &str, g: Grid) -> Option<Tile> {
-    Tile::from_mask(name, Mask { w: g.w as u32, h: g.h as u32, data: g.v })
+    Tile::from_mask(name, Mask { w: g.w as u32, h: g.h as u32, data: g.v.into() })
 }
 fn sampled(tip: Tile, name: &str) -> (String, Brush) {
     let b = Brush { size: tip.map.w.max(tip.map.h) as f32, spacing: 0.25, hardness: 1.0, tip: Some(tip), ..Default::default() };
@@ -809,7 +809,7 @@ fn sample(r: &mut Rd, sub: u16) -> Result<(String, Mask)> {
     let (w, h) = bounds(r)?;
     let depth = r.u16()?;
     let g = grid(r, w, h, depth)?;
-    Ok((key, Mask { w: w as u32, h: h as u32, data: g.v }))
+    Ok((key, Mask { w: w as u32, h: h as u32, data: g.v.into() }))
 }
 fn old_brush(b: &mut Rd, kind: u16, ver: u16, i: usize) -> Result<Option<(String, Brush)>> {
     b.u32()?;

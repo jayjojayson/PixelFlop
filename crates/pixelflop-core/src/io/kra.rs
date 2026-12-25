@@ -515,7 +515,7 @@ pub fn decode(z: &zip::Archive, title: &str) -> Result<Opened> {
             let path = format!("{}{file}.pixelselection", self.dir);
             let base = self.z.get(&format!("{path}.defaultpixel")).unwrap_or_default();
             let t = read_tiles(&self.z.get(&path)?, &base).filter(|t| t.size == 1)?;
-            let mut m = LayerMask::new(Mask { w: t.r.w() as u32, h: t.r.h() as u32, data: t.data });
+            let mut m = LayerMask::new(Mask { w: t.r.w() as u32, h: t.r.h() as u32, data: t.data.into() });
             (m.x, m.y, m.outside) = (t.r.x0, t.r.y0, base.first().copied().unwrap_or(0));
             Some(m)
         }

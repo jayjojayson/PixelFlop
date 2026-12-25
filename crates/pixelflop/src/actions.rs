@@ -89,6 +89,9 @@ pub struct Stroke {
     pub offset: Option<[f32; 2]>,
     /// Lage im Bild und Druck des Stifts.
     pub points: Vec<[f32; 3]>,
+    /// Neigung nach rechts und unten und Drehung des Stifts je Punkt, wenn der Pinsel sie nutzt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pens: Vec<[f32; 3]>,
 }
 
 fn kind_name(k: &LayerKind) -> String {

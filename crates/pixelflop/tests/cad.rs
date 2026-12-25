@@ -1427,3 +1427,83 @@ fn drawing_of_a_real_part() {
     assert_eq!((&v["views"][0]["min"][0], &v["views"][0]["max"][0]), (&json!(-45.0), &json!(55.0)), "{v}");
     assert_eq!((&old, &old[0]), (&v["views"][4]["shows"]["section"]["line"], &json!([-52.0, 18.0])));
 }
+
+/// Öffnet ein Fenster der Fertigung und wartet, bis es fertig gerechnet hat.
+fn window(h: &mut H, c: CadCmd, name: &str) {
+    h.state_mut().cad_run(c);
+    for _ in 0..40 {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    h.run_steps(4);
+    shot(h, name);
+}
+#[test]
+fn sheet_metal_works_by_clicking() {
+    let mut h = new_model(Theme::Dark);
+    // Winkel aus zwei Linien
+    sketch_on(&mut h, pixelflop_cad::refs::PlaneRef::Xz, |s| {
+        s.add_line([0.0, 0.0], [60.0, 0.0]);
+        let b = *s.points.iter().find(|p| *p.1 == [60.0, 0.0]).unwrap().0;
+        s.add_line(pixelflop_cad::sketch::At::Old(b), [60.0, 40.0]);
+    });
+    pick(&mut h, CadCmd::Metal, &[], "metal-strip");
+    let b = h.state().m().unwrap().bounds();
+    assert!((b.size()[0] - 60.0).abs() < 1.6 && (b.size()[2] - 40.0).abs() < 1.6, "{b:?}");
+    // Lasche an der freien Kante links oben
+    let v = volume(&h);
+    let e = {
+        let st = h.state().m().unwrap().design.state();
+        let s = &st.bodies[0].solid;
+        let x = b.min[0];
+        let i = (0..s.edges().len()).filter(|i| s.edge_pts(&s.edges()[*i]).iter().all(|p| (p[0] - x).abs() < 1e-6)).max_by(|a, b| {
+            let g = |i: usize| s.edge_pts(&s.edges()[i]).iter().map(|p| p[2]).fold(f64::INFINITY, f64::min) + (s.edge_pts(&s.edges()[i])[0][1] - s.edge_pts(&s.edges()[i])[1][1]).abs();
+            g(*a).total_cmp(&g(*b))
+        });
+        (Pick::Edge(st.bodies[0].id, i.unwrap()), s.edge_pts(&s.edges()[i.unwrap()])[0])
+    };
+    h.state_mut().mm().unwrap().sel = vec![e];
+    pick(&mut h, CadCmd::Flange, &[], "metal-flange");
+    assert!(volume(&h) > v + 500.0);
+    window(&mut h, CadCmd::FlatOut, "metal-flat");
+    assert!(h.query_by_label_contains("Schnittlänge").is_some());
+    key(&mut h, Key::Escape);
+    let n = h.state().m().unwrap().design.state().bodies.len();
+    let st = h.state().m().unwrap().design.state();
+    let f = pixelflop_cad::metal::main_face(&st.bodies[0].solid).unwrap();
+    let p = st.bodies[0].solid.face_point(f).unwrap().0;
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Face(st.bodies[0].id, f), p)];
+    pick(&mut h, CadCmd::Unfold, &[], "metal-unfold");
+    assert_eq!(h.state().m().unwrap().design.state().bodies.len(), n + 1);
+}
+#[test]
+fn frames_pipes_and_cut_list_work_by_clicking() {
+    let mut h = new_model(Theme::Light);
+    sketch_of(&mut h, 0.0, |s| _ = s.add_rect([-300.0, -200.0], [300.0, 200.0]));
+    pick(&mut h, CadCmd::Frame, &[], "metal-frame");
+    assert_eq!(h.state().m().unwrap().design.state().members.len(), 4);
+    sketch_on(&mut h, pixelflop_cad::refs::PlaneRef::Xz, |s| {
+        s.add_line([-300.0, 40.0], [-300.0, 300.0]);
+        let b = *s.points.iter().find(|p| *p.1 == [-300.0, 300.0]).unwrap().0;
+        s.add_line(pixelflop_cad::sketch::At::Old(b), [200.0, 300.0]);
+    });
+    pick(&mut h, CadCmd::Route, &[], "metal-route");
+    window(&mut h, CadCmd::CutList, "metal-cutlist");
+    assert!(h.query_by_label_contains("Auf Stangen").is_some());
+}
+#[test]
+fn nesting_and_welds_work_by_clicking() {
+    use serde_json::json;
+    let plate = |x: f64, w: f64, d: f64| boxed([x, 0.0, 0.0], [w, d, 4.0]);
+    let mut h = scene(json!([plate(0.0, 180.0, 90.0), plate(200.0, 120.0, 200.0), plate(400.0, 60.0, 160.0), plate(500.0, 60.0, 160.0), boxed([-300.0, 0.0, 0.0], [50.0; 3])]));
+    h.state_mut().set.shop.stock.size = [400.0, 250.0];
+    window(&mut h, CadCmd::Nest, "metal-nest");
+    assert!(h.query_by_label_contains("Platte 1 von").is_some());
+    let mut h = scene(json!([boxed([0.0; 3], [80.0, 60.0, 6.0]), boxed([0.0, 0.0, 6.0], [80.0, 6.0, 40.0])]));
+    let st = h.state().m().unwrap().design.state();
+    let s = &st.bodies[1].solid;
+    let i = (0..s.edges().len()).find(|i| s.edge_pts(&s.edges()[*i]).iter().all(|p| (p[2] - 6.0).abs() < 1e-6 && p[1] < 0.0)).unwrap();
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Edge(st.bodies[1].id, i), [0.0, -3.0, 6.0])];
+    pick(&mut h, CadCmd::Weld, &[], "metal-weld");
+    assert_eq!(h.state().m().unwrap().design.state().welds.len(), 1);
+}

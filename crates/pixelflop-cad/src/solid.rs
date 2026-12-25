@@ -506,7 +506,7 @@ impl Solid {
     }
     /// Zusammenhängende Teile.
     pub fn parts(&self) -> usize {
-        self.manifold().map_or(0, |m| m.decompose().len())
+        self.split_parts().map_or(0, |p| p.len())
     }
     /// Fasst Körper zusammen, die sich nicht berühren.
     pub fn gather<'a>(list: impl IntoIterator<Item = &'a Solid>) -> Solid {
@@ -529,7 +529,23 @@ impl Solid {
         Solid::back(&self.manifold()?.simplify(tol), &self.faces, &[])
     }
     pub fn split_parts(&self) -> Result<Vec<Solid>, Error> {
-        self.manifold()?.decompose().iter().map(|m| Solid::back(m, &self.faces, &[])).collect()
+        let list = self.manifold()?.decompose().iter().map(|m| Solid::back(m, &self.faces, &[])).collect::<Result<Vec<_>, _>>()?;
+        if list.len() < 2 {
+            return Ok(list);
+        }
+        // Geschlossene Hohlräume kommen als umgestülpte Teile heraus und gehören zum kleinsten Körper, der sie umgibt.
+        let (mut out, holes): (Vec<Solid>, Vec<Solid>) = list.into_iter().partition(|p| p.mass().volume >= 0.0);
+        let mut size: Vec<f64> = out.iter().map(|p| p.mass().volume).collect();
+        for h in holes {
+            let p = h.verts[0];
+            let v = -h.mass().volume;
+            let around = |s: &Solid| (0..s.tris.len()).filter(|i| ray_tri(p, [0.577_1, 0.211_3, 0.788_9], s.tri(*i)).is_some()).count() % 2 == 1;
+            if let Some(i) = (0..out.len()).filter(|i| size[*i] > v && around(&out[*i])).min_by(|a, b| size[*a].total_cmp(&size[*b])) {
+                out[i] = Solid::gather([&out[i], &h]);
+                size[i] -= v;
+            }
+        }
+        Ok(out)
     }
     /// Trennt an einer Ebene; zuerst der Teil auf der Seite der Normalen.
     pub fn cut_plane(&self, f: &Frame, name: Name) -> Result<[Solid; 2], Error> {

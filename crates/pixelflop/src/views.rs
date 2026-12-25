@@ -86,8 +86,14 @@ impl View {
     }
     /// Rad, Trackpad und Zoomgeste.
     pub fn navigate(&mut self, ui: &Ui, rect: Rect, size: [f32; 2]) {
-        let (scroll, zoom, at, alt) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.pointer.hover_pos(), i.modifiers.alt));
+        let (scroll, zoom, at, alt, touch) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.pointer.hover_pos(), i.modifiers.alt, i.multi_touch()));
         let ppp = ui.pixels_per_point();
+        if let Some(m) = touch {
+            self.pan(m.translation_delta * ppp);
+            self.zoom_at(self.zoom * m.zoom_delta, (m.center_pos - rect.center()) * ppp);
+            self.center = [0, 1].map(|i| self.center[i].clamp(-size[i] * 0.5, size[i] * 1.5));
+            return;
+        }
         let off = (at.unwrap_or(rect.center()) - rect.center()) * ppp;
         if zoom != 1.0 {
             self.zoom_at(self.zoom * zoom, off);
@@ -99,6 +105,52 @@ impl View {
         // Das Bild darf nicht ganz aus dem Fenster wandern.
         self.center = [0, 1].map(|i| self.center[i].clamp(-size[i] * 0.5, size[i] * 1.5));
     }
+    /// Dreht um den Punkt `off` neben der Mitte.
+    pub fn turn_at(&mut self, angle: f32, off: Vec2) {
+        let a = self.back(off);
+        self.angle = tidy(angle);
+        let b = self.back(off);
+        self.center = [self.center[0] + a[0] - b[0], self.center[1] + a[1] - b[1]];
+    }
+    /// Drehgeste mit zwei Fingern. Kleine Drehungen beim Zoomen zählen nicht, gerade Lagen rasten ein.
+    pub fn twist(&mut self, ui: &Ui, rect: Rect, t: &mut Twist) {
+        let (d, now, at, touch) = ui.input(|i| (i.rotation_delta(), i.time, i.pointer.hover_pos(), i.multi_touch()));
+        if d == 0.0 {
+            return;
+        }
+        // Auf dem Touchbildschirm endet die Geste mit den Fingern, auf dem Trackpad nach einer kurzen Pause.
+        let start = touch.map(|m| m.start_time);
+        if start != t.start || start.is_none() && now - t.last > 0.4 {
+            *t = Twist { last: now, start, sum: 0.0, raw: None };
+        }
+        (t.last, t.sum) = (now, t.sum + d);
+        let raw = match t.raw {
+            Some(r) => r + d,
+            None if t.sum.abs() > 0.15 => self.angle + d,
+            None => return,
+        };
+        t.raw = Some(raw);
+        let right = (raw / std::f32::consts::FRAC_PI_2).round() * std::f32::consts::FRAC_PI_2;
+        let at = touch.map(|m| m.center_pos).or(at).unwrap_or(rect.center());
+        self.turn_at(if (raw - right).abs() < 0.06 { right } else { raw }, (at - rect.center()) * ui.pixels_per_point());
+    }
+}
+/// Zustand der Drehgeste.
+#[derive(Clone, Copy, Default)]
+pub struct Twist {
+    last: f64,
+    start: Option<f64>,
+    sum: f32,
+    /// Winkel ohne Einrasten, sobald die Geste greift.
+    raw: Option<f32>,
+}
+/// Geste mit mehreren Fingern.
+#[derive(Clone, Copy)]
+pub struct Fingers {
+    pub since: f64,
+    pub most: usize,
+    /// Zurückgelegter Weg, um Antippen zu erkennen.
+    pub way: f32,
 }
 
 impl App {

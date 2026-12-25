@@ -444,6 +444,7 @@ impl App {
         }
         if matches!(x, Tool::Brush | Tool::Pencil | Tool::Mixer | Tool::Eraser) {
             pct(ui, t("Glättung", "Smoothing"), &mut b.smoothing);
+            num(ui, t("Schnur", "Rope"), &mut b.rope, 0.0..=300.0, "px", 0);
         }
         if x.mirrors() {
             use pixelflop_core::paint::Symmetry as Y;

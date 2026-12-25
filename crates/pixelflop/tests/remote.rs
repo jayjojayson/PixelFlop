@@ -308,3 +308,34 @@ fn draws_a_sheet_over_mcp() {
     ok(&mut s, "edit_drawing", json!({"model": m, "drawing": id, "delete": true}));
     assert!(ok(&mut s, "describe_model", json!({"model": m}))["drawings"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn metalwork_over_mcp() {
+    let d = dir().join("metal");
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({"name": "Gestell"}))["model"].clone();
+    ok(&mut s, "add_sketch", json!({"model": m, "shapes": [{"type": "rectangle", "center": [0, 0], "width": 800, "height": 500}]}));
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "frame", "sketch": 1, "profile": "box", "size": [40, 40, 3, 0]}}));
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "route", "points": [{"free": [0, 0, 100]}, {"free": [0, 0, 300]}, {"free": [200, 0, 300]}], "d": 12, "wall": 1, "r": 30}}));
+    let v = ok(&mut s, "cut_list", json!({"model": m, "bar": 2000}));
+    let l = v["members"].as_array().unwrap();
+    assert_eq!((l.len(), &l[0]["quantity"], &l[0]["length"], &l[0]["cut_angles"], l[2]["bends"].as_array().unwrap().len()), (3, &json!(2), &json!(840.0), &json!([45.0, 45.0]), 1), "{v}");
+    assert_eq!(v["bars"][0]["bars"].as_array().unwrap().len(), 2, "{v}");
+    // Gebogenes Blech: Abwicklung als Datei
+    let m = ok(&mut s, "new_model", json!({"name": "Blech"}))["model"].clone();
+    ok(&mut s, "add_sketch", json!({"model": m, "plane": "xz", "shapes": [{"type": "path", "points": [[0, 0], [60, 0], [60, 40]]}]}));
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "sheet", "sketch": 1, "width": 50, "t": 2, "r": 2}}));
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "primitive", "shape": "box", "at": [0, 200, 0], "size": [90, 70, 2]}}));
+    let p = d.join("blech.dxf");
+    let v = ok(&mut s, "flat_pattern", json!({"model": m, "body": [2, 0], "path": p}));
+    assert_eq!((v["bends"].as_array().unwrap().len(), &v["thickness"]), (1, &json!(2.0)), "{v}");
+    let dxf = std::fs::read_to_string(&p).unwrap();
+    assert!(dxf.contains("BEND_") && dxf.contains("CUT"));
+    assert_eq!(call(&mut s, "flat_pattern", json!({"model": m, "body": [2, 0], "path": p}))["isError"], true);
+    let p = d.join("platte.svg");
+    let v = ok(&mut s, "nest_parts", json!({"model": m, "copies": 3, "sheet": [260, 160], "path": p}));
+    let n = v["groups"][0]["sheets"].as_u64().unwrap();
+    assert!(n >= 1 && v["groups"][0]["placed"].as_array().unwrap().len() == 6 && v["saved"].as_array().unwrap().len() as u64 == n, "{v}");
+    assert_eq!(call(&mut s, "nest_parts", json!({"model": m, "copies": 3, "sheet": [260, 160], "path": p}))["isError"], true);
+}

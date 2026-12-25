@@ -156,7 +156,7 @@ fn jpeg_cmyk(data: &[u8]) -> Option<PixelBuf> {
     if !matches!(d.input_colorspace()?, ColorSpace::CMYK | ColorSpace::YCCK) {
         return None;
     }
-    let o = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::CMYK).set_max_width(30_000).set_max_height(30_000);
+    let o = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::CMYK).set_max_width(65_535).set_max_height(65_535);
     let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), o);
     let v = d.decode().ok()?;
     let (w, h) = d.dimensions()?;

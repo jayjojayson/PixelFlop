@@ -1,5 +1,6 @@
 //! Filter. Jeder Filter beschreibt seine Regler selbst; die Oberfläche baut daraus den Dialog.
 
+use crate::kernel::{self, Kernel, Path};
 use crate::blend::lum;
 use crate::buffer::{Mask, PixelBuf, Tint, lumaf};
 use rayon::prelude::*;
@@ -404,23 +405,8 @@ pub(crate) fn warp(b: &PixelBuf, clamp: bool, f: impl Fn(f32, f32) -> (f32, f32)
     })
 }
 /// Mittelt mehrere Proben entlang eines Pfades.
-pub(crate) fn streak(b: &PixelBuf, n: usize, f: impl Fn(f32, f32, f32) -> (f32, f32) + Sync) -> PixelBuf {
-    per_px(b, |x, y| {
-        let mut s = [0f32; 4];
-        for i in 0..n {
-            let t = if n == 1 { 0.0 } else { i as f32 / (n - 1) as f32 - 0.5 };
-            let (sx, sy) = f(x as f32 + 0.5, y as f32 + 0.5, t);
-            let c = b.sample(sx, sy, true);
-            for k in 0..3 {
-                s[k] += c[k] * c[3];
-            }
-            s[3] += c[3];
-        }
-        if s[3] <= 0.0 {
-            return [0.0; 4];
-        }
-        [q(s[0] / s[3]), q(s[1] / s[3]), q(s[2] / s[3]), q(s[3] / n as f32)]
-    })
+pub(crate) fn streak(b: &PixelBuf, n: usize, path: Path) -> PixelBuf {
+    kernel::run(b, &Kernel::Streak { n, path })
 }
 /// Kombiniert Original und bearbeitete Fassung je Farbkanal, die Deckkraft bleibt.
 pub(crate) fn zip(a: &PixelBuf, b: &PixelBuf, f: impl Fn(f32, f32) -> f32 + Sync) -> PixelBuf {
@@ -507,32 +493,7 @@ pub(crate) fn median(b: &PixelBuf, r: i32) -> PixelBuf {
 
 /// Bilateraler Filter: glättet Flächen und lässt Kanten stehen.
 pub(crate) fn bilateral(b: &PixelBuf, r: i32, th: f32) -> PixelBuf {
-    let step = (r / 7).max(1);
-    let s2 = 2.0 * (r as f32 / 2.0).powi(2).max(0.5);
-    let t2 = 2.0 * (th / 2.0).powi(2).max(1.0);
-    per_px(b, |x, y| {
-        let c = b.px(x, y);
-        if c[3] == 0.0 {
-            return c;
-        }
-        let (mut s, mut n) = ([0f32; 3], 0f32);
-        let mut dy = -r;
-        while dy <= r {
-            let mut dx = -r;
-            while dx <= r {
-                let p = b.px_clamped(x + dx, y + dy);
-                let d = (0..3).map(|i| (p[i] - c[i]).powi(2)).sum::<f32>() / 3.0;
-                let w = (-((dx * dx + dy * dy) as f32) / s2 - d / t2).exp() * p[3];
-                for i in 0..3 {
-                    s[i] += p[i] * w;
-                }
-                n += w;
-                dx += step;
-            }
-            dy += step;
-        }
-        if n <= 0.0 { c } else { [q(s[0] / n), q(s[1] / n), q(s[2] / n), c[3]] }
-    })
+    kernel::run(b, &Kernel::Bilateral { r, th })
 }
 
 /// Gleitendes Maximum oder Minimum in einem Quadrat.
@@ -676,26 +637,19 @@ fn apply_plane(id: &str, b: &PixelBuf, v: &[f32], fg: Px, bg: Px) -> PixelBuf {
         "motion" => {
             let a = g(0).to_radians();
             let (dx, dy) = (a.cos() * g(1), -a.sin() * g(1));
-            streak(b, (g(1).ceil() as usize + 1).min(160), |x, y, t| (x + dx * t, y + dy * t))
+            streak(b, (g(1).ceil() as usize + 1).min(160), Path::Line { d: [dx, dy] })
         }
         "spin" => {
             let c = (w * g(1) / 100.0, h * g(2) / 100.0);
             let n = ((g(0).to_radians() * w.max(h) / 2.0).ceil() as usize).clamp(4, 96);
             let a = g(0).to_radians();
-            streak(b, n, |x, y, t| {
-                let (s, k) = (a * t).sin_cos();
-                let (u, v) = (x - c.0, y - c.1);
-                (c.0 + u * k - v * s, c.1 + u * s + v * k)
-            })
+            streak(b, n, Path::Spin { c: [c.0, c.1], a })
         }
         "zoomblur" => {
             let c = (w * g(1) / 100.0, h * g(2) / 100.0);
             let a = g(0) / 100.0;
             let n = ((a * w.max(h) / 2.0).ceil() as usize).clamp(4, 96);
-            streak(b, n, |x, y, t| {
-                let k = 1.0 + a * t;
-                (c.0 + (x - c.0) * k, c.1 + (y - c.1) * k)
-            })
+            streak(b, n, Path::Zoom { c: [c.0, c.1], a })
         }
         "surface" => bilateral(b, g(0) as i32, g(1)),
         "lens" => {
@@ -703,26 +657,13 @@ fn apply_plane(id: &str, b: &PixelBuf, v: &[f32], fg: Px, bg: Px) -> PixelBuf {
             let boost = g(1) / 100.0 * 6.0;
             let n = ((r * r * 0.9) as usize).clamp(24, 220);
             // Sonnenblumenspirale: gleichmäßig verteilte Proben auf der Blendenfläche.
-            let pts: Vec<(f32, f32)> = (0..n)
+            let pts: Vec<[i32; 2]> = (0..n)
                 .map(|i| {
                     let (a, d) = (i as f32 * 2.399_963, ((i as f32 + 0.5) / n as f32).sqrt() * r);
-                    (a.cos() * d, a.sin() * d)
+                    [(a.cos() * d).round() as i32, (a.sin() * d).round() as i32]
                 })
                 .collect();
-            per_px(b, |x, y| {
-                let (mut s, mut k, mut al) = ([0f32; 3], 0f32, 0f32);
-                for (dx, dy) in &pts {
-                    let p = b.px_clamped(x + dx.round() as i32, y + dy.round() as i32);
-                    let l = lumaf(p) / 255.0;
-                    let wt = (1.0 + boost * l.powi(6)) * p[3];
-                    for i in 0..3 {
-                        s[i] += p[i] * wt;
-                    }
-                    k += wt;
-                    al += p[3];
-                }
-                if k <= 0.0 { [0.0; 4] } else { [q(s[0] / k), q(s[1] / k), q(s[2] / k), q(al / n as f32)] }
-            })
+            kernel::run(b, &Kernel::Points { pts: &pts, boost })
         }
         "tiltshift" => {
             let a = g(4).to_radians();
@@ -1106,28 +1047,7 @@ fn dehaze(b: &PixelBuf, k: f32) -> PixelBuf {
 /// Kuwahara-Filter: vier Viertel um jeden Pixel, das ruhigste gewinnt.
 pub(crate) fn oil(b: &PixelBuf, r: i32, shine: f32) -> PixelBuf {
     let r = r.max(1);
-    let o = per_px(b, |x, y| {
-        let mut best = (f32::MAX, [0f32; 3]);
-        for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
-            let (mut s, mut s2, mut n) = ([0f32; 3], 0f32, 0f32);
-            let mut m = 0f32;
-            for j in 0..=r {
-                for i in 0..=r {
-                    let p = b.px_clamped(x + i * sx, y + j * sy);
-                    let l = lumaf(p);
-                    (0..3).for_each(|k| s[k] += p[k]);
-                    m += l;
-                    s2 += l * l;
-                    n += 1.0;
-                }
-            }
-            let var = s2 / n - (m / n).powi(2);
-            if var < best.0 {
-                best = (var, s.map(|v| v / n));
-            }
-        }
-        [q(best.1[0]), q(best.1[1]), q(best.1[2]), b.px(x, y)[3]]
-    });
+    let o = kernel::run(b, &Kernel::Quadrants { r });
     if shine <= 0.0 {
         return o;
     }
