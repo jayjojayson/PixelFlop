@@ -248,7 +248,7 @@ const TOOLS: &[Row] = &[
         &[DOC, ("path*", "string", ""), ("overwrite", "boolean", "Replace an existing file, default false"), ("quality", "integer", "JPEG quality 1 to 100, default 90"), ("depth", "integer:8|16|32", "Highest bit depth"), ("srgb", "boolean", "Convert colors to sRGB")], false),
     ("close_image", "Close an image without saving.", &[DOC], false),
     ("new_model", "Create an empty parametric 3D model for construction and 3D printing.", &[("name", "string", "")], false),
-    ("open_model", "Open a 3D file: PixelFlop 3D model (pixelflop3d), STL, 3MF or OBJ. Returns the model number.", &[("path*", "string", "Path of the file")], true),
+    ("open_model", "Open a 3D file: PixelFlop 3D model (pixelflop3d), STEP, STL, 3MF or OBJ. Returns the model number.", &[("path*", "string", "Path of the file")], true),
     ("list_models", "List the open 3D models.", &[], true),
     ("describe_model", "Parameters, all steps, bodies with size, volume and weight, and the profiles and dimensions of the sketches.",
         &[MODEL, ("details", "boolean", "Also list faces and edges with a point on each, to refer to them in features")], true),
@@ -268,7 +268,7 @@ const TOOLS: &[Row] = &[
     ("to_relief", "Turn an open image into a printable relief in a new model; bright areas become high.",
         &[DOC, ("width", "string", "Width in mm"), ("base", "string", "Thickness of the plate in mm"), ("height", "string", "Height of the relief in mm")], false),
     ("undo_model", "Undo steps in a model.", &[MODEL, ("steps", "integer", "Default 1")], false),
-    ("save_model", "Save to a file. The extension decides: pixelflop3d stays editable; stl, 3mf, obj and ply are for printing and other programs; dxf and svg write the last sketch.",
+    ("save_model", "Save to a file. The extension decides: pixelflop3d stays editable; step is for CAD programs; stl, 3mf, obj and ply are for printing; dxf and svg write the last sketch.",
         &[MODEL, ("path*", "string", ""), ("overwrite", "boolean", "Replace an existing file, default false"), ("body", "pair", "Only this body")], false),
     ("close_model", "Close a model without saving.", &[MODEL], false),
 ];

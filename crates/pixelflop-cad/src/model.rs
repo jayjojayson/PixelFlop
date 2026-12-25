@@ -2,12 +2,16 @@
 
 use crate::Error;
 use crate::blend::{Cut, blend};
+use crate::faces;
+use crate::gears::{self, Belt, Gear, GearKind};
+use crate::joints::{self, Boss, Cell, Snap, Wrap};
+use crate::scan;
 use crate::expr::{self, Num, Param, Vars};
 use crate::make::{self, Loop, Prim, Region, Wire};
 use crate::math::*;
-use crate::offset::{Shift, shell, shift_faces};
+use crate::offset::{Shift, pull, shell, shift_faces};
 use crate::parts::{self, Item, PinKind, Stock};
-use crate::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef};
+use crate::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef, PointRef};
 use crate::region::{RegionRef, merge};
 use crate::sketch::{Curve, Id, Shape, Sketch};
 use crate::solid::{Name, Op, Solid, Surf, boolean, unite};
@@ -58,6 +62,20 @@ pub enum PlaneDef {
     Angle(PlaneRef, AxisRef, Num),
     Middle(PlaneRef, PlaneRef),
     Points(V3, V3, V3),
+    /// Durch drei gewählte Punkte.
+    Through(PointRef, PointRef, PointRef),
+    /// Berührt eine runde Fläche, um ihre Achse gedreht.
+    Tangent(FaceRef, Num),
+    /// Quer zu einem Weg nach so viel Prozent seiner Länge.
+    Path { sketch: u32, #[serde(default)] curves: Vec<Id>, at: Num },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointDef {
+    At([Num; 3]),
+    On(PointRef),
+    /// Wo eine Achse eine Ebene trifft.
+    Meet(AxisRef, PlaneRef),
 }
 /// Dünne Wand entlang der Linien statt der gefüllten Fläche.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -105,6 +123,9 @@ fn zero3() -> [Num; 3] {
 }
 fn ten() -> Num {
     "10".into()
+}
+fn twenty() -> Num {
+    "20".into()
 }
 fn yes() -> bool {
     true
@@ -235,7 +256,8 @@ pub enum Kind {
         #[serde(default = "zero")]
         play: Num,
     },
-    Fillet { edges: Vec<EdgeRef>, r: Num },
+    /// `r2` ist der Radius am anderen Ende eines Kantenzugs.
+    Fillet { edges: Vec<EdgeRef>, r: Num, #[serde(default, skip_serializing_if = "Option::is_none")] r2: Option<Num> },
     Chamfer { edges: Vec<EdgeRef>, a: Num, #[serde(default)] b: Option<Num> },
     Shell { #[serde(default)] body: BodyId, #[serde(default)] open: Vec<FaceRef>, t: Num },
     Draft { faces: Vec<FaceRef>, plane: PlaneRef, angle: Num },
@@ -326,10 +348,209 @@ pub enum Kind {
         #[serde(default)]
         targets: Vec<BodyId>,
     },
+    /// Entfernt Flächen; die Nachbarn schließen die Lücke.
+    DeleteFace { faces: Vec<FaceRef> },
+    /// Teilt Flächen an einer Ebene oder an den Linien einer Skizze.
+    SplitFace {
+        faces: Vec<FaceRef>,
+        #[serde(default)]
+        by: PlaneRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sketch: Option<u32>,
+    },
+    /// Verlegt Flächen auf eine Ebene.
+    ReplaceFace { faces: Vec<FaceRef>, by: PlaneRef },
+    Dome { faces: Vec<FaceRef>, h: Num },
+    /// Hebt Profile auf einer Fläche an oder senkt sie mit negativer Höhe ein.
+    Emboss { sketch: u32, #[serde(default)] profiles: Vec<RegionRef>, face: FaceRef, h: Num },
+    /// Schneidet Ecken im Abstand `a` ab.
+    Corner { at: Vec<PointRef>, a: Num },
+    /// Räume zwischen Körpern als neue Körper; ohne Punkte alle.
+    Cells {
+        #[serde(default)]
+        bodies: Vec<BodyId>,
+        #[serde(default)]
+        at: Vec<V3>,
+        #[serde(default)]
+        join: bool,
+        #[serde(default)]
+        keep: bool,
+    },
+    Hull {
+        #[serde(default)]
+        bodies: Vec<BodyId>,
+        #[serde(default)]
+        shape: Wrap,
+        #[serde(default = "zero")]
+        gap: Num,
+        #[serde(default)]
+        keep: bool,
+    },
+    Fingers { a: BodyId, b: BodyId, n: Num, #[serde(default = "zero")] play: Num },
+    /// Zapfen an einer Stirnfläche und Schlitze im Gegenstück; Länge 0 reicht hindurch.
+    Tabs { face: FaceRef, into: BodyId, n: Num, w: Num, #[serde(default = "zero")] len: Num, #[serde(default = "zero")] play: Num },
+    /// Freistiche für runde Fräser.
+    Dogbone { edges: Vec<EdgeRef>, d: Num, #[serde(default)] side: bool },
+    Boss {
+        spots: Spots,
+        d: Num,
+        h: Num,
+        hole: Num,
+        /// 0 geht bis zum Boden.
+        #[serde(default = "zero")]
+        deep: Num,
+        #[serde(default = "zero")]
+        draft: Num,
+        #[serde(default = "zero")]
+        ribs: Num,
+        #[serde(default = "zero")]
+        reach: Num,
+        #[serde(default)]
+        flip: bool,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Steg oder Nut entlang eines umlaufenden Rands.
+    Lip { faces: Vec<FaceRef>, w: Num, h: Num, #[serde(default = "zero")] play: Num, #[serde(default)] groove: bool, #[serde(default)] outside: bool },
+    Snap {
+        spots: Spots,
+        #[serde(default = "zero")]
+        turn: Num,
+        w: Num,
+        t: Num,
+        len: Num,
+        hook: Num,
+        angle: Num,
+        #[serde(default)]
+        flip: bool,
+        /// Körper, die eine passende Aussparung bekommen.
+        #[serde(default)]
+        into: Vec<BodyId>,
+        #[serde(default = "zero")]
+        play: Num,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    Gear {
+        #[serde(default)]
+        on: PlaneRef,
+        #[serde(default = "zero3")]
+        at: [Num; 3],
+        #[serde(default = "zero")]
+        turn: Num,
+        #[serde(default)]
+        kind: GearKind,
+        m: Num,
+        z: Num,
+        width: Num,
+        #[serde(default = "twenty")]
+        angle: Num,
+        #[serde(default = "zero")]
+        helix: Num,
+        #[serde(default)]
+        double: bool,
+        #[serde(default = "zero")]
+        bore: Num,
+        #[serde(default = "zero")]
+        play: Num,
+        #[serde(default)]
+        op: Op,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    Pulley {
+        #[serde(default)]
+        on: PlaneRef,
+        #[serde(default = "zero3")]
+        at: [Num; 3],
+        #[serde(default = "zero")]
+        turn: Num,
+        #[serde(default)]
+        belt: Belt,
+        z: Num,
+        width: Num,
+        #[serde(default = "zero")]
+        flange: Num,
+        #[serde(default = "zero")]
+        bore: Num,
+        #[serde(default = "zero")]
+        play: Num,
+        #[serde(default)]
+        op: Op,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Welle mit Keilen, beim Ausschneiden eine Nabe mit Spiel.
+    Splined {
+        #[serde(default)]
+        on: PlaneRef,
+        #[serde(default = "zero3")]
+        at: [Num; 3],
+        #[serde(default = "zero")]
+        turn: Num,
+        n: Num,
+        inner: Num,
+        outer: Num,
+        b: Num,
+        len: Num,
+        #[serde(default = "zero")]
+        play: Num,
+        #[serde(default)]
+        op: Op,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Netz aufräumen: Krümel, Dreieckszahl, glatte Flächen. 0 lässt den jeweiligen Schritt aus.
+    MeshFix {
+        #[serde(default)]
+        bodies: Vec<BodyId>,
+        #[serde(default = "zero")]
+        crumbs: Num,
+        #[serde(default = "zero")]
+        tol: Num,
+        #[serde(default = "zero")]
+        smooth: Num,
+    },
+    PatternPath {
+        items: Items,
+        path: u32,
+        #[serde(default)]
+        curves: Vec<Id>,
+        n: Num,
+        /// Fester Abstand statt gleichmäßiger Verteilung.
+        #[serde(default)]
+        gap: Option<Num>,
+        /// Kopien drehen sich mit dem Weg.
+        #[serde(default)]
+        align: bool,
+    },
+    PatternPoints { items: Items, sketch: u32 },
+    /// Waben und andere Öffnungen in einer Fläche.
+    Grid {
+        sketch: u32,
+        #[serde(default)]
+        profiles: Vec<RegionRef>,
+        #[serde(default)]
+        cell: Cell,
+        size: Num,
+        wall: Num,
+        #[serde(default = "zero")]
+        border: Num,
+        /// Nur ganze Öffnungen.
+        #[serde(default)]
+        whole: bool,
+        #[serde(default)]
+        depth: Option<Num>,
+        #[serde(default)]
+        flip: bool,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    Point { def: PointDef },
 }
 impl Kind {
     /// Kennung, deutscher und englischer Name.
-    pub const NAMES: [(&'static str, &'static str, &'static str); 30] = [
+    pub const NAMES: [(&'static str, &'static str, &'static str); 52] = [
         ("sketch", "Skizze", "Sketch"),
         ("extrude", "Extrusion", "Extrusion"),
         ("revolve", "Drehkörper", "Revolved body"),
@@ -360,6 +581,28 @@ impl Kind {
         ("canvas", "Bildvorlage", "Reference image"),
         ("rib", "Rippe", "Rib"),
         ("part", "Normteil", "Standard part"),
+        ("delete_face", "Fläche gelöscht", "Face deleted"),
+        ("split_face", "Fläche geteilt", "Face split"),
+        ("replace_face", "Fläche ersetzt", "Face replaced"),
+        ("dome", "Kuppel", "Dome"),
+        ("emboss", "Prägung", "Emboss"),
+        ("corner", "Ecke abgeschnitten", "Corner cut"),
+        ("cells", "Zellen", "Cells"),
+        ("hull", "Hüllkörper", "Hull"),
+        ("fingers", "Fingerzinken", "Finger joint"),
+        ("tabs", "Zapfen und Schlitze", "Tabs and slots"),
+        ("dogbone", "Fräsecken", "Dogbone corners"),
+        ("boss", "Schraubdom", "Screw boss"),
+        ("lip", "Falz", "Lip or groove"),
+        ("snap", "Schnapphaken", "Snap hook"),
+        ("gear", "Zahnrad", "Gear"),
+        ("pulley", "Riemenscheibe", "Pulley"),
+        ("splined", "Keilwelle", "Splined shaft"),
+        ("mesh_fix", "Netz verbessert", "Mesh improved"),
+        ("pattern_path", "Muster am Weg", "Pattern on path"),
+        ("pattern_points", "Muster auf Punkten", "Pattern on points"),
+        ("grid", "Gitter", "Grid"),
+        ("point", "Punkt", "Point"),
     ];
     pub fn index(&self) -> usize {
         match self {
@@ -393,6 +636,28 @@ impl Kind {
             Kind::Canvas { .. } => 27,
             Kind::Rib { .. } => 28,
             Kind::Part { .. } => 29,
+            Kind::DeleteFace { .. } => 30,
+            Kind::SplitFace { .. } => 31,
+            Kind::ReplaceFace { .. } => 32,
+            Kind::Dome { .. } => 33,
+            Kind::Emboss { .. } => 34,
+            Kind::Corner { .. } => 35,
+            Kind::Cells { .. } => 36,
+            Kind::Hull { .. } => 37,
+            Kind::Fingers { .. } => 38,
+            Kind::Tabs { .. } => 39,
+            Kind::Dogbone { .. } => 40,
+            Kind::Boss { .. } => 41,
+            Kind::Lip { .. } => 42,
+            Kind::Snap { .. } => 43,
+            Kind::Gear { .. } => 44,
+            Kind::Pulley { .. } => 45,
+            Kind::Splined { .. } => 46,
+            Kind::MeshFix { .. } => 47,
+            Kind::PatternPath { .. } => 48,
+            Kind::PatternPoints { .. } => 49,
+            Kind::Grid { .. } => 50,
+            Kind::Point { .. } => 51,
         }
     }
 }
@@ -527,7 +792,10 @@ pub struct State {
     pub sketches: BTreeMap<u32, Arc<Placed>>,
     pub planes: BTreeMap<u32, Frame>,
     pub axes: BTreeMap<u32, (V3, V3)>,
+    pub points: BTreeMap<u32, V3>,
     tools: BTreeMap<u32, (Op, Arc<Solid>)>,
+    /// Bearbeitete Kanten je Schritt, damit Muster sie wiederholen können.
+    trims: BTreeMap<u32, (Vec<V3>, Cut)>,
 }
 
 impl State {
@@ -572,6 +840,37 @@ impl State {
             }
         })
     }
+    pub fn point(&self, p: &PointRef) -> Result<V3, Error> {
+        Ok(match p {
+            PointRef::Origin => [0.0; 3],
+            PointRef::Free(p) => *p,
+            PointRef::Made(i) => *self.points.get(i).ok_or(Error::NoPoint)?,
+            PointRef::Corner { body, names, at } => {
+                let s = &self.bodies[self.host(*body, *at)?].solid;
+                s.verts[PointRef::find(s, names, *at)? as usize]
+            }
+            PointRef::Sketch(s, p) => {
+                let s = self.sketches.get(s).ok_or(Error::NoSketch)?;
+                s.frame.at(*s.sketch.points.get(p).ok_or(Error::NoPoint)?)
+            }
+            PointRef::Edge(e) => {
+                let (b, e) = self.edge(e)?;
+                let s = &self.bodies[b].solid;
+                let e = &s.edges()[e];
+                let p = s.edge_pts(e);
+                circle_of(&p, e.closed).map_or_else(|| along(&p, false, p.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() / 2.0).0, |c| c.0)
+            }
+            PointRef::Face(r) => {
+                let (b, f) = self.face(r)?;
+                let s = &self.bodies[b].solid;
+                match s.faces[f as usize].surf {
+                    Surf::Sphere { c, .. } | Surf::Torus { c, .. } => c,
+                    Surf::Cone { o, .. } => o,
+                    _ => s.face_point(f).ok_or(Error::NoFace)?.0,
+                }
+            }
+        })
+    }
     pub fn axis(&self, a: &AxisRef) -> Result<(V3, V3), Error> {
         Ok(match a {
             AxisRef::X => ([0.0; 3], [1.0, 0.0, 0.0]),
@@ -579,6 +878,21 @@ impl State {
             AxisRef::Z => ([0.0; 3], [0.0, 0.0, 1.0]),
             AxisRef::Free(o, d) if len(*d) > 1e-9 => (*o, unit(*d)),
             AxisRef::Free(..) => return Err(Error::NoAxis),
+            AxisRef::Points(p, q) => {
+                let (p, q) = (self.point(p)?, self.point(q)?);
+                if dist(p, q) < 1e-9 {
+                    return Err(Error::NoAxis);
+                }
+                (p, unit(sub(q, p)))
+            }
+            AxisRef::Planes(p, q) => {
+                let (f, g) = (self.plane(p)?, self.plane(q)?);
+                let d = cross(f.n(), g.n());
+                if len(d) < 1e-6 {
+                    return Err(Error::NoAxis);
+                }
+                (meet(&[(f.n(), dot(f.n(), f.o)), (g.n(), dot(g.n(), g.o))]), unit(d))
+            }
             AxisRef::Made(id) => *self.axes.get(id).ok_or(Error::NoAxis)?,
             AxisRef::Line(s, c) => {
                 let s = self.sketches.get(s).ok_or(Error::NoSketch)?;
@@ -890,20 +1204,7 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
         Kind::Sweep { sketch: s, profiles: p, path, curves, twist, op, targets } => {
             let (s, w) = (sketch(st, *s)?, sketch(st, *path)?);
             let regions = profiles(&s, p)?;
-            let ids: Vec<Id> = if curves.is_empty() { w.sketch.curves.iter().filter(|c| !c.1.aux).map(|c| *c.0).collect() } else { curves.clone() };
-            let (chain, closed) = w.sketch.path(&ids)?;
-            let mut pts: Vec<(V3, u32)> = vec![];
-            for (i, back) in &chain {
-                let mut t = w.sketch.trace(*i);
-                if *back {
-                    t.reverse();
-                }
-                // Der letzte Punkt eines Stücks ist der erste des nächsten.
-                if pts.last().is_some_and(|l| dist(l.0, w.frame.at(t[0])) < 1e-6) {
-                    pts.pop();
-                }
-                pts.extend(t.iter().map(|p| (w.frame.at(*p), *i)));
-            }
+            let (pts, closed) = way(&w, curves)?;
             let twist = twist.get(v)?;
             let list = regions.iter().map(|r| make::sweep_along(r, &s.frame, &pts, closed, twist, id)).collect::<Result<_, _>>()?;
             tool(st, list, *op, targets)
@@ -978,9 +1279,9 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             let host = st.bodies[b].id;
             tool(st, vec![t], Op::Cut, &[host])
         }
-        Kind::Fillet { edges, r } => {
+        Kind::Fillet { edges, r, r2 } => {
             let r = r.get(v)?;
-            on_edges(st, edges, Cut::Round(r), id)
+            on_edges(st, edges, match r2 { Some(q) => Cut::Vary(r, q.get(v)?), None => Cut::Round(r) }, id)
         }
         Kind::Chamfer { edges, a, b } => {
             let a = a.get(v)?;
@@ -1011,7 +1312,16 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
         Kind::PushPull { faces, d } => {
             let d = d.get(v)?;
             // Ebene Einzelflächen wachsen als Extrusion; das klappt auch, wenn Nachbarn schräg oder rund sind.
-            on_faces(st, faces, Shift::By(d))
+            for (b, l) in by_body(st, faces)? {
+                let s = st.bodies[b].solid.clone();
+                let flat = |f: u32| matches!(s.faces[f as usize].surf, Surf::Plane { .. });
+                let pieces = s.edges().iter().any(|e| e.faces.iter().any(|f| l.contains(f)) && e.smooth && e.faces.iter().all(|f| flat(*f)));
+                let shift = || shift_faces(&s, &|f| if l.contains(&f) { Shift::By(d) } else { Shift::Stay });
+                // Überholt eine ebene Fläche ihre Nachbarn, wächst sie als eigener Klotz weiter.
+                let r = if !l.iter().all(|f| flat(*f)) { shift() } else if pieces { pull(&s, &l, d, id) } else { shift().or_else(|e| pull(&s, &l, d, id).map_err(|_| e)) };
+                st.bodies[b].solid = Arc::new(r?);
+            }
+            Ok(())
         }
         Kind::Combine { target, tools, op, keep } => {
             let list = tools.iter().map(|t| st.body(*t).map(|b| b.solid.clone())).collect::<Result<Vec<_>, _>>()?;
@@ -1168,6 +1478,39 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
                     }
                     Frame::on(*a, n)
                 }
+                PlaneDef::Through(a, b, c) => {
+                    let (a, b, c) = (st.point(a)?, st.point(b)?, st.point(c)?);
+                    let n = cross(sub(b, a), sub(c, a));
+                    if len(n) < 1e-9 {
+                        return Err(Error::NoPlane);
+                    }
+                    Frame::on(a, n)
+                }
+                PlaneDef::Tangent(r, w) => {
+                    let (b, f) = st.face(r)?;
+                    let s = st.bodies[b].solid.faces[f as usize].surf;
+                    let (d, n) = s.dist(r.at).filter(|x| len(x.1) > 0.5).ok_or(Error::NotRound)?;
+                    let p = mad(r.at, n, -d);
+                    let g = Frame::on(p, n);
+                    match s.axis() {
+                        Some((o, a)) => {
+                            let m = Map::turn(o, a, w.get(v)?.to_radians());
+                            Frame { o: m.at(g.o), x: m.dir(g.x), y: m.dir(g.y) }
+                        }
+                        None => g,
+                    }
+                }
+                PlaneDef::Path { sketch: s, curves, at } => {
+                    let (pts, closed) = way(&*sketch(st, *s)?, curves)?;
+                    let p: Vec<V3> = pts.iter().map(|p| p.0).collect();
+                    let total: f64 = p.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() + if closed { dist(p[p.len() - 1], p[0]) } else { 0.0 };
+                    let t = at.get(v)?;
+                    if !(0.0..=100.0).contains(&t) {
+                        return Err(Error::Size);
+                    }
+                    let (o, d) = along(&p, closed, total * t / 100.0);
+                    Frame::on(o, d)
+                }
             };
             st.planes.insert(id, f);
             Ok(())
@@ -1231,7 +1574,395 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }
             Ok(())
         }
+        Kind::DeleteFace { faces } => {
+            for (b, l) in by_body(st, faces)? {
+                st.bodies[b].solid = Arc::new(faces::delete(&st.bodies[b].solid, &l)?);
+            }
+            Ok(())
+        }
+        Kind::SplitFace { faces, by, sketch: s } => {
+            for (b, l) in by_body(st, faces)? {
+                let solid = st.bodies[b].solid.clone();
+                let r = len(solid.bounds().size()) + 1.0;
+                let tool = match s {
+                    None => {
+                        let f = st.plane(by)?;
+                        let r = r + dist(f.o, solid.bounds().center());
+                        make::slab(&f, r, [0.0, r], Name { feat: id, part: 1, copy: 0 })
+                    }
+                    Some(s) => {
+                        let s = sketch(st, *s)?;
+                        let r = r + dist(s.frame.o, solid.bounds().center());
+                        let list = if s.regions.is_empty() { vec![halfplane(&s.sketch, r)?] } else { s.sketch.solid_regions() };
+                        let list = list.iter().map(|x| make::prism(x, &s.frame, [-r, r], 0.0, id).map(Arc::new)).collect::<Result<Vec<_>, _>>()?;
+                        unite(&list)?
+                    }
+                };
+                st.bodies[b].solid = Arc::new(faces::split(&solid, &l, &tool, id)?);
+            }
+            Ok(())
+        }
+        Kind::ReplaceFace { faces, by } => {
+            let f = st.plane(by)?;
+            for (b, l) in by_body(st, faces)? {
+                let s = st.bodies[b].solid.clone();
+                let shift = |i: u32| {
+                    if !l.contains(&i) {
+                        return Shift::Stay;
+                    }
+                    // Die neue Fläche schaut in dieselbe Richtung wie die alte.
+                    let out = s.face_point(i).map_or(1.0, |p| dot(p.1, f.n()));
+                    let n = mul(f.n(), if out < 0.0 { -1.0 } else { 1.0 });
+                    Shift::Onto { n, d: dot(n, f.o) }
+                };
+                let r = shift_faces(&s, &shift).or_else(|e| {
+                    let mut r = (*s).clone();
+                    for i in &l {
+                        let (p, n) = s.face_point(*i).ok_or(Error::NoFace)?;
+                        if dot(n, f.n()).abs() < 0.999_999 {
+                            return Err(e);
+                        }
+                        let k = FaceRef::to(BodyId::default(), &s, *i).ok_or(Error::NoFace)?.find(&r)?;
+                        r = pull(&r, &[k], -f.height(p) * dot(n, f.n()).signum(), id)?;
+                    }
+                    Ok(r)
+                })?;
+                st.bodies[b].solid = Arc::new(r);
+            }
+            Ok(())
+        }
+        Kind::Dome { faces, h } => {
+            let h = h.get(v)?;
+            for f in faces {
+                let (b, f) = st.face(f)?;
+                st.bodies[b].solid = Arc::new(faces::dome(&st.bodies[b].solid, f, h, id)?);
+            }
+            if faces.is_empty() { Err(Error::Pick) } else { Ok(()) }
+        }
+        Kind::Emboss { sketch: s, profiles: p, face, h } => {
+            let s = sketch(st, *s)?;
+            let (b, f) = st.face(face)?;
+            st.bodies[b].solid = Arc::new(faces::emboss(&st.bodies[b].solid, f, &profiles(&s, p)?, &s.frame, h.get(v)?, id)?);
+            Ok(())
+        }
+        Kind::Corner { at, a } => {
+            let a = a.get(v)?;
+            for p in at {
+                let PointRef::Corner { body, names, at } = p else { return Err(Error::Pick) };
+                let i = st.host(*body, *at)?;
+                let s = st.bodies[i].solid.clone();
+                let v = PointRef::find(&s, names, *at)?;
+                st.bodies[i].solid = Arc::new(faces::corner(&s, s.verts[v as usize], a, id)?);
+            }
+            if at.is_empty() { Err(Error::Pick) } else { Ok(()) }
+        }
+        Kind::Cells { bodies, at, join, keep } => {
+            let list = st.pick(bodies)?;
+            let solids: Vec<Arc<Solid>> = list.iter().map(|i| st.bodies[*i].solid.clone()).collect();
+            let mut all: Vec<Arc<Solid>> = joints::cells(&solids)?.into_iter().map(Arc::new).collect();
+            if !at.is_empty() {
+                all.retain(|c| at.iter().any(|p| parts::holds(c, *p)));
+            }
+            if all.is_empty() {
+                return Err(Error::Nothing);
+            }
+            if !keep {
+                let mut i = 0;
+                st.bodies.retain(|_| {
+                    i += 1;
+                    !list.contains(&(i - 1))
+                });
+            }
+            if *join {
+                all = vec![Arc::new(unite(&all)?)];
+            }
+            for s in all {
+                st.put(None, (*s).clone(), id, &mut count)?;
+            }
+            Ok(())
+        }
+        Kind::Hull { bodies, shape, gap, keep } => {
+            let list = st.pick(bodies)?;
+            let solids: Vec<Arc<Solid>> = list.iter().map(|i| st.bodies[*i].solid.clone()).collect();
+            let s = joints::wrap(&solids, *shape, gap.get(v)?, id)?;
+            if !keep {
+                let ids: Vec<BodyId> = list.iter().map(|i| st.bodies[*i].id).collect();
+                st.bodies.retain(|b| !ids.contains(&b.id));
+            }
+            st.put(None, s, id, &mut count)
+        }
+        Kind::Fingers { a, b, n, play } => {
+            if a == b {
+                return Err(Error::Pick);
+            }
+            let l = st.pick(&[*a, *b])?;
+            let [x, y] = joints::fingers(&st.bodies[l[0]].solid, &st.bodies[l[1]].solid, n.get(v)?.round().max(0.0) as usize, play.get(v)?, id)?;
+            st.put(Some(l[0]), x, id, &mut count)?;
+            st.put(Some(l[1]), y, id, &mut count)
+        }
+        Kind::Tabs { face, into, n, w, len, play } => {
+            let (i, f) = st.face(face)?;
+            let j = st.pick(&[*into])?[0];
+            if i == j {
+                return Err(Error::Pick);
+            }
+            let [x, y] = joints::tabs(&st.bodies[i].solid, f, &st.bodies[j].solid, n.get(v)?.round().max(0.0) as usize, [w.get(v)?, len.get(v)?], play.get(v)?, id)?;
+            st.bodies[i].solid = Arc::new(x);
+            st.put(Some(j), y, id, &mut count)
+        }
+        Kind::Dogbone { edges, d, side } => {
+            let d = d.get(v)?;
+            for (b, l) in edges_of(st, edges)? {
+                st.bodies[b].solid = Arc::new(joints::reliefs(&st.bodies[b].solid, &l, d, *side, id)?);
+            }
+            Ok(())
+        }
+        Kind::Boss { spots, d, h, hole, deep, draft, ribs, reach, flip, targets } => {
+            let (frame, at) = places(st, spots, v)?;
+            let b = Boss { d: d.get(v)?, h: h.get(v)?, hole: hole.get(v)?, deep: deep.get(v)?, draft: draft.get(v)?, ribs: ribs.get(v)?.round().max(0.0) as usize, reach: reach.get(v)? };
+            let list = at.iter().map(|p| b.solid(&upright(&frame, *p, 0.0, *flip), id)).collect::<Result<_, _>>()?;
+            tool(st, list, Op::Join, targets)
+        }
+        Kind::Lip { faces, w, h, play, groove, outside } => {
+            let (w, h, play) = (w.get(v)?, h.get(v)?, play.get(v)?);
+            for f in faces {
+                let (b, f) = st.face(f)?;
+                st.bodies[b].solid = Arc::new(joints::lip(&st.bodies[b].solid, f, w, h, play, *groove, *outside, id)?);
+            }
+            if faces.is_empty() { Err(Error::Pick) } else { Ok(()) }
+        }
+        Kind::Snap { spots, turn, w, t, len, hook, angle, flip, into, play, targets } => {
+            let (frame, at) = places(st, spots, v)?;
+            let (turn, play) = (turn.get(v)?, play.get(v)?);
+            let h = Snap { w: w.get(v)?, t: t.get(v)?, len: len.get(v)?, hook: hook.get(v)?, angle: angle.get(v)? };
+            let seats: Vec<Frame> = at.iter().map(|p| upright(&frame, *p, turn, *flip)).collect();
+            let list = seats.iter().map(|f| h.solid(f, id)).collect::<Result<_, _>>()?;
+            if !into.is_empty() {
+                let holes = seats.iter().map(|f| h.pocket(f, play, id).map(Arc::new)).collect::<Result<Vec<_>, _>>()?;
+                let holes = unite(&holes)?;
+                for i in st.pick(into)? {
+                    st.bodies[i].solid = Arc::new(boolean(&st.bodies[i].solid.clone(), &holes, Op::Cut)?);
+                }
+            }
+            // Ohne Angabe nicht mit dem Gegenstück verbinden.
+            let home: Vec<BodyId> = if targets.is_empty() && !into.is_empty() { st.bodies.iter().map(|b| b.id).filter(|b| !into.contains(b)).collect() } else { targets.clone() };
+            tool(st, list, Op::Join, &home)
+        }
+        Kind::Gear { on, at, turn, kind, m, z, width, angle, helix, double, bore, play, op, targets } => {
+            let f = seat(&st.plane(on)?, get3(at)?, turn.get(v)?);
+            let g = Gear { kind: *kind, m: m.get(v)?, z: whole(z.get(v)?), width: width.get(v)?, angle: angle.get(v)?, helix: helix.get(v)?, double: *double, bore: bore.get(v)?, play: play.get(v)? };
+            tool(st, vec![g.solid(&f, id)?], *op, targets)
+        }
+        Kind::Pulley { on, at, turn, belt, z, width, flange, bore, play, op, targets } => {
+            let f = seat(&st.plane(on)?, get3(at)?, turn.get(v)?);
+            let s = gears::pulley(&f, *belt, whole(z.get(v)?), width.get(v)?, flange.get(v)?, bore.get(v)?, play.get(v)?, id)?;
+            tool(st, vec![s], *op, targets)
+        }
+        Kind::Splined { on, at, turn, n, inner, outer, b, len, play, op, targets } => {
+            let f = seat(&st.plane(on)?, get3(at)?, turn.get(v)?);
+            let l = len.get(v)?;
+            let grow = if *op == Op::Cut { play.get(v)? / 2.0 } else { 0.0 };
+            // Beim Ausschneiden etwas über die Enden hinaus, damit keine Haut stehen bleibt.
+            let e = if *op == Op::Cut { 0.01 } else { 0.0 };
+            let s = gears::splined(&f, whole(n.get(v)?), inner.get(v)?, outer.get(v)?, b.get(v)?, [l.min(0.0) - e, l.max(0.0) + e], grow, id)?;
+            tool(st, vec![s], *op, targets)
+        }
+        Kind::MeshFix { bodies, crumbs, tol, smooth } => {
+            let (c, t, w) = (crumbs.get(v)?, tol.get(v)?, smooth.get(v)?);
+            for i in st.pick(bodies)? {
+                let mut s = (*st.bodies[i].solid).clone();
+                if c > 0.0 {
+                    s = scan::crumbs(&s, c)?;
+                }
+                if t > 0.0 {
+                    s = scan::decimate(&s, t)?;
+                }
+                if w > 0.0 {
+                    s = scan::recognize(&s, w, id)?;
+                }
+                st.bodies[i].solid = Arc::new(s);
+            }
+            if c > 0.0 || t > 0.0 || w > 0.0 { Ok(()) } else { Err(Error::Nothing) }
+        }
+        Kind::PatternPath { items, path, curves, n, gap, align } => {
+            let w = sketch(st, *path)?;
+            let (pts, closed) = way(&w, curves)?;
+            let n = n.get(v)?.round();
+            if !(2.0..=1000.0).contains(&n) {
+                return Err(Error::Count);
+            }
+            let p: Vec<V3> = pts.iter().map(|p| p.0).collect();
+            let total: f64 = p.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() + if closed { dist(p[p.len() - 1], p[0]) } else { 0.0 };
+            let step = match gap {
+                Some(g) => g.get(v)?,
+                None => total / if closed { n } else { n - 1.0 },
+            };
+            if step <= 1e-6 || step * (n - 1.0) > total + 1e-6 {
+                return Err(Error::Count);
+            }
+            let (o, d) = along(&p, closed, 0.0);
+            let up = w.frame.n();
+            let maps: Vec<Map> = (1..n as i32)
+                .map(|i| {
+                    let (q, e) = along(&p, closed, step * f64::from(i));
+                    let a = if *align { dot(cross(d, e), up).atan2(dot(d, e)) } else { 0.0 };
+                    Map::turn(o, up, a).then(&Map::shift(sub(q, o)))
+                })
+                .collect();
+            copies(st, items, &maps, false, id, &mut count)
+        }
+        Kind::PatternPoints { items, sketch: s } => {
+            let s = sketch(st, *s)?;
+            let p: Vec<V3> = hole_spots(&s.sketch).into_iter().map(|p| s.frame.at(p)).collect();
+            // Der Punkt, der dem Original am nächsten liegt, gehört ihm.
+            let mut b = Bounds::default();
+            items.steps.iter().filter_map(|i| st.tools.get(i)).for_each(|t| b.join(&t.1.bounds()));
+            items.bodies.iter().filter_map(|i| st.body(*i).ok()).for_each(|x| b.join(&x.solid.bounds()));
+            let c = s.frame.at(s.frame.to2(b.center()));
+            let k = (0..p.len()).min_by(|a, b| dist(p[*a], c).total_cmp(&dist(p[*b], c))).ok_or(Error::Empty)?;
+            let maps: Vec<Map> = (0..p.len()).filter(|i| *i != k).map(|i| Map::shift(sub(p[i], p[k]))).collect();
+            if maps.is_empty() || maps.len() > 2000 {
+                return Err(Error::Count);
+            }
+            copies(st, items, &maps, false, id, &mut count)
+        }
+        Kind::Grid { sketch: s, profiles: p, cell, size, wall, border, whole, depth, flip, targets } => {
+            let s = sketch(st, *s)?;
+            let n = mul(s.frame.n(), if *flip { 1.0 } else { -1.0 });
+            let sign = if *flip { 1.0 } else { -1.0 };
+            let h = match depth {
+                Some(d) => d.get(v)?,
+                None => st.reach(s.frame.o, n)[1] + 1.0,
+            };
+            if h <= 0.0 {
+                return Err(Error::ZeroHeight);
+            }
+            let (a, b) = (-0.02 * sign, h * sign);
+            let list = profiles(&s, p)?.iter().map(|r| joints::grid(r, &s.frame, [a.min(b), a.max(b)], *cell, size.get(v)?, wall.get(v)?, border.get(v)?, *whole, id)).collect::<Result<_, _>>()?;
+            tool(st, list, Op::Cut, targets)
+        }
+        Kind::Point { def } => {
+            let p = match def {
+                PointDef::At(p) => get3(p)?,
+                PointDef::On(p) => st.point(p)?,
+                PointDef::Meet(a, p) => {
+                    let ((o, d), f) = (st.axis(a)?, st.plane(p)?);
+                    let k = dot(d, f.n());
+                    if k.abs() < 1e-9 {
+                        return Err(Error::NoPoint);
+                    }
+                    mad(o, d, -f.height(o) / k)
+                }
+            };
+            st.points.insert(id, p);
+            Ok(())
+        }
     }
+}
+/// Zählwert aus einem Feld.
+fn whole(n: f64) -> usize {
+    n.round().clamp(0.0, 1e6) as usize
+}
+/// Aufrecht auf der Ebene stehend, um die Normale gedreht.
+fn upright(f: &Frame, p: V2, turn: f64, flip: bool) -> Frame {
+    let g = Frame { o: f.at(p), ..*f };
+    let g = if flip { Frame { y: mul(g.y, -1.0), ..g } } else { g };
+    seat(&g, [0.0; 3], turn)
+}
+/// Punkte eines Wegs aus einer Skizze mit der Kurve, aus der sie stammen, und ob er geschlossen ist.
+fn way(w: &Placed, curves: &[Id]) -> Result<(Vec<(V3, u32)>, bool), Error> {
+    let (chain, closed) = w.sketch.path(&lines(&w.sketch, curves))?;
+    let mut pts: Vec<(V3, u32)> = vec![];
+    for (i, back) in &chain {
+        let mut t = w.sketch.trace(*i);
+        if *back {
+            t.reverse();
+        }
+        // Der letzte Punkt eines Stücks ist der erste des nächsten.
+        if pts.last().is_some_and(|l| dist(l.0, w.frame.at(t[0])) < 1e-6) {
+            pts.pop();
+        }
+        pts.extend(t.iter().map(|p| (w.frame.at(*p), *i)));
+    }
+    if closed && pts.len() > 2 && dist(pts[0].0, pts[pts.len() - 1].0) < 1e-6 {
+        pts.pop();
+    }
+    Ok((pts, closed))
+}
+/// Stelle und Richtung nach `s` Millimetern auf einem Linienzug.
+fn along(p: &[V3], closed: bool, s: f64) -> (V3, V3) {
+    let n = p.len();
+    let count = if closed { n } else { n - 1 };
+    let mut left = s;
+    for i in 0..count {
+        let (a, b) = (p[i], p[(i + 1) % n]);
+        let l = dist(a, b);
+        if left <= l + 1e-9 || i + 1 == count {
+            // Richtung zwischen den Nachbarn weich überblendet, damit Bögen nicht springen.
+            let d = |k: isize| {
+                let k = if closed { k.rem_euclid(n as isize) } else { k.clamp(0, count as isize - 1) } as usize;
+                unit(sub(p[(k + 1) % n], p[k]))
+            };
+            let (i, t) = (i as isize, (left / l.max(1e-12)).clamp(0.0, 1.0));
+            let soft = |x: V3, y: V3| if dot(x, y) > 0.9 { unit(add(x, y)) } else { d(i) };
+            return (lerp(a, b, t), unit(lerp(soft(d(i - 1), d(i)), soft(d(i), d(i + 1)), t)));
+        }
+        left -= l;
+    }
+    (p[0], [0.0; 3])
+}
+/// Alles links eines offenen Linienzugs, der an beiden Enden gerade verlängert ist.
+fn halfplane(s: &Sketch, far: f64) -> Result<Region, Error> {
+    let (chain, closed) = s.path(&lines(s, &[]))?;
+    if closed {
+        return Err(Error::NoProfile);
+    }
+    let mut p: Vec<V2> = vec![];
+    for (i, back) in chain {
+        let mut t = s.trace(i);
+        if back {
+            t.reverse();
+        }
+        if p.last().is_some_and(|l| dist2(*l, t[0]) < 1e-6) {
+            p.pop();
+        }
+        p.extend(t);
+    }
+    let n = p.len();
+    if n < 2 {
+        return Err(Error::Empty);
+    }
+    let (a, b) = (unit2(sub2(p[0], p[1])), unit2(sub2(p[n - 1], p[n - 2])));
+    p[0] = add2(p[0], mul2(a, far));
+    p[n - 1] = add2(p[n - 1], mul2(b, far));
+    let side = perp(unit2(sub2(p[n - 1], p[0])));
+    let (e, f) = (add2(p[n - 1], mul2(side, far)), add2(p[0], mul2(side, far)));
+    p.extend([e, f]);
+    Ok(Region::new(Loop::polygon(p), vec![]))
+}
+/// Gewählte Flächen je Körper.
+fn by_body(st: &State, faces: &[FaceRef]) -> Result<BTreeMap<usize, Vec<u32>>, Error> {
+    let mut by: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+    for f in faces {
+        let (b, f) = st.face(f)?;
+        let l = by.entry(b).or_default();
+        if !l.contains(&f) {
+            l.push(f);
+        }
+    }
+    if by.is_empty() { Err(Error::Pick) } else { Ok(by) }
+}
+/// Gewählte Kanten je Körper.
+fn edges_of(st: &State, edges: &[EdgeRef]) -> Result<BTreeMap<usize, Vec<usize>>, Error> {
+    let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for e in edges {
+        let (b, e) = st.edge(e)?;
+        let l = by.entry(b).or_default();
+        if !l.contains(&e) {
+            l.push(e);
+        }
+    }
+    if by.is_empty() { Err(Error::Pick) } else { Ok(by) }
 }
 /// Gewählte Kurven, ohne Angabe alle außer Hilfslinien.
 fn lines(s: &Sketch, ids: &[Id]) -> Vec<Id> {
@@ -1249,17 +1980,13 @@ fn places(st: &State, spots: &Spots, v: &Vars) -> Result<(Frame, Vec<V2>), Error
     if at.is_empty() { Err(Error::Empty) } else { Ok((f, at)) }
 }
 fn on_edges(st: &mut State, edges: &[EdgeRef], cut: Cut, id: u32) -> Result<(), Error> {
-    let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for e in edges {
-        let (b, e) = st.edge(e)?;
-        let l = by.entry(b).or_default();
-        if !l.contains(&e) {
-            l.push(e);
-        }
-    }
-    if by.is_empty() {
-        return Err(Error::Pick);
-    }
+    let by = edges_of(st, edges)?;
+    let mid = |b: usize, e: usize| {
+        let s = &st.bodies[b].solid;
+        EdgeRef::to(BodyId::default(), s, &s.edges()[e]).at
+    };
+    let at = by.iter().flat_map(|(b, l)| l.iter().map(|e| mid(*b, *e))).collect();
+    st.trims.insert(id, (at, cut));
     for (b, l) in by {
         st.bodies[b].solid = Arc::new(blend(&st.bodies[b].solid, &l, cut, id)?);
     }
@@ -1284,7 +2011,9 @@ fn copies(st: &mut State, items: &Items, maps: &[Map], join: bool, id: u32, coun
     if items.steps.is_empty() && items.bodies.is_empty() {
         return Err(Error::Pick);
     }
-    for s in &items.steps {
+    // Verrundungen erst, wenn alle Kopien stehen.
+    let (trims, steps): (Vec<u32>, Vec<u32>) = items.steps.iter().partition(|s| st.trims.contains_key(s));
+    for s in &steps {
         let (op, t) = st.tools.get(s).cloned().ok_or(Error::Pick)?;
         let list: Vec<Arc<Solid>> = maps.iter().enumerate().map(|(i, m)| Arc::new(t.mapped(m, copied(i as u32 + 1)))).collect();
         if op == Op::New {
@@ -1293,6 +2022,27 @@ fn copies(st: &mut State, items: &Items, maps: &[Map], join: bool, id: u32, coun
             }
         } else {
             st.apply(&Arc::new(unite(&list)?), op, &[], id, count)?;
+        }
+    }
+    for s in trims {
+        let (at, cut) = st.trims[&s].clone();
+        let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let wanted: Vec<V3> = maps.iter().flat_map(|m| at.iter().map(|p| m.at(*p)).collect::<Vec<_>>()).collect();
+        for p in wanted {
+            let near = |(b, x): (usize, &Body)| x.solid.edges().iter().enumerate().map(|(i, e)| (x.solid.edge_dist(e, p), b, i)).min_by(|a, b| a.0.total_cmp(&b.0));
+            // Kopien neben dem Körper haben dort keine Kante.
+            if let Some((_, b, e)) = st.bodies.iter().enumerate().filter_map(near).min_by(|a, b| a.0.total_cmp(&b.0)).filter(|x| x.0 < 0.05) {
+                let l = by.entry(b).or_default();
+                if !l.contains(&e) {
+                    l.push(e);
+                }
+            }
+        }
+        if by.is_empty() {
+            return Err(Error::NoEdge);
+        }
+        for (b, l) in by {
+            st.bodies[b].solid = Arc::new(blend(&st.bodies[b].solid, &l, cut, id)?);
         }
     }
     if items.bodies.is_empty() {
@@ -1535,7 +2285,18 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             AxisRef::Made(i) | AxisRef::Line(i, _) => v.push(*i),
             AxisRef::Face(f) => v.push(f.body.0),
             AxisRef::Edge(f) => v.push(f.body.0),
+            AxisRef::Points(p, q) => [p, q].into_iter().for_each(|p| point(p, v)),
+            AxisRef::Planes(p, q) => [p, q].into_iter().for_each(|p| plane(p, v)),
             _ => {}
+        }
+    }
+    fn point(p: &PointRef, v: &mut Vec<u32>) {
+        match p {
+            PointRef::Made(i) | PointRef::Sketch(i, _) => v.push(*i),
+            PointRef::Corner { body, .. } => v.push(body.0),
+            PointRef::Edge(e) => v.push(e.body.0),
+            PointRef::Face(f) => v.push(f.body.0),
+            PointRef::Origin | PointRef::Free(_) => {}
         }
     }
     let ids = |b: &[BodyId], v: &mut Vec<u32>| v.extend(b.iter().map(|b| b.0));
@@ -1564,11 +2325,14 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             v.extend(sections.iter().map(|s| s.0));
             ids(targets, &mut v);
         }
-        Kind::Primitive { on, targets, .. } | Kind::Coil { on, targets, .. } => {
+        Kind::Primitive { on, targets, .. } | Kind::Coil { on, targets, .. } | Kind::Gear { on, targets, .. } | Kind::Pulley { on, targets, .. } | Kind::Splined { on, targets, .. } => {
             plane(on, &mut v);
             ids(targets, &mut v);
         }
-        Kind::Hole { spots, targets, .. } | Kind::Part { spots, targets, .. } => {
+        Kind::Hole { spots, targets, .. } | Kind::Part { spots, targets, .. } | Kind::Boss { spots, targets, .. } | Kind::Snap { spots, targets, .. } => {
+            if let Kind::Snap { into, .. } = k {
+                ids(into, &mut v);
+            }
             match spots {
                 Spots::Sketch { sketch, .. } => v.push(*sketch),
                 Spots::On { plane: p, .. } => plane(p, &mut v),
@@ -1580,7 +2344,7 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             ids(targets, &mut v);
         }
         Kind::Thread { face, .. } | Kind::LayFlat { face, .. } => v.push(face.body.0),
-        Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. } => v.extend(edges.iter().map(|e| e.body.0)),
+        Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. } | Kind::Dogbone { edges, .. } => v.extend(edges.iter().map(|e| e.body.0)),
         Kind::Shell { body, open, .. } => {
             v.push(body.0);
             v.extend(open.iter().map(|f| f.body.0));
@@ -1589,7 +2353,40 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             v.extend(faces.iter().map(|f| f.body.0));
             plane(p, &mut v);
         }
-        Kind::PushPull { faces, .. } => v.extend(faces.iter().map(|f| f.body.0)),
+        Kind::PushPull { faces, .. } | Kind::DeleteFace { faces } | Kind::Dome { faces, .. } | Kind::Lip { faces, .. } => v.extend(faces.iter().map(|f| f.body.0)),
+        Kind::SplitFace { faces, by, sketch } => {
+            v.extend(faces.iter().map(|f| f.body.0));
+            match sketch {
+                Some(s) => v.push(*s),
+                None => plane(by, &mut v),
+            }
+        }
+        Kind::ReplaceFace { faces, by } => {
+            v.extend(faces.iter().map(|f| f.body.0));
+            plane(by, &mut v);
+        }
+        Kind::Emboss { sketch, face, .. } => v.extend([*sketch, face.body.0]),
+        Kind::Corner { at, .. } => at.iter().for_each(|p| point(p, &mut v)),
+        Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::MeshFix { bodies, .. } => ids(bodies, &mut v),
+        Kind::Fingers { a, b, .. } => ids(&[*a, *b], &mut v),
+        Kind::Tabs { face, into, .. } => v.extend([face.body.0, into.0]),
+        Kind::PatternPath { items, path: s, .. } | Kind::PatternPoints { items, sketch: s } => {
+            ids(&items.bodies, &mut v);
+            v.extend(&items.steps);
+            v.push(*s);
+        }
+        Kind::Grid { sketch, targets, .. } => {
+            v.push(*sketch);
+            ids(targets, &mut v);
+        }
+        Kind::Point { def } => match def {
+            PointDef::At(_) => {}
+            PointDef::On(p) => point(p, &mut v),
+            PointDef::Meet(a, p) => {
+                axis(a, &mut v);
+                plane(p, &mut v);
+            }
+        },
         Kind::Combine { target, tools, .. } => {
             v.push(target.0);
             ids(tools, &mut v);
@@ -1632,6 +2429,9 @@ pub fn uses(k: &Kind) -> Vec<u32> {
                 plane(q, &mut v);
             }
             PlaneDef::Points(..) => {}
+            PlaneDef::Through(a, b, c) => [a, b, c].into_iter().for_each(|p| point(p, &mut v)),
+            PlaneDef::Tangent(f, _) => v.push(f.body.0),
+            PlaneDef::Path { sketch, .. } => v.push(*sketch),
         },
         Kind::Axis { def } => axis(def, &mut v),
         Kind::Relief { on, .. } | Kind::Canvas { on, .. } => plane(on, &mut v),
@@ -1675,7 +2475,7 @@ mod tests {
         let st = d.state();
         let body = &st.bodies[0];
         let edges: Vec<EdgeRef> = body.solid.edges().iter().filter(|e| { let p = body.solid.edge_pts(e); (p[0][2] - p[1][2]).abs() > 1.0 }).map(|e| EdgeRef::to(body.id, &body.solid, e)).collect();
-        d.add("", Kind::Fillet { edges, r: "3".into() }).unwrap();
+        d.add("", Kind::Fillet { edges, r: "3".into(), r2: None }).unwrap();
         json(&mut d, r#"{"type":"shell","open":[{"at":[20,10,15]}],"t":"wand"}"#);
         json(&mut d, r#"{"type":"hole","spots":{"on":{"plane":{"face":{"at":[20,10,2]}},"at":[["breite/2","breite/4"]]}},"d":"5"}"#);
         let area = |a: f64, b: f64, r: f64| a * b - (4.0 - PI) * r * r;
@@ -1746,6 +2546,112 @@ mod tests {
         let st = d.state();
         assert_eq!(st.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), [BodyId(1, 0), BodyId(p, 1000), BodyId(p, 1001)]);
         assert!(d.errors.iter().all(Option::is_none));
+    }
+    fn ok(d: &Design) {
+        assert!(d.errors.iter().all(Option::is_none), "{:?}", d.errors);
+        for b in &d.state().bodies {
+            b.solid.check().unwrap();
+        }
+    }
+    #[test]
+    fn patterns_repeat_roundings_and_follow_paths() {
+        let mut d = Design::default();
+        json(&mut d, r#"{"type":"primitive","shape":"box","size":[100,60,5]}"#);
+        let p = json(&mut d, r#"{"type":"primitive","shape":"cylinder","on":{"face":{"at":[0,0,5]}},"at":[-40,0,0],"size":[10,8,0],"op":"join"}"#);
+        let f = json(&mut d, r#"{"type":"fillet","edges":[{"at":[-35,0,13]}],"r":1}"#);
+        let one = vol(&d) - 30000.0;
+        json(&mut d, &format!(r#"{{"type":"pattern_rect","items":{{"steps":[{p},{f}]}},"a":"x","n":4,"gap":20}}"#));
+        near(vol(&d) - 30000.0, one * 4.0, 1e-6);
+        ok(&d);
+        let path = json(&mut d, r#"{"type":"sketch","sketch":{"on":"xy","points":{"10":[-40,-25],"11":[40,-25],"12":[40,0]},"curves":{"13":{"line":{"a":10,"b":11},"aux":false},"14":{"line":{"a":11,"b":12},"aux":false}},"next":20}}"#);
+        let b = json(&mut d, r#"{"type":"primitive","shape":"box","at":[-40,-25,20],"size":[4,2,2]}"#);
+        json(&mut d, &format!(r#"{{"type":"pattern_path","items":{{"bodies":[[{b},0]]}},"path":{path},"n":8,"align":true}}"#));
+        let st = d.state();
+        assert_eq!(st.bodies.len(), 9);
+        let last = st.bodies[8].solid.bounds();
+        assert!(dist(last.center(), [40.0, 0.0, 21.0]) < 1e-6 && (last.size()[1] - 4.0).abs() < 1e-6, "{last:?}");
+        let dots = json(&mut d, r#"{"type":"sketch","sketch":{"on":"xy","points":{"10":[-40,-25],"11":[0,40],"12":[20,40]},"curves":{},"next":20}}"#);
+        json(&mut d, &format!(r#"{{"type":"pattern_points","items":{{"bodies":[[{b},0]]}},"sketch":{dots}}}"#));
+        assert_eq!(d.state().bodies.len(), 11);
+        assert!(dist(d.state().bodies[10].solid.bounds().center(), [20.0, 40.0, 21.0]) < 1e-6);
+        ok(&d);
+    }
+    #[test]
+    fn single_faces() {
+        let mut d = Design::default();
+        json(&mut d, r#"{"type":"primitive","shape":"box","size":[40,30,10]}"#);
+        json(&mut d, r#"{"type":"hole","spots":{"on":{"plane":{"face":{"at":[0,0,10]}},"at":[[10,0]]}},"d":6}"#);
+        json(&mut d, r#"{"type":"delete_face","faces":[{"at":[13,0,5]}]}"#);
+        near(vol(&d), 12000.0, 1e-9);
+        // Eine offene Linie teilt die Deckfläche, danach lässt sich eine Hälfte allein ziehen.
+        let s = json(&mut d, r#"{"type":"sketch","sketch":{"on":"xy","points":{"10":[-5,-3],"11":[-5,8]},"curves":{"13":{"line":{"a":10,"b":11},"aux":false}},"next":20}}"#);
+        json(&mut d, &format!(r#"{{"type":"split_face","faces":[{{"at":[0,0,10]}}],"sketch":{s}}}"#));
+        json(&mut d, r#"{"type":"push_pull","faces":[{"at":[-12,0,10]}],"d":5}"#);
+        near(vol(&d), 12000.0 + 15.0 * 30.0 * 5.0, 1e-9);
+        let pl = json(&mut d, r#"{"type":"plane","def":{"offset":["xy",20]}}"#);
+        json(&mut d, &format!(r#"{{"type":"replace_face","faces":[{{"at":[10,0,10]}}],"by":{{"made":{pl}}}}}"#));
+        near(vol(&d), 450.0 * 15.0 + 750.0 * 20.0, 1e-9);
+        json(&mut d, r#"{"type":"corner","at":[{"corner":{"at":[20,15,20]}}],"a":3}"#);
+        near(vol(&d), 450.0 * 15.0 + 750.0 * 20.0 - 4.5, 1e-9);
+        json(&mut d, r#"{"type":"dome","faces":[{"at":[-12,0,15]}],"h":3}"#);
+        ok(&d);
+    }
+    #[test]
+    fn points_axes_and_planes() {
+        let mut d = Design::default();
+        json(&mut d, r#"{"type":"primitive","shape":"box","size":[40,30,10]}"#);
+        let p = json(&mut d, r#"{"type":"point","def":{"at":[0,0,30]}}"#);
+        let a = json(&mut d, &format!(r#"{{"type":"axis","def":{{"points":["origin",{{"made":{p}}}]}}}}"#));
+        assert_eq!(d.state().axes[&a], ([0.0; 3], [0.0, 0.0, 1.0]));
+        let x = json(&mut d, r#"{"type":"axis","def":{"planes":["xy","xz"]}}"#);
+        near(d.state().axes[&x].1[0].abs(), 1.0, 1e-12);
+        let m = json(&mut d, &format!(r#"{{"type":"point","def":{{"meet":[{{"made":{a}}},{{"face":{{"at":[0,0,10]}}}}]}}}}"#));
+        assert_eq!(d.state().points[&m], [0.0, 0.0, 10.0]);
+        let t = json(&mut d, r#"{"type":"plane","def":{"through":[{"corner":{"at":[20,15,10]}},{"corner":{"at":[-20,15,10]}},{"edge":{"at":[0,-15,0]}}]}}"#);
+        let f = d.state().planes[&t];
+        near(f.height([0.0, -15.0, 0.0]), 0.0, 1e-9);
+        json(&mut d, r#"{"type":"primitive","shape":"cylinder","at":[60,0,0],"size":[20,10,0]}"#);
+        let t = json(&mut d, r#"{"type":"plane","def":{"tangent":[{"at":[70,0,5]},90]}}"#);
+        let f = d.state().planes[&t];
+        assert!(dist(f.o, [60.0, 10.0, 5.0]) < 1e-9 && dist(f.n(), [0.0, 1.0, 0.0]) < 1e-9, "{f:?}");
+        let s = json(&mut d, r#"{"type":"sketch","sketch":{"on":"xy","points":{"10":[0,0],"11":[40,0]},"curves":{"13":{"line":{"a":10,"b":11},"aux":false}},"next":20}}"#);
+        let t = json(&mut d, &format!(r#"{{"type":"plane","def":{{"path":{{"sketch":{s},"at":25}}}}}}"#));
+        assert!(dist(d.state().planes[&t].o, [10.0, 0.0, 0.0]) < 1e-9);
+        ok(&d);
+        assert_eq!(uses(&d.model.step(a).unwrap().kind), vec![p]);
+    }
+    #[test]
+    fn joints_machine_parts_and_grids() {
+        let mut d = Design::default();
+        json(&mut d, r#"{"type":"primitive","shape":"box","size":[100,60,5]}"#);
+        json(&mut d, r#"{"type":"primitive","shape":"box","at":[47.5,0,0],"size":[5,60,50]}"#);
+        json(&mut d, r#"{"type":"fingers","a":[1,0],"b":[2,0],"n":5,"play":0.1}"#);
+        json(&mut d, r#"{"type":"primitive","shape":"box","at":[0,0,5],"size":[60,5,30]}"#);
+        json(&mut d, r#"{"type":"tabs","face":{"body":[4,0],"at":[0,0,5]},"into":[1,0],"n":2,"w":8,"play":0.2}"#);
+        assert_eq!(d.state().bodies.len(), 3);
+        near(d.state().body(BodyId(4, 0)).unwrap().solid.bounds().min[2], 0.0, 1e-9);
+        let s = json(&mut d, r#"{"type":"sketch","sketch":{"on":{"face":{"body":[4,0],"at":[-25,-2.5,20]}},"points":{},"curves":{},"next":3}}"#);
+        d.edit("", |m| if let Kind::Sketch { sketch } = &mut m.step_mut(s).unwrap().kind { sketch.add_rect([-25.0, 10.0], [25.0, 30.0]); });
+        let v = vol(&d);
+        json(&mut d, &format!(r#"{{"type":"grid","sketch":{s},"size":6,"wall":1.2,"border":1,"depth":5,"targets":[[4,0]]}}"#));
+        assert!(vol(&d) < v - 1000.0);
+        json(&mut d, r#"{"type":"boss","spots":{"on":{"plane":{"face":{"body":[1,0],"at":[-40,20,5]}},"at":[[-30,20],[-30,-20]]}},"d":7,"h":8,"hole":2.5,"ribs":4,"reach":3}"#);
+        json(&mut d, r#"{"type":"snap","spots":{"on":{"plane":{"face":{"body":[1,0],"at":[-40,0,5]}},"at":[[-45,0]]}},"w":6,"t":1.5,"len":10,"hook":1,"angle":30}"#);
+        json(&mut d, r#"{"type":"gear","at":[0,0,60],"m":1,"z":20,"width":5,"bore":5,"helix":15}"#);
+        json(&mut d, r#"{"type":"pulley","at":[40,0,60],"z":20,"width":7,"flange":1,"bore":5}"#);
+        json(&mut d, r#"{"type":"splined","at":[80,0,60],"n":6,"inner":11,"outer":14,"b":3,"len":20}"#);
+        json(&mut d, r#"{"type":"hull","bodies":[[1,0]],"shape":"box","gap":2,"keep":true}"#);
+        json(&mut d, r#"{"type":"mesh_fix","bodies":[[1,0]],"tol":0.01}"#);
+        ok(&d);
+        let mut d = Design::default();
+        json(&mut d, r#"{"type":"primitive","shape":"box","size":[20,20,20]}"#);
+        json(&mut d, r#"{"type":"primitive","shape":"box","at":[10,0,0],"size":[20,20,20]}"#);
+        json(&mut d, r#"{"type":"cells","at":[[5,0,10],[15,0,10]],"join":true}"#);
+        near(vol(&d), 8000.0, 1e-9);
+        assert_eq!(d.state().bodies.len(), 1);
+        for s in &d.model.steps {
+            assert_eq!(serde_json::to_value(&s.kind).unwrap()["type"], Kind::NAMES[s.kind.index()].0);
+        }
     }
     #[test]
     fn sweeps_threads_planes() {

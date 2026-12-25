@@ -125,7 +125,7 @@ fn join(list: Vec<Solid>) -> Result<Solid, Error> {
     unite(&list.into_iter().map(Arc::new).collect::<Vec<_>>())
 }
 /// Flächen eines Teils einem eigenen Nummernkreis zuordnen, damit Verweise eindeutig bleiben.
-fn block(mut s: Solid, k: u32) -> Solid {
+pub(crate) fn block(mut s: Solid, k: u32) -> Solid {
     s.faces.iter_mut().for_each(|f| f.name.part += k << 16);
     s
 }

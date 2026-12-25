@@ -26,7 +26,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
 - Teilebibliothek mit Schrauben, Muttern und Lagern samt passender Bohrung
 - Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht, Vorschlag für die Ausrichtung
-- Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker, liest STL, 3MF, OBJ, SVG und DXF
+- Fertige Bausteine: Zahnräder, Riemenscheiben, Schraubdome, Schnapphaken, Fingerzinken und Wabengitter
+- Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker und STEP für CAD-Programme, liest STEP, STL, 3MF, OBJ, SVG und DXF
 - Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
 
 ## In beiden Bereichen

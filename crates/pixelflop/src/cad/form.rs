@@ -9,11 +9,13 @@ use crate::theme::{semibold, tk};
 use crate::widgets::{choice, hint, icon_button, primary};
 use eframe::egui::*;
 use pixelflop_cad::expr::{Num, Vars, show};
+use pixelflop_cad::gears::{Belt, GearKind, SPLINES, THREADS};
+use pixelflop_cad::joints::{Cell, Wrap};
 use pixelflop_cad::make::{Prim, Wire};
 use pixelflop_cad::math::*;
-use pixelflop_cad::model::{Extent, HoleKind, Items, Kind, Model, Pins, PlaneDef, Spots, State, Thin};
+use pixelflop_cad::model::{Extent, HoleKind, Items, Kind, Model, Pins, PlaneDef, PointDef, Spots, State, Thin};
 use pixelflop_cad::parts::{METRIC, PinKind, Pose, Stock, metric};
-use pixelflop_cad::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef};
+use pixelflop_cad::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef, PointRef};
 use pixelflop_cad::region::RegionRef;
 use pixelflop_cad::solid::{Op, Surf};
 use pixelflop_cad::Error;
@@ -34,6 +36,12 @@ pub enum Want {
     Path,
     /// Stelle auf einer Fläche oder eine Skizze mit Punkten.
     Spot,
+    /// Skizze mit Punkten.
+    Dots,
+    /// Ecke, Kantenmitte, Kugelmitte, Skizzenpunkt oder Konstruktionspunkt.
+    Point,
+    /// Ecke eines Körpers.
+    Corner,
 }
 /// Auswahlzeile eines Schritts.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,10 +49,15 @@ pub enum Part {
     Main,
     To,
     Targets,
+    /// Gegenstück.
+    Into,
     Axis,
     Axis2,
     Plane,
     Plane2,
+    Point,
+    Point2,
+    Point3,
 }
 
 pub struct Form {
@@ -62,6 +75,13 @@ pub struct Form {
     pub grab: Option<(usize, f64, f64)>,
     /// Vorschläge für die Lage auf dem Druckbett.
     pub poses: Vec<Pose>,
+    /// Gefundene Zellen: ein Punkt darin und das Volumen.
+    pub cells: Vec<(V3, f64)>,
+}
+impl Form {
+    pub fn new(id: u32, fresh: bool, kind: Kind, part: Part, auto: bool, old: Model) -> Self {
+        Self { id, fresh, kind, part, auto, old, stale: true, focus: true, grab: None, poses: vec![], cells: vec![] }
+    }
 }
 
 /// Ziehbarer Pfeil: Fußpunkt bei Wert 0, Richtung und Wert.
@@ -85,12 +105,24 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
         Kind::Revolve { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::Axis, t("Achse", "Axis"), Want::Axis)],
         Kind::Sweep { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::Axis, t("Weg", "Path"), Want::Path)],
         Kind::Loft { .. } => vec![(Part::Main, t("Profile der Reihe nach", "Profiles in order"), Want::Profile)],
-        Kind::Primitive { .. } | Kind::Coil { .. } | Kind::Relief { .. } | Kind::Canvas { .. } => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
+        Kind::Primitive { .. } | Kind::Coil { .. } | Kind::Relief { .. } | Kind::Canvas { .. } | Kind::Gear { .. } | Kind::Pulley { .. } | Kind::Splined { .. } => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
         Kind::Hole { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot)],
-        Kind::Part { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
+        Kind::Part { .. } | Kind::Boss { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Rib { .. } => vec![(Part::Main, t("Linien", "Lines"), Want::Path), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Thread { .. } => vec![(Part::Main, t("Runde Fläche", "Round face"), Want::Round)],
-        Kind::Fillet { .. } | Kind::Chamfer { .. } => vec![(Part::Main, t("Kanten", "Edges"), Want::Edge)],
+        Kind::Snap { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot), (Part::Into, t("Gegenstück", "Counterpart"), Want::Body), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
+        Kind::Grid { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
+        Kind::Emboss { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::To, t("Fläche", "Face"), Want::Face)],
+        Kind::DeleteFace { .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Face)],
+        Kind::SplitFace { sketch: None, .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Face), (Part::Plane, t("Trennebene", "Cutting plane"), Want::Plane)],
+        Kind::SplitFace { .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Face), (Part::Axis, t("Skizze", "Sketch"), Want::Path)],
+        Kind::ReplaceFace { .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Face), (Part::Plane, t("Neue Lage", "New position"), Want::Plane)],
+        Kind::Dome { .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Flat)],
+        Kind::Lip { .. } => vec![(Part::Main, t("Rand", "Rim"), Want::Flat)],
+        Kind::Corner { .. } => vec![(Part::Main, t("Ecken", "Corners"), Want::Corner)],
+        Kind::Fingers { .. } => vec![(Part::Main, t("Erste Platte", "First panel"), Want::Body), (Part::Into, t("Zweite Platte", "Second panel"), Want::Body)],
+        Kind::Tabs { .. } => vec![(Part::Main, t("Stirnfläche", "End face"), Want::Flat), (Part::Into, t("Gegenstück", "Counterpart"), Want::Body)],
+        Kind::Fillet { .. } | Kind::Chamfer { .. } | Kind::Dogbone { .. } => vec![(Part::Main, t("Kanten", "Edges"), Want::Edge)],
         Kind::Shell { .. } => vec![(Part::Main, t("Offene Flächen", "Open faces"), Want::Face)],
         Kind::Draft { .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Flat), (Part::Plane, t("Feste Ebene", "Fixed plane"), Want::Plane)],
         Kind::PushPull { .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Face)],
@@ -98,7 +130,7 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
         Kind::Split { .. } => vec![(Part::Main, bodies, Want::Body), (Part::Plane, t("Trennebene", "Cutting plane"), Want::Plane)],
         Kind::Move { .. } => vec![(Part::Main, bodies, Want::Body), (Part::Axis, t("Drehachse", "Rotation axis"), Want::Axis)],
         Kind::LayFlat { .. } => vec![(Part::Main, t("Fläche nach unten", "Face to put down"), Want::Flat)],
-        Kind::Scale { .. } | Kind::Remove { .. } => vec![(Part::Main, bodies, Want::Body)],
+        Kind::Scale { .. } | Kind::Remove { .. } | Kind::Cells { .. } | Kind::Hull { .. } | Kind::MeshFix { .. } => vec![(Part::Main, bodies, Want::Body)],
         Kind::Mirror { .. } => vec![(Part::Main, t("Körper oder Schritte", "Bodies or steps"), Want::Item), (Part::Plane, t("Spiegelebene", "Mirror plane"), Want::Plane)],
         Kind::PatternRect { b, .. } => {
             let mut v = vec![(Part::Main, t("Körper oder Schritte", "Bodies or steps"), Want::Item), (Part::Axis, t("Richtung", "Direction"), Want::Axis)];
@@ -108,11 +140,23 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
             v
         }
         Kind::PatternCirc { .. } => vec![(Part::Main, t("Körper oder Schritte", "Bodies or steps"), Want::Item), (Part::Axis, t("Achse", "Axis"), Want::Axis)],
+        Kind::PatternPath { .. } => vec![(Part::Main, t("Körper oder Schritte", "Bodies or steps"), Want::Item), (Part::Axis, t("Weg", "Path"), Want::Path)],
+        Kind::PatternPoints { .. } => vec![(Part::Main, t("Körper oder Schritte", "Bodies or steps"), Want::Item), (Part::Axis, t("Skizze mit Punkten", "Sketch with points"), Want::Dots)],
         Kind::Plane { def } => match def {
             PlaneDef::Offset(..) => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
             PlaneDef::Angle(..) => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane), (Part::Axis, t("Achse oder Kante", "Axis or edge"), Want::Axis)],
             PlaneDef::Middle(..) => vec![(Part::Plane, t("Erste Ebene", "First plane"), Want::Plane), (Part::Plane2, t("Zweite Ebene", "Second plane"), Want::Plane)],
             PlaneDef::Points(..) => vec![],
+            PlaneDef::Through(..) => vec![(Part::Point, t("Erster Punkt", "First point"), Want::Point), (Part::Point2, t("Zweiter Punkt", "Second point"), Want::Point), (Part::Point3, t("Dritter Punkt", "Third point"), Want::Point)],
+            PlaneDef::Tangent(..) => vec![(Part::Main, t("Runde Fläche", "Round face"), Want::Round)],
+            PlaneDef::Path { .. } => vec![(Part::Axis, t("Weg", "Path"), Want::Path)],
+        },
+        Kind::Axis { def: AxisRef::Points(..) } => vec![(Part::Point, t("Erster Punkt", "First point"), Want::Point), (Part::Point2, t("Zweiter Punkt", "Second point"), Want::Point)],
+        Kind::Axis { def: AxisRef::Planes(..) } => vec![(Part::Plane, t("Erste Ebene", "First plane"), Want::Plane), (Part::Plane2, t("Zweite Ebene", "Second plane"), Want::Plane)],
+        Kind::Point { def } => match def {
+            PointDef::At(_) => vec![],
+            PointDef::On(_) => vec![(Part::Point, t("Punkt", "Point"), Want::Point)],
+            PointDef::Meet(..) => vec![(Part::Axis, t("Achse oder Kante", "Axis or edge"), Want::Axis), (Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
         },
         Kind::Axis { .. } => vec![(Part::Axis, t("Kante oder runde Fläche", "Edge or round face"), Want::Axis)],
         Kind::Sketch { .. } | Kind::Mesh { .. } => vec![],
@@ -125,43 +169,108 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
 /// Verknüpfung eines Schritts, der einen neuen Körper erzeugt.
 pub fn op_of(k: &Kind) -> Option<&Op> {
     match k {
-        Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } => Some(op),
+        Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } | Kind::Gear { op, .. } | Kind::Pulley { op, .. } | Kind::Splined { op, .. } => Some(op),
         _ => None,
     }
 }
 fn op_mut(k: &mut Kind) -> Option<&mut Op> {
     match k {
-        Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } => Some(op),
+        Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } | Kind::Gear { op, .. } | Kind::Pulley { op, .. } | Kind::Splined { op, .. } => Some(op),
+        _ => None,
+    }
+}
+/// Eine Stelle, an der genau ein Körper steht.
+fn body_of(k: &mut Kind, p: Part) -> Option<&mut BodyId> {
+    match (k, p) {
+        (Kind::Combine { target: b, .. } | Kind::Fingers { a: b, .. }, Part::Main) | (Kind::Fingers { b, .. } | Kind::Tabs { into: b, .. }, Part::Into) => Some(b),
+        _ => None,
+    }
+}
+/// Eine Stelle, an der genau eine Fläche steht.
+fn face_of(k: &mut Kind, p: Part) -> Option<&mut FaceRef> {
+    match (k, p) {
+        (Kind::Extrude { extent: Extent::ToFace(f), .. } | Kind::Emboss { face: f, .. }, Part::To) => Some(f),
+        (Kind::Thread { face: f, .. } | Kind::LayFlat { face: f, .. } | Kind::Tabs { face: f, .. } | Kind::Plane { def: PlaneDef::Tangent(f, _) }, Part::Main) => Some(f),
+        _ => None,
+    }
+}
+fn edges_of(k: &mut Kind) -> Option<&mut Vec<EdgeRef>> {
+    match k {
+        Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. } | Kind::Dogbone { edges, .. } => Some(edges),
+        _ => None,
+    }
+}
+fn items_of(k: &mut Kind) -> Option<&mut Items> {
+    match k {
+        Kind::Mirror { items, .. } | Kind::PatternRect { items, .. } | Kind::PatternCirc { items, .. } | Kind::PatternPath { items, .. } | Kind::PatternPoints { items, .. } => Some(items),
+        _ => None,
+    }
+}
+/// Skizze und Profile daraus.
+fn profiles_of(k: &mut Kind) -> Option<(&mut u32, &mut Vec<RegionRef>)> {
+    match k {
+        Kind::Extrude { thin: Some(_), .. } => None,
+        Kind::Extrude { sketch, profiles, .. } | Kind::Revolve { sketch, profiles, .. } | Kind::Sweep { sketch, profiles, .. } | Kind::Emboss { sketch, profiles, .. } | Kind::Grid { sketch, profiles, .. } => Some((sketch, profiles)),
+        _ => None,
+    }
+}
+/// Skizze und Linien eines Wegs oder einer Wand.
+fn lines_of(k: &mut Kind, p: Part) -> Option<(&mut u32, &mut Vec<u32>)> {
+    match (k, p) {
+        (Kind::Extrude { sketch, thin: Some(Thin { curves, .. }), .. } | Kind::Rib { sketch, curves, .. }, Part::Main) => Some((sketch, curves)),
+        (Kind::Sweep { path, curves, .. } | Kind::PatternPath { path, curves, .. } | Kind::Plane { def: PlaneDef::Path { sketch: path, curves, .. } }, Part::Axis) => Some((path, curves)),
+        _ => None,
+    }
+}
+/// Eine Skizze als Ganzes.
+fn sketch_of(k: &mut Kind, p: Part) -> Option<&mut u32> {
+    match (k, p) {
+        (Kind::SplitFace { sketch: Some(s), .. } | Kind::PatternPoints { sketch: s, .. }, Part::Axis) => Some(s),
+        _ => None,
+    }
+}
+fn spots_of(k: &mut Kind) -> Option<&mut Spots> {
+    match k {
+        Kind::Hole { spots, .. } | Kind::Part { spots, .. } | Kind::Boss { spots, .. } | Kind::Snap { spots, .. } => Some(spots),
+        _ => None,
+    }
+}
+fn point_of(k: &mut Kind, p: Part) -> Option<&mut PointRef> {
+    match (k, p) {
+        (Kind::Plane { def: PlaneDef::Through(a, ..) } | Kind::Axis { def: AxisRef::Points(a, _) } | Kind::Point { def: PointDef::On(a) }, Part::Point) => Some(a),
+        (Kind::Plane { def: PlaneDef::Through(_, a, _) } | Kind::Axis { def: AxisRef::Points(_, a) }, Part::Point2) => Some(a),
+        (Kind::Plane { def: PlaneDef::Through(_, _, a) }, Part::Point3) => Some(a),
         _ => None,
     }
 }
 fn bodies_of(k: &mut Kind, p: Part) -> Option<&mut Vec<BodyId>> {
     match (k, p) {
         (Kind::Combine { tools, .. }, Part::Targets) => Some(tools),
-        (Kind::Extrude { targets, .. } | Kind::Revolve { targets, .. } | Kind::Sweep { targets, .. } | Kind::Loft { targets, .. } | Kind::Primitive { targets, .. } | Kind::Coil { targets, .. } | Kind::Rib { targets, .. } | Kind::Part { targets, .. }, Part::Targets) => Some(targets),
-        (Kind::Split { bodies, .. } | Kind::Move { bodies, .. } | Kind::Scale { bodies, .. } | Kind::Remove { bodies }, Part::Main) => Some(bodies),
-        (Kind::Mirror { items, .. } | Kind::PatternRect { items, .. } | Kind::PatternCirc { items, .. }, Part::Main) => Some(&mut items.bodies),
+        (Kind::Extrude { targets, .. } | Kind::Revolve { targets, .. } | Kind::Sweep { targets, .. } | Kind::Loft { targets, .. } | Kind::Primitive { targets, .. } | Kind::Coil { targets, .. } | Kind::Rib { targets, .. } | Kind::Part { targets, .. } | Kind::Boss { targets, .. } | Kind::Snap { targets, .. } | Kind::Grid { targets, .. } | Kind::Gear { targets, .. } | Kind::Pulley { targets, .. } | Kind::Splined { targets, .. }, Part::Targets) => Some(targets),
+        (Kind::Snap { into, .. }, Part::Into) => Some(into),
+        (Kind::Split { bodies, .. } | Kind::Move { bodies, .. } | Kind::Scale { bodies, .. } | Kind::Remove { bodies } | Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::MeshFix { bodies, .. }, Part::Main) => Some(bodies),
+        (k, Part::Main) => items_of(k).map(|i| &mut i.bodies),
         _ => None,
     }
 }
 fn faces_of(k: &mut Kind) -> Option<&mut Vec<FaceRef>> {
     match k {
-        Kind::Shell { open: f, .. } | Kind::Draft { faces: f, .. } | Kind::PushPull { faces: f, .. } => Some(f),
+        Kind::Shell { open: f, .. } | Kind::Draft { faces: f, .. } | Kind::PushPull { faces: f, .. } | Kind::DeleteFace { faces: f } | Kind::SplitFace { faces: f, .. } | Kind::ReplaceFace { faces: f, .. } | Kind::Dome { faces: f, .. } | Kind::Lip { faces: f, .. } => Some(f),
         _ => None,
     }
 }
 fn plane_of(k: &mut Kind, p: Part) -> Option<&mut PlaneRef> {
     match (k, p) {
-        (Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Relief { on, .. } | Kind::Canvas { on, .. }, Part::Plane) => Some(on),
-        (Kind::Draft { plane, .. } | Kind::Mirror { plane, .. } | Kind::Split { by: plane, .. }, Part::Plane) => Some(plane),
-        (Kind::Plane { def: PlaneDef::Offset(p, _) | PlaneDef::Angle(p, ..) | PlaneDef::Middle(p, _) }, Part::Plane) => Some(p),
-        (Kind::Plane { def: PlaneDef::Middle(_, p) }, Part::Plane2) => Some(p),
+        (Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Relief { on, .. } | Kind::Canvas { on, .. } | Kind::Gear { on, .. } | Kind::Pulley { on, .. } | Kind::Splined { on, .. }, Part::Plane) => Some(on),
+        (Kind::Draft { plane, .. } | Kind::Mirror { plane, .. } | Kind::Split { by: plane, .. } | Kind::SplitFace { by: plane, .. } | Kind::ReplaceFace { by: plane, .. }, Part::Plane) => Some(plane),
+        (Kind::Plane { def: PlaneDef::Offset(p, _) | PlaneDef::Angle(p, ..) | PlaneDef::Middle(p, _) } | Kind::Axis { def: AxisRef::Planes(p, _) } | Kind::Point { def: PointDef::Meet(_, p) }, Part::Plane) => Some(p),
+        (Kind::Plane { def: PlaneDef::Middle(_, p) } | Kind::Axis { def: AxisRef::Planes(_, p) }, Part::Plane2) => Some(p),
         _ => None,
     }
 }
 fn axis_of(k: &mut Kind, p: Part) -> Option<&mut AxisRef> {
     match (k, p) {
-        (Kind::Revolve { axis, .. } | Kind::Move { axis, .. } | Kind::PatternCirc { axis, .. } | Kind::PatternRect { a: axis, .. } | Kind::Axis { def: axis } | Kind::Plane { def: PlaneDef::Angle(_, axis, _) }, Part::Axis) => Some(axis),
+        (Kind::Revolve { axis, .. } | Kind::Move { axis, .. } | Kind::PatternCirc { axis, .. } | Kind::PatternRect { a: axis, .. } | Kind::Axis { def: axis } | Kind::Point { def: PointDef::Meet(axis, _) } | Kind::Plane { def: PlaneDef::Angle(_, axis, _) }, Part::Axis) => Some(axis),
         (Kind::PatternRect { b: Some((axis, ..)), .. }, Part::Axis2) => Some(axis),
         _ => None,
     }
@@ -188,9 +297,16 @@ pub fn adapt(p: &Pick, want: Want, st: &State) -> Option<Pick> {
         (Want::Profile, Pick::Region(..) | Pick::Sketch(_)) => p.clone(),
         (Want::Profile, Pick::Curve(s, _)) => Pick::Sketch(*s),
         (Want::Face, Pick::Face(..)) | (Want::Edge, Pick::Edge(..) | Pick::Face(..)) | (Want::Path, Pick::Curve(..) | Pick::Sketch(_)) => p.clone(),
-        (Want::Spot, Pick::Sketch(_)) => p.clone(),
+        (Want::Spot | Want::Dots, Pick::Sketch(_)) | (Want::Point, Pick::Point(_)) | (Want::Corner, Pick::Point(PointRef::Corner { .. })) => p.clone(),
+        (Want::Spot | Want::Dots, Pick::Point(PointRef::Sketch(s, _))) => Pick::Sketch(*s),
+        (Want::Point, Pick::Step(i)) if st.points.contains_key(i) => Pick::Point(PointRef::Made(*i)),
+        (Want::Point, Pick::Edge(b, e)) => {
+            let s = &st.body(*b).ok()?.solid;
+            Pick::Point(PointRef::Edge(EdgeRef::to(*b, s, &s.edges()[*e])))
+        }
+        (Want::Point, Pick::Face(b, f)) if matches!(surf(b, *f), Some(Surf::Sphere { .. } | Surf::Torus { .. })) => Pick::Point(PointRef::Face(FaceRef::to(*b, &st.body(*b).ok()?.solid, *f)?)),
         (Want::Path, Pick::Region(s, _)) => Pick::Sketch(*s),
-        (Want::Spot, Pick::Curve(s, _) | Pick::Region(s, _)) => Pick::Sketch(*s),
+        (Want::Spot | Want::Dots, Pick::Curve(s, _) | Pick::Region(s, _)) => Pick::Sketch(*s),
         (Want::Flat | Want::Spot, Pick::Face(b, f)) if flat(b, *f) => p.clone(),
         (Want::Round, Pick::Face(b, f)) if matches!(surf(b, *f), Some(Surf::Cylinder { .. })) => p.clone(),
         (Want::Plane, Pick::Plane(_)) | (Want::Axis, Pick::Axis(_)) => p.clone(),
@@ -212,153 +328,187 @@ pub fn put(k: &mut Kind, part: Part, p: &Pick, at: V3, st: &State) {
     let solid = |b: &BodyId| st.body(*b).ok().map(|x| x.solid.clone());
     let face = |b: &BodyId, f: u32| solid(b).and_then(|s| FaceRef::to(*b, &s, f)).map(|r| FaceRef { at, ..r });
     let is = |r: &FaceRef, b: &BodyId, f: u32| st.face(r).is_ok_and(|(i, g)| st.bodies[i].id == *b && g == f);
-    match (&mut *k, part, p) {
-        (Kind::Extrude { sketch, thin: Some(Thin { curves, .. }), .. } | Kind::Rib { sketch, curves, .. }, Part::Main, Pick::Curve(s, _) | Pick::Sketch(s)) => {
+    // Aus offenen Linien kann nur eine dünne Wand werden.
+    if let (Kind::Extrude { sketch, thin: thin @ None, profiles, .. }, Part::Main, Pick::Sketch(s)) = (&mut *k, part, p) {
+        if st.sketches.get(s).is_some_and(|x| x.regions.is_empty() && !x.sketch.curves.is_empty()) {
+            (*sketch, *profiles, *thin) = (*s, vec![], Some(wall()));
+            return;
+        }
+    }
+    match p {
+        Pick::Curve(s, _) | Pick::Sketch(s) if lines_of(k, part).is_some() => {
+            let Some((sketch, curves)) = lines_of(k, part) else { return };
             if sketch != s {
                 (*sketch, *curves) = (*s, vec![]);
             }
             match (p, st.sketches.get(s)) {
-                // Ein Klick nimmt den ganzen Linienzug oder gibt ihn wieder frei.
-                (Pick::Curve(_, c), Some(x)) if curves.contains(c) => {
+                // Ein Klick nimmt den ganzen Linienzug oder gibt ihn wieder frei. Ein Weg ist immer nur einer.
+                (Pick::Curve(_, c), Some(x)) if part == Part::Main && curves.contains(c) => {
                     let gone = x.sketch.chain(*c);
                     curves.retain(|i| !gone.contains(i));
                 }
-                (Pick::Curve(_, c), Some(x)) => curves.extend(x.sketch.chain(*c)),
+                (Pick::Curve(_, c), Some(x)) => {
+                    if part != Part::Main {
+                        curves.clear();
+                    }
+                    curves.extend(x.sketch.chain(*c));
+                }
                 _ => curves.clear(),
             }
         }
-        // Aus offenen Linien kann nur eine dünne Wand werden.
-        (Kind::Extrude { sketch, thin: thin @ None, profiles, .. }, Part::Main, Pick::Sketch(s)) if st.sketches.get(s).is_some_and(|x| x.regions.is_empty() && !x.sketch.curves.is_empty()) => {
-            (*sketch, *profiles, *thin) = (*s, vec![], Some(wall()));
+        Pick::Curve(s, _) | Pick::Sketch(s) if sketch_of(k, part).is_some() => {
+            if let Some(x) = sketch_of(k, part) {
+                *x = *s;
+            }
         }
-        (Kind::Extrude { sketch, profiles, .. } | Kind::Revolve { sketch, profiles, .. } | Kind::Sweep { sketch, profiles, .. }, Part::Main, Pick::Region(s, i)) => {
+        Pick::Region(s, i) => {
             let Some(pl) = st.sketches.get(s) else { return };
             let r = RegionRef::to(&pl.regions[*i]);
-            if sketch != s {
-                (*sketch, *profiles) = (*s, vec![r]);
-            } else {
-                flip(profiles, r, |x| x.find(&pl.regions) == Some(*i));
+            if let Kind::Loft { sections, .. } = k {
+                flip(sections, (*s, Some(r)), |x| x.0 == *s);
+            } else if let Some((sketch, profiles)) = profiles_of(k) {
+                if sketch != s {
+                    (*sketch, *profiles) = (*s, vec![r]);
+                } else {
+                    flip(profiles, r, |x| x.find(&pl.regions) == Some(*i));
+                }
             }
         }
-        (Kind::Extrude { sketch, profiles, .. } | Kind::Revolve { sketch, profiles, .. } | Kind::Sweep { sketch, profiles, .. }, Part::Main, Pick::Sketch(s)) => {
-            (*sketch, *profiles) = (*s, vec![]);
-        }
-        (Kind::Loft { sections, .. }, Part::Main, Pick::Region(..) | Pick::Sketch(_)) => {
-            let (s, r) = match p {
-                Pick::Region(s, i) => (*s, st.sketches.get(s).map(|x| RegionRef::to(&x.regions[*i]))),
-                Pick::Sketch(s) => (*s, None),
-                _ => return,
-            };
-            flip(sections, (s, r), |x| x.0 == s);
-        }
-        (Kind::Sweep { path, curves, .. }, Part::Axis, Pick::Curve(s, _)) | (Kind::Sweep { path, curves, .. }, Part::Axis, Pick::Sketch(s)) => {
-            if path != s {
-                (*path, *curves) = (*s, vec![]);
-            }
-            if let Pick::Curve(_, c) = p {
-                *curves = st.sketches.get(s).map_or(vec![], |x| x.sketch.chain(*c));
+        Pick::Sketch(s) => {
+            if let Kind::Loft { sections, .. } = k {
+                flip(sections, (*s, None), |x| x.0 == *s);
+            } else if let Some((sketch, profiles)) = profiles_of(k) {
+                (*sketch, *profiles) = (*s, vec![]);
+            } else if let Some(spots) = spots_of(k) {
+                *spots = Spots::Sketch { sketch: *s, points: vec![] };
             }
         }
-        (Kind::Extrude { extent: Extent::ToFace(r), .. }, Part::To, Pick::Face(b, f)) | (Kind::Thread { face: r, .. } | Kind::LayFlat { face: r, .. }, Part::Main, Pick::Face(b, f)) => {
-            if let Some(n) = face(b, *f) {
-                *r = n;
-            }
-            if let Kind::LayFlat { down, .. } = k {
-                *down = None;
-            }
-        }
-        (Kind::Hole { spots, .. } | Kind::Part { spots, .. }, Part::Main, Pick::Sketch(s)) => *spots = Spots::Sketch { sketch: *s, points: vec![] },
-        (Kind::Hole { spots, .. } | Kind::Part { spots, .. }, Part::Main, Pick::Face(b, f)) => {
+        Pick::Face(b, f) => {
             let Some(r) = face(b, *f) else { return };
-            let Ok(fr) = st.plane(&PlaneRef::Face(r)) else { return };
-            let q = fr.to2(at).map(|v| Num::from((v * 10.0).round() / 10.0));
-            match spots {
-                Spots::On { plane: PlaneRef::Face(old), at } if is(old, b, *f) => at.push(q),
-                _ => *spots = Spots::On { plane: PlaneRef::Face(r), at: vec![q] },
-            }
-        }
-        (Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. }, Part::Main, Pick::Edge(b, e)) => {
-            let Some(s) = solid(b) else { return };
-            flip(edges, EdgeRef::to(*b, &s, &s.edges()[*e]), |x| st.edge(x).is_ok_and(|(i, g)| st.bodies[i].id == *b && g == *e));
-        }
-        // Eine Fläche steht für alle ihre Kanten.
-        (Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. }, Part::Main, Pick::Face(b, f)) => {
-            let Some(s) = solid(b) else { return };
-            for (i, e) in s.edges().iter().enumerate().filter(|(_, e)| e.faces.contains(f) && !e.smooth) {
-                if !edges.iter().any(|x| st.edge(x).is_ok_and(|(j, g)| st.bodies[j].id == *b && g == i)) {
-                    edges.push(EdgeRef::to(*b, &s, e));
+            if let Some(x) = face_of(k, part) {
+                *x = r;
+                if let Kind::LayFlat { down, .. } = k {
+                    *down = None;
                 }
-            }
-        }
-        (Kind::Combine { target, tools, .. }, Part::Main, Pick::Body(b)) => {
-            *target = *b;
-            tools.retain(|x| x != b);
-        }
-        (Kind::Mirror { items, .. } | Kind::PatternRect { items, .. } | Kind::PatternCirc { items, .. }, Part::Main, Pick::Step(s)) => {
-            items.bodies.clear();
-            flip(&mut items.steps, *s, |x| x == s);
-        }
-        _ => {
-            if let (Some(v), Pick::Face(b, f)) = (faces_of(k), p) {
-                if let Some(r) = face(b, *f) {
-                    flip(v, r, |x| is(x, b, *f));
+            } else if let Some(spots) = spots_of(k) {
+                let Ok(fr) = st.plane(&PlaneRef::Face(r)) else { return };
+                let q = fr.to2(at).map(|v| Num::from((v * 10.0).round() / 10.0));
+                match spots {
+                    Spots::On { plane: PlaneRef::Face(old), at } if is(old, b, *f) => at.push(q),
+                    _ => *spots = Spots::On { plane: PlaneRef::Face(r), at: vec![q] },
                 }
+            } else if let Some(edges) = edges_of(k) {
+                // Eine Fläche steht für alle ihre Kanten.
+                let Some(s) = solid(b) else { return };
+                for (i, e) in s.edges().iter().enumerate().filter(|(_, e)| e.faces.contains(f) && !e.smooth) {
+                    if !edges.iter().any(|x| st.edge(x).is_ok_and(|(j, g)| st.bodies[j].id == *b && g == i)) {
+                        edges.push(EdgeRef::to(*b, &s, e));
+                    }
+                }
+            } else if let Some(v) = faces_of(k) {
+                flip(v, r, |x| is(x, b, *f));
                 if let Kind::Shell { body, open, .. } = k {
                     *body = *b;
                     open.retain(|x| st.face(x).is_ok_and(|x| st.bodies[x.0].id == *b));
                 }
-                return;
             }
-            if let Pick::Body(b) = p {
-                if let Kind::Combine { target, .. } = k {
-                    if target == b {
-                        return;
-                    }
-                }
-                if let Some(v) = bodies_of(k, part) {
-                    flip(v, *b, |x| x == b);
-                }
-                if let Kind::Mirror { items, .. } | Kind::PatternRect { items, .. } | Kind::PatternCirc { items, .. } = k {
-                    items.steps.clear();
-                }
+        }
+        Pick::Edge(b, e) => {
+            let (Some(s), Some(edges)) = (solid(b), edges_of(k)) else { return };
+            flip(edges, EdgeRef::to(*b, &s, &s.edges()[*e]), |x| st.edge(x).is_ok_and(|(i, g)| st.bodies[i].id == *b && g == *e));
+        }
+        Pick::Step(s) => {
+            if let Some(items) = items_of(k) {
+                items.bodies.clear();
+                flip(&mut items.steps, *s, |x| x == s);
             }
-            if let (Pick::Plane(n), Some(r)) = (p, plane_of(k, part)) {
-                *r = n.clone();
-                if let (Kind::Primitive { at: a, on, .. } | Kind::Coil { at: a, on, .. }, Ok(f)) = (k, st.plane(n)) {
-                    let q = f.to2(at);
-                    if matches!(on, PlaneRef::Face(_)) {
-                        (a[0], a[1]) = (q[0].round().into(), q[1].round().into());
-                    }
+        }
+        Pick::Body(b) => {
+            if let Some(x) = body_of(k, part) {
+                *x = *b;
+                if let Kind::Combine { tools, .. } = k {
+                    tools.retain(|x| x != b);
                 }
                 return;
             }
-            if let (Pick::Axis(n), Some(r)) = (p, axis_of(k, part)) {
+            if matches!(k, Kind::Combine { target, .. } if target == b) {
+                return;
+            }
+            if let Some(v) = bodies_of(k, part) {
+                flip(v, *b, |x| x == b);
+            }
+            if let (Some(items), Part::Main) = (items_of(k), part) {
+                items.steps.clear();
+            }
+        }
+        Pick::Plane(n) => {
+            let Some(r) = plane_of(k, part) else { return };
+            *r = n.clone();
+            if let (Kind::Primitive { at: a, on, .. } | Kind::Coil { at: a, on, .. } | Kind::Gear { at: a, on, .. } | Kind::Pulley { at: a, on, .. } | Kind::Splined { at: a, on, .. }, Ok(f)) = (k, st.plane(n)) {
+                let q = f.to2(at);
+                if matches!(on, PlaneRef::Face(_)) {
+                    (a[0], a[1]) = (q[0].round().into(), q[1].round().into());
+                }
+            }
+        }
+        Pick::Axis(n) => {
+            if let Some(r) = axis_of(k, part) {
                 *r = n.clone();
             }
         }
+        Pick::Point(n) => {
+            if let Kind::Corner { at, .. } = k {
+                flip(at, n.clone(), |x| x == n);
+            } else if let Some(r) = point_of(k, part) {
+                *r = n.clone();
+            }
+        }
+        Pick::Curve(..) => {}
     }
 }
 pub fn clear(k: &mut Kind, part: Part) {
     if let Some(v) = bodies_of(k, part) {
         v.clear();
     }
-    match (&mut *k, part) {
-        (Kind::Extrude { sketch, thin: Some(Thin { curves, .. }), .. } | Kind::Rib { sketch, curves, .. }, Part::Main) => (*sketch, *curves) = (0, vec![]),
-        (Kind::LayFlat { face, down }, Part::Main) => (*face, *down) = (nowhere(), None),
-        (Kind::Extrude { sketch, profiles, .. } | Kind::Revolve { sketch, profiles, .. } | Kind::Sweep { sketch, profiles, .. }, Part::Main) => (*sketch, *profiles) = (0, vec![]),
-        (Kind::Loft { sections, .. }, Part::Main) => sections.clear(),
-        (Kind::Sweep { path, curves, .. }, Part::Axis) => (*path, *curves) = (0, vec![]),
-        (Kind::Hole { spots, .. } | Kind::Part { spots, .. }, Part::Main) => *spots = Spots::On { plane: PlaneRef::Xy, at: vec![] },
-        (Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. }, Part::Main) => edges.clear(),
-        (Kind::Mirror { items, .. } | Kind::PatternRect { items, .. } | Kind::PatternCirc { items, .. }, Part::Main) => *items = Items::default(),
-        (Kind::Thread { face, .. } | Kind::Extrude { extent: Extent::ToFace(face), .. }, Part::Main | Part::To) => *face = nowhere(),
-        (Kind::Combine { target, .. }, Part::Main) => *target = BodyId(u32::MAX, 0),
-        _ => {}
+    if let Some(b) = body_of(k, part) {
+        *b = BodyId(u32::MAX, 0);
     }
-    if part == Part::Main {
-        if let Some(v) = faces_of(k) {
-            v.clear();
-        }
+    if let Some(f) = face_of(k, part) {
+        *f = nowhere();
+    }
+    if let Some((s, c)) = lines_of(k, part) {
+        (*s, *c) = (0, vec![]);
+    }
+    if let Some(s) = sketch_of(k, part) {
+        *s = 0;
+    }
+    if let Some(p) = point_of(k, part) {
+        *p = PointRef::Origin;
+    }
+    if part != Part::Main {
+        return;
+    }
+    if let Some((s, p)) = profiles_of(k) {
+        (*s, *p) = (0, vec![]);
+    }
+    if let Some(s) = spots_of(k) {
+        *s = Spots::On { plane: PlaneRef::Xy, at: vec![] };
+    }
+    if let Some(e) = edges_of(k) {
+        e.clear();
+    }
+    if let Some(i) = items_of(k) {
+        *i = Items::default();
+    }
+    if let Some(v) = faces_of(k) {
+        v.clear();
+    }
+    match k {
+        Kind::LayFlat { down, .. } => *down = None,
+        Kind::Loft { sections, .. } => sections.clear(),
+        Kind::Corner { at, .. } => at.clear(),
+        Kind::Cells { at, .. } => at.clear(),
+        _ => {}
     }
 }
 /// Was gerade gewählt ist, zum Hervorheben in der Ansicht.
@@ -366,31 +516,49 @@ pub fn held(k: &Kind, part: Part, st: &State) -> Vec<Pick> {
     let mut k = k.clone();
     let face = |r: &FaceRef| set(r).then(|| st.face(r).ok().map(|(b, f)| Pick::Face(st.bodies[b].id, f))).flatten();
     let run = |s: &u32, c: &[u32]| if c.is_empty() { st.sketches.get(s).map(|_| Pick::Sketch(*s)).into_iter().collect() } else { c.iter().map(|c| Pick::Curve(*s, *c)).collect::<Vec<_>>() };
-    match (&k, part) {
-        (Kind::Extrude { sketch: s, thin: Some(Thin { curves, .. }), .. } | Kind::Rib { sketch: s, curves, .. }, Part::Main) => return run(s, curves),
-        (Kind::LayFlat { face, down: Some(_) }, Part::Main) => return vec![Pick::Body(face.body)],
-        (Kind::Extrude { sketch, profiles, .. } | Kind::Revolve { sketch, profiles, .. } | Kind::Sweep { sketch, profiles, .. }, Part::Main) => {
+    if let (Kind::LayFlat { face, down: Some(_) }, Part::Main) = (&k, part) {
+        return vec![Pick::Body(face.body)];
+    }
+    if let Some(f) = face_of(&mut k, part) {
+        return face(f).into_iter().collect();
+    }
+    if let Some(b) = body_of(&mut k, part) {
+        return st.body(*b).map(|b| Pick::Body(b.id)).into_iter().collect();
+    }
+    if let Some((s, c)) = lines_of(&mut k, part) {
+        return run(s, c);
+    }
+    if let Some(s) = sketch_of(&mut k, part) {
+        return run(s, &[]);
+    }
+    if let Some(p) = point_of(&mut k, part) {
+        return vec![Pick::Point(p.clone())];
+    }
+    if part == Part::Main {
+        if let Some((sketch, profiles)) = profiles_of(&mut k) {
             let Some(s) = st.sketches.get(sketch) else { return vec![] };
             return if profiles.is_empty() { vec![Pick::Sketch(*sketch)] } else { profiles.iter().filter_map(|p| p.find(&s.regions)).map(|i| Pick::Region(*sketch, i)).collect() };
         }
-        (Kind::Loft { sections, .. }, Part::Main) => return sections.iter().map(|(s, r)| r.as_ref().and_then(|r| r.find(&st.sketches.get(s)?.regions)).map_or(Pick::Sketch(*s), |i| Pick::Region(*s, i))).collect(),
-        (Kind::Sweep { path, curves, .. }, Part::Axis) => return run(path, curves),
-        (Kind::Extrude { extent: Extent::ToFace(f), .. }, Part::To) | (Kind::Thread { face: f, .. } | Kind::LayFlat { face: f, .. }, Part::Main) => return face(f).into_iter().collect(),
-        (Kind::Hole { spots, .. } | Kind::Part { spots, .. }, Part::Main) => {
+        if let Some(spots) = spots_of(&mut k) {
             return match spots {
                 Spots::Sketch { sketch, .. } => vec![Pick::Sketch(*sketch)],
                 Spots::On { plane, at } if !at.is_empty() => vec![Pick::Plane(plane.clone()); at.len()],
                 _ => vec![],
             };
         }
-        (Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. }, Part::Main) => return edges.iter().filter_map(|e| st.edge(e).ok()).map(|(b, e)| Pick::Edge(st.bodies[b].id, e)).collect(),
-        (Kind::Combine { target, .. }, Part::Main) => return st.body(*target).map(|b| Pick::Body(b.id)).into_iter().collect(),
-        (Kind::Mirror { items, .. } | Kind::PatternRect { items, .. } | Kind::PatternCirc { items, .. }, Part::Main) if !items.steps.is_empty() => return items.steps.iter().map(|s| Pick::Step(*s)).collect(),
-        _ => {}
-    }
-    if part == Part::Main {
+        if let Some(e) = edges_of(&mut k) {
+            return e.iter().filter_map(|e| st.edge(e).ok()).map(|(b, e)| Pick::Edge(st.bodies[b].id, e)).collect();
+        }
+        if let Some(i) = items_of(&mut k).filter(|i| !i.steps.is_empty()) {
+            return i.steps.iter().map(|s| Pick::Step(*s)).collect();
+        }
         if let Some(f) = faces_of(&mut k) {
             return f.iter().filter_map(face).collect();
+        }
+        match &k {
+            Kind::Loft { sections, .. } => return sections.iter().map(|(s, r)| r.as_ref().and_then(|r| r.find(&st.sketches.get(s)?.regions)).map_or(Pick::Sketch(*s), |i| Pick::Region(*s, i))).collect(),
+            Kind::Corner { at, .. } => return at.iter().cloned().map(Pick::Point).collect(),
+            _ => {}
         }
     }
     if let Some(v) = bodies_of(&mut k, part) {
@@ -417,6 +585,8 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
     let last = st.sketches.iter().rev().find(|s| !s.1.regions.is_empty()).map_or(0, |s| *s.0);
     let open = || st.sketches.iter().rev().find(|s| !s.1.sketch.curves.is_empty()).map_or(0, |s| *s.0);
     let on_face = || Spots::On { plane: PlaneRef::Xy, at: vec![] };
+    let none = || BodyId(u32::MAX, 0);
+    let pair = |i: usize| if st.bodies.len() == 2 { st.bodies[i].id } else { none() };
     Some(match c {
         CadCmd::Rib => Kind::Rib { sketch: open(), curves: vec![], t: n("2"), side: 0, flip: false, web: false, targets: vec![] },
         CadCmd::Part => Kind::Part { spots: on_face(), kind: Stock::Socket, size: "M3".into(), len: n("12"), sunk: true, thread: false, bore: true, show: true, play: n("0.2"), flip: false, targets: vec![] },
@@ -435,7 +605,34 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
         CadCmd::Coil => Kind::Coil { on: PlaneRef::Xy, at: z(), d: n("20"), pitch: n("6"), turns: n("6"), size: n("2.5"), wire: Wire::default(), op: Op::New, targets: vec![] },
         CadCmd::Hole => Kind::Hole { spots: on_face(), d: n("5"), depth: None, flat: false, kind: HoleKind::Simple, thread: None, play: n("0"), flip: false, targets: vec![] },
         CadCmd::Thread => Kind::Thread { face: nowhere(), pitch: n("1.5"), left: false, play: n("0") },
-        CadCmd::Fillet => Kind::Fillet { edges: vec![], r: n("2") },
+        CadCmd::Fillet => Kind::Fillet { edges: vec![], r: n("2"), r2: None },
+        CadCmd::DeleteFace => Kind::DeleteFace { faces: vec![] },
+        CadCmd::SplitFace => Kind::SplitFace { faces: vec![], by: PlaneRef::Xz, sketch: None },
+        CadCmd::ReplaceFace => Kind::ReplaceFace { faces: vec![], by: PlaneRef::Xy },
+        CadCmd::Dome => Kind::Dome { faces: vec![], h: n("5") },
+        CadCmd::Emboss => Kind::Emboss { sketch: last, profiles: vec![], face: nowhere(), h: n("1") },
+        CadCmd::Corner => Kind::Corner { at: vec![], a: n("5") },
+        CadCmd::Cells => Kind::Cells { bodies: vec![], at: vec![], join: false, keep: false },
+        CadCmd::Hull => Kind::Hull { bodies: vec![], shape: Wrap::default(), gap: n("0"), keep: true },
+        CadCmd::MeshFix => Kind::MeshFix { bodies: only(), crumbs: n("1"), tol: n("0.05"), smooth: n("0") },
+        CadCmd::Fingers => Kind::Fingers { a: pair(0), b: pair(1), n: n("5"), play: n("0.1") },
+        CadCmd::Tabs => Kind::Tabs { face: nowhere(), into: none(), n: n("2"), w: n("10"), len: n("0"), play: n("0.1") },
+        CadCmd::Dogbone => Kind::Dogbone { edges: vec![], d: n("3"), side: false },
+        CadCmd::Boss => Kind::Boss { spots: on_face(), d: n("7"), h: n("12"), hole: n("2.5"), deep: n("0"), draft: n("1"), ribs: n("4"), reach: n("5"), flip: false, targets: vec![] },
+        CadCmd::Lip => Kind::Lip { faces: vec![], w: n("1"), h: n("2"), play: n("0.15"), groove: false, outside: false },
+        CadCmd::SnapHook => Kind::Snap { spots: on_face(), turn: n("0"), w: n("6"), t: n("1.6"), len: n("12"), hook: n("1.2"), angle: n("35"), flip: false, into: vec![], play: n("0.2"), targets: vec![] },
+        CadCmd::Gear => Kind::Gear { on: PlaneRef::Xy, at: z(), turn: n("0"), kind: GearKind::Spur, m: n("2"), z: n("20"), width: n("8"), angle: n("20"), helix: n("0"), double: false, bore: n("5"), play: n("0.1"), op: Op::New, targets: vec![] },
+        CadCmd::Pulley => Kind::Pulley { on: PlaneRef::Xy, at: z(), turn: n("0"), belt: Belt::default(), z: n("20"), width: n("7"), flange: n("1"), bore: n("5"), play: n("0.1"), op: Op::New, targets: vec![] },
+        CadCmd::Splined => Kind::Splined { on: PlaneRef::Xy, at: z(), turn: n("0"), n: n("6"), inner: n("16"), outer: n("20"), b: n("4"), len: n("40"), play: n("0.2"), op: Op::New, targets: vec![] },
+        CadCmd::PatPath => Kind::PatternPath { items: items(), path: open(), curves: vec![], n: n("5"), gap: None, align: true },
+        CadCmd::PatPoints => Kind::PatternPoints { items: items(), sketch: st.sketches.iter().rev().find(|s| !pixelflop_cad::model::hole_spots(&s.1.sketch).is_empty()).map_or(0, |s| *s.0) },
+        CadCmd::Grid => Kind::Grid { sketch: last, profiles: vec![], cell: Cell::default(), size: n("8"), wall: n("1.6"), border: n("2"), whole: false, depth: None, flip: false, targets: vec![] },
+        CadCmd::PlaneThrough => Kind::Plane { def: PlaneDef::Through(PointRef::Origin, PointRef::Origin, PointRef::Origin) },
+        CadCmd::PlaneTangent => Kind::Plane { def: PlaneDef::Tangent(nowhere(), n("0")) },
+        CadCmd::PlanePath => Kind::Plane { def: PlaneDef::Path { sketch: open(), curves: vec![], at: n("50") } },
+        CadCmd::AxisPoints => Kind::Axis { def: AxisRef::Points(PointRef::Origin, PointRef::Origin) },
+        CadCmd::AxisPlanes => Kind::Axis { def: AxisRef::Planes(PlaneRef::Xy, PlaneRef::Xz) },
+        CadCmd::Point => Kind::Point { def: PointDef::On(PointRef::Origin) },
         CadCmd::Chamfer => Kind::Chamfer { edges: vec![], a: n("1"), b: None },
         CadCmd::Shell => Kind::Shell { body: only().first().copied().unwrap_or(BodyId(u32::MAX, 0)), open: vec![], t: n("2") },
         CadCmd::Draft => Kind::Draft { faces: vec![], plane: PlaneRef::Xy, angle: n("3") },
@@ -472,8 +669,24 @@ pub fn handles(k: &Kind, st: &State, v: &Vars) -> Vec<Handle> {
             let dir = mul(s.frame.n(), if *flip { -1.0 } else { 1.0 });
             vec![Handle { o: mad(s.frame.at(foot), dir, get(start)), dir, v: get(d) * if matches!(k, Kind::Extrude { extent: Extent::Symmetric(_), .. }) { 0.5 } else { 1.0 } }]
         }
-        Kind::PushPull { faces, d } => faces.first().and_then(face).map(|(o, dir)| Handle { o, dir, v: get(d) }).into_iter().collect(),
-        Kind::Fillet { edges, r } | Kind::Chamfer { edges, a: r, .. } => {
+        Kind::PushPull { faces, d } | Kind::Dome { faces, h: d } => faces.first().and_then(face).map(|(o, dir)| Handle { o, dir, v: get(d) }).into_iter().collect(),
+        Kind::Emboss { face: f, h, .. } if set(f) => face(f).map(|(o, dir)| Handle { o, dir, v: get(h) }).into_iter().collect(),
+        Kind::Gear { on, at, .. } | Kind::Pulley { on, at, .. } | Kind::Splined { on, at, .. } => {
+            let Ok(f) = st.plane(on) else { return vec![] };
+            let a = at.each_ref().map(get);
+            vec![Handle { o: f.up([0.0, a[1]], a[2]), dir: f.x, v: a[0] }, Handle { o: f.up([a[0], 0.0], a[2]), dir: f.y, v: a[1] }, Handle { o: f.at([a[0], a[1]]), dir: f.n(), v: a[2] }]
+        }
+        Kind::Point { def: PointDef::At(p) } => {
+            let a = p.each_ref().map(get);
+            (0..3)
+                .map(|i| {
+                    let (mut o, mut dir) = (a, [0.0; 3]);
+                    (o[i], dir[i]) = (0.0, 1.0);
+                    Handle { o, dir, v: a[i] }
+                })
+                .collect()
+        }
+        Kind::Fillet { edges, r, .. } | Kind::Chamfer { edges, a: r, .. } => {
             let Some((b, e)) = edges.first().and_then(|e| st.edge(e).ok()) else { return vec![] };
             let s = &st.bodies[b].solid;
             let n = s.edges()[e].faces.map(|f| s.face_point(f).map_or([0.0; 3], |p| p.1));
@@ -534,7 +747,8 @@ pub fn pull(k: &mut Kind, i: usize, v: f64) {
                 _ => {}
             }
         }
-        Kind::PushPull { d, .. } | Kind::Plane { def: PlaneDef::Offset(_, d) } => *d = v.into(),
+        Kind::PushPull { d, .. } | Kind::Dome { h: d, .. } | Kind::Emboss { h: d, .. } | Kind::Plane { def: PlaneDef::Offset(_, d) } => *d = v.into(),
+        Kind::Gear { at, .. } | Kind::Pulley { at, .. } | Kind::Splined { at, .. } | Kind::Point { def: PointDef::At(at) } => at[i] = v.into(),
         Kind::Fillet { r, .. } | Kind::Chamfer { a: r, .. } => *r = pos(),
         Kind::Primitive { shape, at, size, .. } => match (i, tall(*shape)) {
             (0 | 1, _) => at[i] = v.into(),
@@ -607,13 +821,15 @@ impl App {
             }
         }
         let first = slots(&kind);
-        let part = first.get(part.map_or(0, |i| if i + 1 < first.len() && matches!(kind, Kind::Combine { .. }) { i + 1 } else { i })).map_or(Part::Main, |s| s.0);
+        let i = part.map_or(0, |i| if i + 1 < first.len() && onward(&kind, first[i].0) { i + 1 } else { i });
+        // Ist die Zeile schon gefüllt, geht es bei der ersten weiter, der noch etwas fehlt.
+        let part = first.get(i).copied().filter(|s| held(&kind, s.0, &st).is_empty()).or_else(|| missing(&kind, &st)).or(first.get(i).copied()).map_or(Part::Main, |s| s.0);
         if let (Kind::Thread { face, pitch, .. }, true) = (&mut kind, part == Part::Main) {
             suggest_pitch(face, pitch, &st);
         }
         let old = d.design.model.clone();
         let id = d.design.model.push(kind.clone());
-        d.open_form(Form { id, fresh: true, kind, part, auto: true, old, stale: true, focus: true, grab: None, poses: vec![] });
+        d.open_form(Form::new(id, true, kind, part, true, old));
     }
     /// Öffnet einen vorhandenen Schritt; so lange zeigt die Ansicht den Stand direkt danach.
     pub fn form_edit(&mut self, id: u32) {
@@ -628,7 +844,7 @@ impl App {
         d.design.model.upto = Some(i + 1);
         let part = slots(&kind).first().map_or(Part::Main, |s| s.0);
         d.sel.clear();
-        d.open_form(Form { id, fresh: false, kind, part, auto: false, old, stale: true, focus: true, grab: None, poses: vec![] });
+        d.open_form(Form::new(id, false, kind, part, false, old));
     }
     pub fn form_end(&mut self, ok: bool) {
         let Some(d) = self.mm() else { return };
@@ -684,10 +900,12 @@ impl App {
                 ui.painter().rect(r, k.rad(0.6), if on { k.soft } else { k.panel3 }, Stroke::new(1.0, if on { k.accent } else { k.border }), StrokeKind::Inside);
                 ui.painter().text(r.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(12.5), k.text);
                 let s = match (n.as_slice(), want) {
-                    ([], _) if part == Part::Targets => t("alle", "all").to_string(),
+                    ([], _) if part == Part::Targets || matches!(f.kind, Kind::Cells { .. } | Kind::Hull { .. } | Kind::MeshFix { .. }) => t("alle", "all").to_string(),
+                    ([], _) if optional(&f.kind, part) => t("ohne", "none").to_string(),
                     ([], _) => t("wählen", "choose").to_string(),
                     ([Pick::Plane(p)], Want::Plane) => plane_name(p).to_string(),
                     ([Pick::Axis(a)], _) => axis_name(a).to_string(),
+                    ([Pick::Point(p)], Want::Point) => point_name(p).to_string(),
                     (v, _) => v.len().to_string(),
                 };
                 ui.painter().text(r.right_center() - vec2(9.0, 0.0), Align2::RIGHT_CENTER, s, FontId::proportional(12.0), if on { k.accent2 } else { k.muted });
@@ -701,7 +919,7 @@ impl App {
             });
         }
         ui.add_space(4.0);
-        kind_ui(ui, f, &vars);
+        kind_ui(ui, f, &vars, &base);
         if matches!(f.kind, Kind::LayFlat { .. }) {
             self.poses_ui(ui, f, &base);
         }
@@ -722,8 +940,9 @@ impl App {
         if let Some(e) = &err {
             ui.add_space(4.0);
             // Solange nichts gewählt ist, ist das ein Hinweis und kein Fehler.
-            let soft = matches!(e, Error::NoProfile | Error::NoSketch | Error::NoFace | Error::NoEdge | Error::NoBody | Error::Pick | Error::Sections | Error::Nothing) && f.fresh;
-            ui.add(Label::new(RichText::new(crate::lang::msg(e.message(de()))).size(12.0).color(if soft { k.muted } else { k.danger })).wrap());
+            let soft = matches!(e, Error::NoProfile | Error::NoSketch | Error::NoFace | Error::NoEdge | Error::NoBody | Error::Pick | Error::Sections | Error::Nothing | Error::NoAxis | Error::NoPlane | Error::NoRim) && f.fresh;
+            let text = missing(&f.kind, &base).filter(|_| soft).map_or_else(|| crate::lang::msg(e.message(de())), |s| want_text(s.2).to_string());
+            ui.add(Label::new(RichText::new(text).size(12.0).color(if soft { k.muted } else { k.danger })).wrap());
         }
         let mut end = None;
         ui.add_space(8.0);
@@ -766,7 +985,18 @@ fn axis_name(a: &AxisRef) -> &'static str {
         AxisRef::Face(_) => t("Fläche", "Face"),
         AxisRef::Edge(_) => t("Kante", "Edge"),
         AxisRef::Line(..) => t("Skizzenlinie", "Sketch line"),
-        AxisRef::Free(..) => t("Freie Lage", "Free position"),
+        AxisRef::Free(..) | AxisRef::Points(..) | AxisRef::Planes(..) => t("Freie Lage", "Free position"),
+    }
+}
+fn point_name(p: &PointRef) -> &'static str {
+    match p {
+        PointRef::Origin => t("Ursprung", "Origin"),
+        PointRef::Made(_) => t("Eigener Punkt", "Custom point"),
+        PointRef::Corner { .. } => t("Ecke", "Corner"),
+        PointRef::Edge(_) => t("Kante", "Edge"),
+        PointRef::Face(_) => t("Fläche", "Face"),
+        PointRef::Sketch(..) => t("Skizzenpunkt", "Sketch point"),
+        PointRef::Free(_) => t("Freie Lage", "Free position"),
     }
 }
 pub fn want_text(w: Want) -> &'static str {
@@ -782,12 +1012,32 @@ pub fn want_text(w: Want) -> &'static str {
         Want::Item => t("Körper anklicken oder Schritte in der Zeitleiste wählen", "Click bodies or choose steps in the timeline"),
         Want::Path => t("Linien einer Skizze anklicken", "Click lines of a sketch"),
         Want::Spot => t("Stellen auf einer ebenen Fläche oder eine Skizze mit Punkten anklicken", "Click spots on a flat face or a sketch with points"),
+        Want::Dots => t("Eine Skizze mit Punkten anklicken oder im Browser wählen", "Click a sketch with points or choose it in the browser"),
+        Want::Point => t("Ecke, Kante, Kugel, Skizzenpunkt oder eigenen Punkt anklicken", "Click a corner, edge, sphere, sketch point or custom point"),
+        Want::Corner => t("Ecken eines Körpers anklicken", "Click corners of a body"),
     }
 }
 fn suggest_pitch(face: &FaceRef, pitch: &mut Num, st: &State) {
     if let Some(Surf::Cylinder { r, .. }) = set(face).then(|| st.face(face).ok()).flatten().map(|(b, f)| st.bodies[b].solid.faces[f as usize].surf) {
         *pitch = coarse(r * 2.0).into();
     }
+}
+/// Einzelne Angaben sind mit einem Klick erledigt, dann geht es mit der nächsten Zeile weiter.
+fn onward(k: &Kind, part: Part) -> bool {
+    matches!(
+        (k, part),
+        (Kind::Combine { .. } | Kind::Fingers { .. } | Kind::Tabs { .. }, Part::Main)
+            | (Kind::Plane { .. } | Kind::Axis { .. }, Part::Plane | Part::Point | Part::Point2)
+            | (Kind::Point { .. }, Part::Axis)
+    )
+}
+/// Zeilen, die leer bleiben dürfen.
+fn optional(k: &Kind, p: Part) -> bool {
+    p == Part::Targets || matches!((k, p), (Kind::Snap { .. }, Part::Into) | (Kind::Cells { .. } | Kind::Hull { .. } | Kind::MeshFix { .. }, Part::Main))
+}
+/// Die erste Zeile, die noch leer ist, aber eine Angabe braucht.
+fn missing(k: &Kind, st: &State) -> Option<(Part, &'static str, Want)> {
+    slots(k).into_iter().find(|s| !optional(k, s.0) && held(k, s.0, st).is_empty())
 }
 /// Neue Auswahl aus der Ansicht für die aktive Zeile.
 pub fn take(f: &mut Form, p: &Pick, at: V3, st: &State) -> bool {
@@ -797,9 +1047,7 @@ pub fn take(f: &mut Form, p: &Pick, at: V3, st: &State) -> bool {
     if let Kind::Thread { face, pitch, .. } = &mut f.kind {
         suggest_pitch(face, pitch, st);
     }
-    // Einzelne Angaben sind mit einem Klick erledigt, dann geht es mit der nächsten Zeile weiter.
-    let next = matches!((&f.kind, part), (Kind::Combine { .. }, Part::Main) | (Kind::Plane { def: PlaneDef::Angle(..) | PlaneDef::Middle(..) }, Part::Plane));
-    if next {
+    if onward(&f.kind, part) {
         let s = slots(&f.kind);
         if let Some(n) = s.iter().position(|x| x.0 == part).and_then(|i| s.get(i + 1)) {
             f.part = n.0;
@@ -819,7 +1067,7 @@ pub fn auto_op(f: &mut Form, st: &State) {
             Some(s) if on_face(&s.sketch.on) => Some(if *flip { Op::Cut } else { Op::Join }),
             _ => Some(Op::New),
         },
-        Kind::Primitive { on, .. } | Kind::Coil { on, .. } => Some(if on_face(on) { Op::Join } else { Op::New }),
+        Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Gear { on, .. } | Kind::Pulley { on, .. } | Kind::Splined { on, .. } => Some(if on_face(on) { Op::Join } else { Op::New }),
         _ => None,
     };
     if let (Some(o), Some(m)) = (op, op_mut(&mut f.kind)) {
@@ -827,7 +1075,7 @@ pub fn auto_op(f: &mut Form, st: &State) {
     }
 }
 
-fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars) {
+fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State) {
     let fo = &mut f.focus;
     let mm = "mm";
     match &mut f.kind {
@@ -947,6 +1195,9 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars) {
                         });
                     }
                 });
+                if let Some((dia, p)) = threads_ui(ui, None) {
+                    (*d, *thread, *kind) = (dia.into(), Some(p.into()), HoleKind::Simple);
+                }
             });
             num_field(ui, t("Durchmesser", "Diameter"), d, v, mm, fo);
             let mut through = depth.is_none();
@@ -1004,7 +1255,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars) {
                 }
             });
             if kind.screw() {
-                num_field(ui, t("Länge", "Distance"), len, v, mm, fo);
+                num_field(ui, t("Länge", "Length"), len, v, mm, fo);
             }
             ui.checkbox(bore, t("Passende Bohrung", "Matching hole"));
             if *bore {
@@ -1045,12 +1296,231 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars) {
                 num_field(ui, t("Spiel für Druck", "Print clearance"), &mut p.play, v, mm, &mut false);
             }
         }
-        Kind::Thread { pitch, left, play, .. } => {
+        Kind::Thread { face, pitch, left, play } => {
+            let dia = set(face).then(|| st.face(face).ok()).flatten().and_then(|(b, f)| if let Surf::Cylinder { r, .. } = st.bodies[b].solid.faces[f as usize].surf { Some(r * 2.0) } else { None });
+            if let Some((_, p)) = threads_ui(ui, dia) {
+                *pitch = p.into();
+            }
             num_field(ui, t("Steigung", "Pitch"), pitch, v, mm, fo);
             num_field(ui, t("Spiel für Druck", "Print clearance"), play, v, mm, &mut false);
             ui.checkbox(left, t("Linksgewinde", "Left-handed"));
         }
-        Kind::Fillet { r, .. } => _ = num_field(ui, t("Radius", "Radius"), r, v, mm, fo),
+        Kind::Fillet { r, r2, .. } => {
+            num_field(ui, t("Radius", "Radius"), r, v, mm, fo);
+            let mut two = r2.is_some();
+            if ui.checkbox(&mut two, t("Anderer Radius am Ende", "Different radius at the end")).changed() {
+                *r2 = two.then(|| r.clone());
+            }
+            if let Some(r) = r2 {
+                num_field(ui, t("Radius am Ende", "End radius"), r, v, mm, &mut false);
+            }
+        }
+        Kind::SplitFace { sketch, .. } => {
+            let mut on = sketch.is_some();
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut on, false, t("An einer Ebene", "At a plane"));
+                ui.selectable_value(&mut on, true, t("An einer Skizze", "At a sketch"));
+            });
+            if on != sketch.is_some() {
+                *sketch = on.then(|| st.sketches.keys().last().copied().unwrap_or(0));
+                f.part = if on { Part::Axis } else { Part::Plane };
+            }
+        }
+        Kind::Dome { h, .. } => _ = num_field(ui, t("Höhe", "Height"), h, v, mm, fo),
+        Kind::Emboss { h, .. } => {
+            num_field(ui, t("Höhe", "Height"), h, v, mm, fo);
+            hint(ui, t("Eine negative Höhe prägt nach innen.", "A negative height engraves inward."));
+        }
+        Kind::Corner { a, .. } => _ = num_field(ui, t("Abstand", "Offset"), a, v, mm, fo),
+        Kind::Hull { shape, gap, keep, .. } => {
+            choice(ui, "wrap", shape, &[(Wrap::Convex, t("Eng anliegend", "Tight hull")), (Wrap::Box, t("Quader", "Box")), (Wrap::Cylinder, t("Zylinder", "Cylinder"))], 200.0);
+            num_field(ui, t("Zugabe", "Margin"), gap, v, mm, fo);
+            ui.checkbox(keep, t("Ausgangskörper behalten", "Keep original bodies"));
+        }
+        Kind::Fingers { n, play, .. } => {
+            num_field(ui, t("Anzahl", "Count"), n, v, "", fo);
+            num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
+        }
+        Kind::Tabs { n, w, len, play, .. } => {
+            num_field(ui, t("Anzahl", "Count"), n, v, "", fo);
+            num_field(ui, t("Breite", "Width"), w, v, mm, fo);
+            num_field(ui, t("Länge", "Length"), len, v, mm, &mut false);
+            num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
+            hint(ui, t("Bei Länge 0 gehen die Zapfen genau durch das Gegenstück.", "With length 0 the tabs go exactly through the counterpart."));
+        }
+        Kind::Dogbone { d, side, .. } => {
+            num_field(ui, t("Fräser", "Cutter"), d, v, mm, fo);
+            ui.checkbox(side, t("Nur zu einer Seite", "To one side only"));
+        }
+        Kind::Boss { spots, d, h, hole, deep, draft, ribs, reach, flip, .. } => {
+            ui.menu_button(t("Schraube", "Screw"), |ui| {
+                for m in &METRIC {
+                    if ui.button(m.name).clicked() {
+                        // Kernloch zum Selbstschneiden, Wand etwa so dick wie die Schraube.
+                        (*hole, *d) = (((m.d * 8.4).round() / 10.0).into(), ((m.d * 23.0).round() / 10.0).into());
+                    }
+                }
+            });
+            num_field(ui, t("Durchmesser", "Diameter"), d, v, mm, fo);
+            num_field(ui, t("Höhe", "Height"), h, v, mm, fo);
+            num_field(ui, t("Schraubloch", "Screw hole"), hole, v, mm, &mut false);
+            num_field(ui, t("Lochtiefe", "Hole depth"), deep, v, mm, &mut false);
+            num_field(ui, t("Schräge", "Taper"), draft, v, "°", &mut false);
+            num_field(ui, t("Rippen", "Ribs"), ribs, v, "", &mut false);
+            num_field(ui, t("Rippenbreite", "Rib reach"), reach, v, mm, &mut false);
+            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            spots_ui(ui, spots);
+        }
+        Kind::Lip { w, h, play, groove, outside, .. } => {
+            ui.horizontal(|ui| {
+                ui.selectable_value(groove, false, t("Steg", "Lip"));
+                ui.selectable_value(groove, true, t("Nut", "Groove"));
+            });
+            num_field(ui, t("Breite", "Width"), w, v, mm, fo);
+            num_field(ui, t("Höhe", "Height"), h, v, mm, fo);
+            num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
+            ui.checkbox(outside, t("An der Außenseite", "Along the outside"));
+        }
+        Kind::Snap { spots, turn, w, t: thick, len, hook, angle, flip, into, play, .. } => {
+            num_field(ui, t("Länge", "Length"), len, v, mm, fo);
+            num_field(ui, t("Breite", "Width"), w, v, mm, fo);
+            num_field(ui, t("Dicke", "Thickness"), thick, v, mm, &mut false);
+            num_field(ui, t("Haken", "Hook"), hook, v, mm, &mut false);
+            num_field(ui, t("Einführwinkel", "Lead-in angle"), angle, v, "°", &mut false);
+            num_field(ui, t("Drehung", "Rotation"), turn, v, "°", &mut false);
+            if !into.is_empty() {
+                num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
+            }
+            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            spots_ui(ui, spots);
+        }
+        Kind::Gear { at, turn, kind, m, z, width, angle, helix, double, bore, play, .. } => {
+            choice(ui, "gear", kind, &[(GearKind::Spur, t("Stirnrad", "Spur gear")), (GearKind::Inner, t("Hohlrad", "Ring gear")), (GearKind::Rack, t("Zahnstange", "Rack"))], 200.0);
+            num_field(ui, t("Modul", "Module"), m, v, mm, fo);
+            num_field(ui, t("Zähne", "Teeth"), z, v, "", fo);
+            num_field(ui, t("Breite", "Width"), width, v, mm, fo);
+            num_field(ui, match kind {
+                GearKind::Spur => t("Bohrung", "Hole"),
+                GearKind::Inner => t("Außen", "Outside"),
+                GearKind::Rack => t("Sockel", "Base"),
+            }, bore, v, mm, &mut false);
+            num_field(ui, t("Schrägung", "Helix angle"), helix, v, "°", &mut false);
+            if helix.get(v).is_ok_and(|h| h != 0.0) {
+                ui.checkbox(double, t("Pfeilverzahnung", "Herringbone teeth"));
+            }
+            num_field(ui, t("Eingriffswinkel", "Pressure angle"), angle, v, "°", &mut false);
+            num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
+            if let (Ok(m), Ok(z), true) = (m.get(v), z.get(v), *kind != GearKind::Rack) {
+                hint(ui, &t("Teilkreis {} mm. Zwei Räder greifen im Abstand der halben Summe ihrer Teilkreise.", "Pitch circle {} mm. Two gears mesh at half the sum of their pitch circles.").replace("{}", &super::num(m * z)));
+            }
+            seat_ui(ui, at, turn, v);
+        }
+        Kind::Pulley { at, turn, belt, z, width, flange, bore, play, .. } => {
+            choice(ui, "belt", belt, &Belt::ALL.map(|b| (b, b.name())), 200.0);
+            num_field(ui, t("Zähne", "Teeth"), z, v, "", fo);
+            num_field(ui, t("Breite", "Width"), width, v, mm, fo);
+            num_field(ui, t("Bordscheibe", "Flange"), flange, v, mm, &mut false);
+            num_field(ui, t("Bohrung", "Hole"), bore, v, mm, &mut false);
+            num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
+            if let Ok(z) = z.get(v) {
+                hint(ui, &format!("{} {} mm", t("Außendurchmesser", "Outer diameter"), super::num(belt.outer(z.max(0.0) as usize))));
+            }
+            seat_ui(ui, at, turn, v);
+        }
+        Kind::Splined { at, turn, n, inner, outer, b, len, play, op, .. } => {
+            ui.menu_button(t("Größe", "Size"), |ui| {
+                for s in SPLINES {
+                    if ui.button(s.0).clicked() {
+                        (*n, *inner, *outer, *b) = ((s.1 as f64).into(), s.2.into(), s.3.into(), s.4.into());
+                    }
+                }
+            });
+            num_field(ui, t("Keile", "Splines"), n, v, "", fo);
+            num_field(ui, t("Innen", "Inside"), inner, v, mm, fo);
+            num_field(ui, t("Außen", "Outside"), outer, v, mm, fo);
+            num_field(ui, t("Keilbreite", "Spline width"), b, v, mm, fo);
+            num_field(ui, t("Länge", "Length"), len, v, mm, &mut false);
+            if *op == Op::Cut {
+                num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
+            }
+            seat_ui(ui, at, turn, v);
+        }
+        Kind::MeshFix { crumbs, tol, smooth, .. } => {
+            num_field(ui, t("Krümel bis", "Crumbs up to"), crumbs, v, "mm³", fo);
+            num_field(ui, t("Abweichung", "Deviation"), tol, v, mm, &mut false);
+            num_field(ui, t("Glätten bis", "Smooth up to"), smooth, v, "°", &mut false);
+            hint(ui, t("Die Abweichung verringert die Dreiecke. Glätten erkennt Ebenen, Zylinder und Kugeln. 0 schaltet aus.", "Deviation reduces the triangles. Smoothing recognizes planes, cylinders and spheres. 0 turns it off."));
+            let n: usize = held(&f.kind, Part::Main, st).iter().filter_map(|p| if let Pick::Body(b) = p { st.body(*b).ok() } else { None }).map(|b| b.solid.tris.len()).sum();
+            hint(ui, &format!("{} {n}", t("Dreiecke vorher:", "Triangles before:")));
+        }
+        Kind::PatternPath { n, gap, align, .. } => {
+            num_field(ui, t("Anzahl", "Count"), n, v, "", fo);
+            let mut on = gap.is_some();
+            if ui.checkbox(&mut on, t("Fester Abstand", "Fixed spacing")).changed() {
+                *gap = on.then(|| "10".into());
+            }
+            if let Some(g) = gap {
+                num_field(ui, t("Abstand", "Offset"), g, v, mm, &mut false);
+            }
+            ui.checkbox(align, t("Mit dem Weg drehen", "Turn with the path"));
+        }
+        Kind::PatternPoints { .. } => hint(ui, t("Der Punkt, der dem Original am nächsten liegt, gehört ihm.", "The point closest to the original belongs to it.")),
+        Kind::Grid { cell, size, wall, border, whole, depth, flip, .. } => {
+            choice(ui, "cell", cell, &[(Cell::Hex, t("Waben", "Honeycomb")), (Cell::Square, t("Quadrate", "Squares")), (Cell::Round, t("Kreise", "Circles")), (Cell::Triangle, t("Dreiecke", "Triangles"))], 200.0);
+            num_field(ui, t("Öffnung", "Opening"), size, v, mm, fo);
+            num_field(ui, t("Steg", "Web"), wall, v, mm, fo);
+            num_field(ui, t("Rand", "Rim"), border, v, mm, &mut false);
+            ui.checkbox(whole, t("Nur ganze Öffnungen", "Whole openings only"));
+            let mut through = depth.is_none();
+            if ui.checkbox(&mut through, t("Durch alles", "Through all")).changed() {
+                *depth = (!through).then(|| "2".into());
+            }
+            if let Some(x) = depth {
+                num_field(ui, t("Tiefe", "Depth"), x, v, mm, &mut false);
+            }
+            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+        }
+        Kind::Cells { bodies, at, join, keep } => {
+            ui.checkbox(join, t("Zu einem Körper verbinden", "Join into one body"));
+            ui.checkbox(keep, t("Ausgangskörper behalten", "Keep original bodies"));
+            if ui.button(t("Zellen einzeln wählen", "Choose individual cells")).clicked() {
+                let l: Vec<_> = st.bodies.iter().filter(|b| bodies.is_empty() || bodies.contains(&b.id)).map(|b| b.solid.clone()).collect();
+                f.cells = pixelflop_cad::joints::cells(&l).unwrap_or_default().iter().filter_map(|s| Some((pixelflop_cad::joints::within(s)?, s.mass().volume))).take(60).collect();
+            }
+            for (i, (p, vol)) in f.cells.iter().enumerate() {
+                let mut on = at.is_empty() || at.contains(p);
+                if ui.checkbox(&mut on, format!("{} {}: {} cm³", t("Zelle", "Cell"), i + 1, super::num(vol / 1000.0))).changed() {
+                    if at.is_empty() {
+                        *at = f.cells.iter().map(|c| c.0).collect();
+                    }
+                    at.retain(|x| x != p);
+                    if on {
+                        at.push(*p);
+                    }
+                }
+            }
+        }
+        Kind::Point { def } => {
+            let mut n = match def {
+                PointDef::On(_) => 0,
+                PointDef::At(_) => 1,
+                PointDef::Meet(..) => 2,
+            };
+            if choice(ui, "point", &mut n, &[(0, t("An einer Ecke oder Kante", "At a corner or edge")), (1, t("Freie Lage", "Free position")), (2, t("Achse trifft Ebene", "Axis meets plane"))], 200.0) {
+                (*def, f.part) = match n {
+                    0 => (PointDef::On(PointRef::Origin), Part::Point),
+                    1 => (PointDef::At(["0".into(), "0".into(), "0".into()]), Part::Main),
+                    _ => (PointDef::Meet(AxisRef::Z, PlaneRef::Xy), Part::Axis),
+                };
+            }
+            if let PointDef::At(p) = def {
+                for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
+                    num_field(ui, n, &mut p[i], v, mm, fo);
+                }
+            }
+        }
+        Kind::Plane { def: PlaneDef::Tangent(_, w) } => _ = num_field(ui, t("Winkel", "Angle"), w, v, "°", fo),
+        Kind::Plane { def: PlaneDef::Path { at, .. } } => _ = num_field(ui, t("Stelle", "Position"), at, v, "%", fo),
         Kind::Chamfer { a, b, .. } => {
             num_field(ui, t("Breite", "Width"), a, v, mm, fo);
             let mut two = b.is_some();
@@ -1138,6 +1608,51 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars) {
             *opacity = (o * 2.55).round() as u8;
         }
         _ => {}
+    }
+}
+/// Lage und Drehung auf der gewählten Ebene.
+fn seat_ui(ui: &mut Ui, at: &mut [Num; 3], turn: &mut Num, v: &Vars) {
+    ui.add_space(4.0);
+    for (i, n) in ["X", "Y", t("Abstand", "Offset")].iter().enumerate() {
+        num_field(ui, n, &mut at[i], v, "mm", &mut false);
+    }
+    num_field(ui, t("Drehung", "Rotation"), turn, v, "°", &mut false);
+}
+/// Gewindereihen nach Norm. Mit Durchmesser nur, was darauf passt. Ergibt Nennmaß und Steigung.
+fn threads_ui(ui: &mut Ui, dia: Option<f64>) -> Option<(f64, f64)> {
+    let mut got = None;
+    ui.menu_button(t("Gewindereihe", "Thread series"), |ui| {
+        let mut none = true;
+        for (name, list) in &THREADS {
+            let list: Vec<_> = list.iter().filter(|x| dia.is_none_or(|d| (x.1 - d).abs() < 0.03 * d + 0.05)).collect();
+            if list.is_empty() {
+                continue;
+            }
+            none = false;
+            ui.menu_button(series_name(name), |ui| {
+                ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for (n, d, p) in list {
+                        if ui.button(format!("{n}  ·  {} × {}", super::num(*d), super::num(*p))).clicked() {
+                            got = Some((*d, *p));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
+        if none {
+            ui.label(t("Zu diesem Durchmesser gibt es kein Normgewinde.", "There is no standard thread for this diameter."));
+        }
+    });
+    got
+}
+fn series_name(s: &str) -> &'static str {
+    match s {
+        "M" => t("Metrisch, Regelgewinde", "Metric coarse"),
+        "MF" => t("Metrisch, Feingewinde", "Metric fine"),
+        "UNC" => t("Zoll, grob (UNC)", "Inch coarse (UNC)"),
+        "UNF" => t("Zoll, fein (UNF)", "Inch fine (UNF)"),
+        _ => t("Rohrgewinde (G)", "Pipe thread (G)"),
     }
 }
 fn wires() -> [(Wire, &'static str); 3] {

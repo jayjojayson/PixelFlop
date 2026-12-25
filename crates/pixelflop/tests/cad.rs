@@ -26,7 +26,9 @@ fn app(theme: Theme) -> H {
     });
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_eframe(move |cc| {
         let set = Settings { theme, lang: Some(pixelflop::lang::Lang::De), check_updates: false, ..Default::default() };
-        App::new(&cc.egui_ctx, set)
+        let mut a = App::new(&cc.egui_ctx, set);
+        a.use_gpu(cc.wgpu_render_state.as_ref());
+        a
     });
     h.run_steps(3);
     h
@@ -188,7 +190,7 @@ fn every_command_opens_and_closes() {
     assert!((v - 80.0 * 50.0 * 24.0).abs() < 1e-6);
     use CadCmd::*;
     // `Send` öffnet ein echtes Programm und hat einen eigenen Test mit einem Ersatz dafür.
-    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportObj, ExportPly, ExportSketch, ToImage, Send];
+    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportSketch, ToImage, Send];
     let around = |h: &mut H, c: CadCmd| {
         h.state_mut().cad_run(c);
         h.run_steps(3);
@@ -723,4 +725,250 @@ fn parts_ribs_walls_and_print_helpers() {
     h.get_by_label("Fertig").click();
     calm(&mut h);
     assert!((volume(&h) - 62.0 * 2.0 * 10.0).abs() < 25.0, "{}", volume(&h));
+}
+
+/// Leeres Modell mit fertigen Schritten, dann Blick von schräg oben.
+fn scene(steps: serde_json::Value) -> H {
+    let mut h = new_model(Theme::Dark);
+    add(&mut h, steps);
+    h
+}
+fn add(h: &mut H, steps: serde_json::Value) {
+    let d = h.state_mut().mm().unwrap();
+    for k in serde_json::from_value::<Vec<Kind>>(steps).unwrap() {
+        d.design.add("x", k).unwrap();
+    }
+    d.touch();
+    h.state_mut().cad_run(CadCmd::Home);
+    calm(h);
+}
+fn sketch_of(h: &mut H, z: f64, draw: impl Fn(&mut pixelflop_cad::sketch::Sketch)) {
+    sketch_on(h, pixelflop_cad::refs::PlaneRef::Free(pixelflop_cad::math::Frame { o: [0.0, 0.0, z], ..pixelflop_cad::math::Frame::XY }), draw);
+}
+fn sketch_on(h: &mut H, on: pixelflop_cad::refs::PlaneRef, draw: impl Fn(&mut pixelflop_cad::sketch::Sketch)) {
+    let mut sketch = pixelflop_cad::sketch::Sketch::new(on);
+    draw(&mut sketch);
+    let d = h.state_mut().mm().unwrap();
+    d.design.add("x", Kind::Sketch { sketch }).unwrap();
+    d.touch();
+    h.state_mut().cad_run(CadCmd::Home);
+    calm(h);
+}
+fn sound(h: &H) {
+    let d = h.state().m().unwrap();
+    assert!(d.design.errors.iter().all(Option::is_none), "{:?} {:?}", d.design.errors, d.design.model.steps.last());
+}
+/// Befehl aufrufen, Stellen anklicken, übernehmen.
+fn pick(h: &mut H, c: CadCmd, at: &[V3], name: &str) {
+    h.state_mut().cad_run(c);
+    h.run_steps(2);
+    for p in at {
+        click(h, *p);
+    }
+    calm(h);
+    if !name.is_empty() {
+        shot(h, name);
+    }
+    key(h, Key::Enter);
+    calm(h);
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Idle), "{c:?} bleibt offen: {:?}", h.state().m().unwrap().design.errors);
+    sound(h);
+}
+fn boxed(at: [f64; 3], size: [f64; 3]) -> serde_json::Value {
+    serde_json::json!({"type": "primitive", "shape": "box", "at": at, "size": size, "op": "new"})
+}
+
+#[test]
+fn face_commands_work_by_clicking() {
+    use serde_json::json;
+    let block = || scene(json!([boxed([0.0; 3], [40.0, 30.0, 20.0])]));
+    let v = 24_000.0;
+    let mut h = block();
+    pick(&mut h, CadCmd::Dome, &[[0.0, 0.0, 20.0]], "cad-dome");
+    assert!(volume(&h) > v + 100.0);
+    let mut h = block();
+    pick(&mut h, CadCmd::Corner, &[[20.0, -15.0, 20.0], [-20.0, -15.0, 20.0]], "cad-corner");
+    assert!((volume(&h) - (v - 2.0 * 125.0 / 6.0)).abs() < 1e-3, "{}", volume(&h));
+    // Rundung mit zwei Radien, danach die Rundung wieder löschen
+    let mut h = block();
+    add(&mut h, json!([{"type": "fillet", "edges": [{"at": [20, 0, 20]}], "r": 3, "r2": 6}]));
+    assert!(volume(&h) < v);
+    pick(&mut h, CadCmd::DeleteFace, &[[18.7, 0.0, 18.7]], "cad-delface");
+    assert!((volume(&h) - v).abs() < 1.0, "{}", volume(&h));
+    // Teilen an einer Ebene, dann nur die eine Hälfte ziehen
+    let mut h = block();
+    pick(&mut h, CadCmd::SplitFace, &[[5.0, 5.0, 20.0]], "");
+    h.state_mut().cad_run(CadCmd::PushPull);
+    h.run_steps(2);
+    click(&mut h, [5.0, -8.0, 20.0]);
+    calm(&mut h);
+    key(&mut h, Key::Enter);
+    sound(&h);
+    let d = volume(&h) - v;
+    assert!(d.abs() > 100.0 && (d / 600.0).fract().abs() < 1e-6, "{d}");
+    // Prägen auf eine runde Wand
+    let mut h = scene(json!([{"type": "primitive", "shape": "cylinder", "at": [0, 0, 0], "size": [40, 40, 40], "op": "new"}]));
+    let a = volume(&h);
+    sketch_on(&mut h, pixelflop_cad::refs::PlaneRef::Xz, |s| _ = s.add_circle([0.0, 20.0], 6.0));
+    pick(&mut h, CadCmd::Emboss, &[[0.0, -20.0, 5.0]], "cad-emboss");
+    let e = volume(&h) - a;
+    assert!((e - std::f64::consts::PI * 36.0).abs() < 12.0, "{e}");
+}
+
+#[test]
+fn bodies_joints_and_parts_work_by_clicking() {
+    use serde_json::json;
+    let two = || scene(json!([boxed([0.0; 3], [60.0, 40.0, 4.0]), boxed([0.0, 18.0, 0.0], [60.0, 4.0, 40.0])]));
+    let mut h = two();
+    pick(&mut h, CadCmd::Fingers, &[], "cad-fingers");
+    let d = h.state().m().unwrap();
+    assert_eq!(d.design.state().bodies.len(), 2);
+    let mut h = scene(json!([boxed([0.0; 3], [30.0, 30.0, 30.0]), boxed([20.0, 0.0, 0.0], [30.0, 20.0, 20.0])]));
+    pick(&mut h, CadCmd::Cells, &[], "");
+    assert_eq!(h.state().m().unwrap().design.state().bodies.len(), 3);
+    let mut h = scene(json!([boxed([0.0; 3], [10.0, 10.0, 10.0]), boxed([40.0, 0.0, 0.0], [10.0, 10.0, 10.0])]));
+    pick(&mut h, CadCmd::Hull, &[[0.0, 0.0, 10.0], [40.0, 0.0, 10.0]], "");
+    assert!((volume(&h) - 2000.0 - 5000.0).abs() < 1.0, "{}", volume(&h));
+    // Schraubdom und Schnapphaken auf einer Platte
+    let mut h = scene(json!([boxed([0.0; 3], [80.0, 50.0, 3.0])]));
+    let v = volume(&h);
+    pick(&mut h, CadCmd::Boss, &[[-20.0, 0.0, 3.0]], "cad-boss");
+    assert!(volume(&h) > v + 200.0);
+    let v = volume(&h);
+    pick(&mut h, CadCmd::SnapHook, &[[20.0, 0.0, 3.0]], "cad-snap");
+    assert!(volume(&h) > v + 100.0);
+    assert_eq!(h.state().m().unwrap().design.state().bodies.len(), 1);
+    // Falz am Rand einer offenen Schale
+    let mut h = scene(json!([boxed([0.0; 3], [60.0, 40.0, 20.0]), {"type": "shell", "body": [1, 0], "open": [{"at": [0, 0, 20]}], "t": 2}]));
+    let v = volume(&h);
+    pick(&mut h, CadCmd::Lip, &[[29.0, 0.0, 20.0]], "cad-lip");
+    assert!(volume(&h) > v + 100.0);
+    // Fräsecken in einer Tasche
+    let mut h = scene(json!([boxed([0.0; 3], [60.0, 40.0, 10.0]), {"type": "primitive", "shape": "box", "at": [0, 0, 0], "size": [30, 20, 10], "op": "cut"}]));
+    let v = volume(&h);
+    pick(&mut h, CadCmd::Dogbone, &[[-15.0, 10.0, 7.0], [15.0, 10.0, 7.0]], "cad-dogbone");
+    assert!(volume(&h) < v - 10.0);
+    // Zapfen an einer Platte, Schlitze in der anderen
+    let mut h = scene(json!([boxed([0.0, 0.0, 4.0], [4.0, 60.0, 40.0]), boxed([0.0; 3], [60.0, 80.0, 4.0])]));
+    let v = volume(&h);
+    add(&mut h, json!([{"type": "tabs", "face": {"at": [0, 0, 4]}, "into": [2, 0], "n": 2, "w": 10, "len": 0, "play": 0.1}]));
+    sound(&h);
+    assert!((volume(&h) - v).abs() < 60.0);
+    shot(&mut h, "cad-tabs");
+}
+
+#[test]
+fn gears_patterns_and_grids_work_by_clicking() {
+    use serde_json::json;
+    let mut h = new_model(Theme::Dark);
+    pick(&mut h, CadCmd::Gear, &[], "cad-gear");
+    let x = h.state().m().unwrap().bounds();
+    assert!((x.size()[0] - 44.0).abs() < 0.3, "{:?}", x.size());
+    for (c, n) in [(CadCmd::Pulley, "cad-pulley"), (CadCmd::Splined, "cad-splined")] {
+        let mut h = new_model(Theme::Dark);
+        pick(&mut h, c, &[], n);
+        assert!(volume(&h) > 500.0);
+    }
+    // Wabengitter aus einem Skizzenkreis in einer Platte
+    let mut h = scene(json!([boxed([0.0; 3], [80.0, 80.0, 4.0])]));
+    sketch_of(&mut h, 4.0, |s| _ = s.add_circle([0.0, 0.0], 32.0));
+    let v = volume(&h);
+    pick(&mut h, CadCmd::Grid, &[], "cad-grid");
+    assert!(volume(&h) < v * 0.8, "{}", volume(&h));
+    // Muster auf Punkten und entlang eines Bogens
+    let mut h = scene(json!([boxed([0.0; 3], [6.0, 6.0, 6.0])]));
+    sketch_of(&mut h, 0.0, |s| {
+        for p in [[0.0, 0.0], [20.0, 5.0], [35.0, -10.0]] {
+            s.point(p);
+        }
+    });
+    pick(&mut h, CadCmd::PatPoints, &[], "");
+    assert_eq!(h.state().m().unwrap().design.state().bodies.len(), 3);
+    let mut h = scene(json!([boxed([0.0; 3], [6.0, 6.0, 6.0])]));
+    sketch_of(&mut h, 0.0, |s| {
+        s.add_line([0.0, 0.0], [30.0, 0.0]);
+        let b = *s.points.iter().find(|p| *p.1 == [30.0, 0.0]).unwrap().0;
+        s.add_line(pixelflop_cad::sketch::At::Old(b), [30.0, 30.0]);
+    });
+    pick(&mut h, CadCmd::PatPath, &[], "cad-patpath");
+    assert_eq!(h.state().m().unwrap().design.state().bodies.len(), 5);
+}
+
+#[test]
+fn points_planes_and_axes_work_by_clicking() {
+    use serde_json::json;
+    let mut h = scene(json!([boxed([0.0; 3], [40.0, 30.0, 20.0]), {"type": "primitive", "shape": "cylinder", "at": [50, 0, 0], "size": [20, 20, 20], "op": "new"}]));
+    pick(&mut h, CadCmd::PlaneThrough, &[[-20.0, -15.0, 20.0], [20.0, -15.0, 0.0], [20.0, 15.0, 20.0]], "cad-plane3");
+    let made = |h: &H| h.state().m().unwrap().design.model.steps.last().unwrap().id;
+    let f = h.state().m().unwrap().design.state().planes[&made(&h)];
+    assert!(f.n().iter().all(|x| x.abs() > 0.3), "{:?}", f.n());
+    pick(&mut h, CadCmd::PlaneTangent, &[[50.0, -10.0, 10.0]], "");
+    let f = h.state().m().unwrap().design.state().planes[&made(&h)];
+    assert!((pixelflop_cad::math::dot(f.n(), [0.0, 0.0, 1.0])).abs() < 1e-6);
+    pick(&mut h, CadCmd::Point, &[[20.0, -15.0, 20.0]], "");
+    let p = made(&h);
+    assert_eq!(h.state().m().unwrap().design.state().points[&p].map(f64::round), [20.0, -15.0, 20.0]);
+    // Der eigene Punkt lässt sich wieder anklicken.
+    pick(&mut h, CadCmd::AxisPoints, &[[20.0, -15.0, 20.0], [-20.0, -15.0, 20.0]], "cad-axis2");
+    let (_, d) = h.state().m().unwrap().design.state().axes[&made(&h)];
+    assert!(d[0].abs() > 0.999);
+    pick(&mut h, CadCmd::AxisPlanes, &[[0.0, 0.0, 20.0], [0.0, -15.0, 10.0]], "");
+    sketch_of(&mut h, 0.0, |s| {
+        s.add_line([0.0, -30.0], [60.0, -40.0]);
+    });
+    pick(&mut h, CadCmd::PlanePath, &[[30.0, -35.0, 0.0]], "");
+}
+
+#[test]
+fn step_files_come_back_with_names() {
+    let mut h = new_model(Theme::Dark);
+    bracket(&mut h);
+    let v = volume(&h);
+    let b = pixelflop_cad::io::write(&h.state().m().unwrap().parts(&[]), "step").unwrap();
+    let p = std::env::temp_dir().join(format!("pixelflop-cad-{}.step", std::process::id()));
+    std::fs::write(&p, b).unwrap();
+    let mut h = new_model(Theme::Light);
+    pixelflop::cad::tools::run(h.state_mut(), "open_model", serde_json::json!({"path": p})).map_err(|e| e.to_string()).unwrap();
+    calm(&mut h);
+    let _ = std::fs::remove_file(&p);
+    assert!((volume(&h) - v).abs() < v * 2e-3, "{} {v}", volume(&h));
+    h.get_by_label("Halter");
+    shot(&mut h, "cad-step");
+}
+
+/// Grafikkarte und Prozessor müssen dasselbe Bild ergeben.
+#[test]
+fn graphics_card_draws_the_same_picture() {
+    use pixelflop_cad::view::{Camera, render};
+    let mut h = new_model(Theme::Dark);
+    bracket(&mut h);
+    let Some(mut card) = h.state_mut().cad.card.take() else { return };
+    assert!(card.runs > 0, "Die Ansicht nutzt die Grafikkarte nicht");
+    let k = pixelflop::theme::tk();
+    let size = [700, 500];
+    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true)] {
+        let d = h.state_mut().mm().unwrap();
+        let mut s = view::scene(d, &d.design.state(), &k, false);
+        s.items[0].tint = vec![(0, [1.0, 0.0, 0.0], 0.6), (3, [0.0, 1.0, 0.0], 0.4)];
+        s.items[0].ghost = ghost;
+        s.cap = [1.0, 0.6, 0.2];
+        if cut {
+            s.clip = Some(([0.0, 0.6, 0.8], 9.0));
+        }
+        s.lines.push(pixelflop_cad::view::Line { a: [-40.0, 0.0, 3.0], b: [40.0, 0.0, 3.0], color: [0.2, 0.9, 1.0, 1.0], width: 4.0, over: true });
+        let mut c = Camera { persp, ..d.cam };
+        c.yaw += n as f64;
+        card.load(9, None, &s).unwrap();
+        card.draw(&c, size, &[]).unwrap();
+        let (a, b) = (card.read().unwrap(), render(&s, &c, size[0], size[1], 3).rgba);
+        assert!(b.chunks(4).filter(|p| p[3] > 0).count() > 20_000);
+        let far = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 60).count() as f64 / a.len() as f64;
+        let mean = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.len() as f64;
+        if let Ok(dir) = std::env::var("PIXELFLOP_SHOTS") {
+            for (n, v) in [(format!("card-{n}-a"), &a), (format!("card-{n}-b"), &b)] {
+                std::fs::write(std::path::Path::new(&dir).join(n + ".rgba"), v).unwrap();
+            }
+        }
+        assert!(far < 0.004 && mean < 0.8, "Bild {n}: {far:.4} weit daneben, im Mittel {mean:.2}");
+    }
 }

@@ -22,7 +22,7 @@ impl Default for Camera {
     }
 }
 /// Abstand der Kamera als Vielfaches des Ausschnitts.
-const FAR: f64 = 1.75;
+pub const FAR: f64 = 1.75;
 impl Camera {
     /// Richtungen nach rechts, nach oben und zum Betrachter.
     pub fn axes(&self) -> [V3; 3] {

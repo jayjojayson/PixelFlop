@@ -105,6 +105,12 @@ impl Surf {
 pub struct Face {
     pub name: Name,
     pub surf: Surf,
+    /// Geteilte Flächen tragen verschiedene Zahlen und wachsen deshalb nicht wieder zusammen.
+    #[serde(default, skip_serializing_if = "none")]
+    pub tag: u32,
+}
+fn none(t: &u32) -> bool {
+    *t == 0
 }
 
 /// Kante zwischen zwei Flächen als Folge von Ecken.
@@ -173,7 +179,7 @@ impl Builder {
     }
     pub fn face(&mut self, name: Name, surf: Surf) -> u32 {
         *self.names.entry(name).or_insert_with(|| {
-            self.faces.push(Face { name, surf });
+            self.faces.push(Face { name, surf, tag: 0 });
             self.faces.len() as u32 - 1
         })
     }
@@ -308,7 +314,7 @@ impl Solid {
             to[*f as usize] = to[*t as usize];
         }
         let mut s = Solid {
-            verts: g.vert_properties.chunks_exact(n.max(1)).map(|c| [c[0], c[1], c[2]]).collect(),
+            verts: g.vert_properties.chunks_exact(n.max(1)).map(|c| [tick(c[0]), tick(c[1]), tick(c[2])]).collect(),
             tris: g.tri_verts.chunks_exact(3).map(|c| [0, 1, 2].map(|i| to[c[i] as usize])).collect(),
             of: g.face_id.iter().map(|f| *f as u32).collect(),
             faces: a.iter().chain(b).cloned().collect(),
@@ -336,7 +342,7 @@ impl Solid {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
                 if let Some(&j) = half.get(&(b, a)) {
                     let (f, g) = (self.of[i].min(self.of[j as usize]), self.of[i].max(self.of[j as usize]));
-                    if f == g || *same.entry((f, g)).or_insert_with(|| self.faces[f as usize].surf.same(&self.faces[g as usize].surf)) {
+                    if f == g || *same.entry((f, g)).or_insert_with(|| self.faces[f as usize].tag == self.faces[g as usize].tag && self.faces[f as usize].surf.same(&self.faces[g as usize].surf)) {
                         let (p, q) = (root(&mut up, i as u32), root(&mut up, j));
                         up[p.max(q) as usize] = p.min(q);
                     }
@@ -495,6 +501,26 @@ impl Solid {
     pub fn parts(&self) -> usize {
         self.manifold().map_or(0, |m| m.decompose().len())
     }
+    /// Fasst Körper zusammen, die sich nicht berühren.
+    pub fn gather<'a>(list: impl IntoIterator<Item = &'a Solid>) -> Solid {
+        let mut r = Solid::default();
+        for s in list {
+            let (v, f) = (r.verts.len() as u32, r.faces.len() as u32);
+            r.verts.extend(&s.verts);
+            r.tris.extend(s.tris.iter().map(|t| t.map(|i| i + v)));
+            r.of.extend(s.of.iter().map(|i| i + f));
+            r.faces.extend(s.faces.iter().cloned());
+        }
+        r
+    }
+    /// Entfernt überflüssige Ecken auf geraden Kanten und in ebenen Flächen.
+    pub fn tidy(&self) -> Result<Solid, Error> {
+        self.simplified(1e-7)
+    }
+    /// Weniger Dreiecke bei höchstens `tol` Abweichung.
+    pub fn simplified(&self, tol: f64) -> Result<Solid, Error> {
+        Solid::back(&self.manifold()?.simplify(tol), &self.faces, &[])
+    }
     pub fn split_parts(&self) -> Result<Vec<Solid>, Error> {
         self.manifold()?.decompose().iter().map(|m| Solid::back(m, &self.faces, &[])).collect()
     }
@@ -549,42 +575,65 @@ impl Solid {
         for (i, t) in self.tris.iter().enumerate() {
             (0..3).for_each(|k| _ = half.insert((t[k], t[(k + 1) % 3]), i as u32));
         }
-        self.of = vec![u32::MAX; n];
-        self.faces.clear();
-        for flat in [true, false] {
-            for s in 0..n {
-                if self.of[s] != u32::MAX {
-                    continue;
-                }
-                let (mut list, mut k) = (vec![s], 0);
-                let id = self.faces.len() as u32;
-                self.of[s] = id;
-                while k < list.len() {
-                    let t = self.tris[list[k]];
-                    for e in 0..3 {
-                        if let Some(&j) = half.get(&(t[(e + 1) % 3], t[e])) {
-                            let j = j as usize;
-                            let ok = if flat { dot(ns[s], ns[j]) > 0.999_999 } else { dot(ns[list[k]], ns[j]) > 0.85 };
-                            if self.of[j] == u32::MAX && ok {
-                                self.of[j] = id;
-                                list.push(j);
-                            }
+        let next = |t: [u32; 3], e: usize| half.get(&(t[(e + 1) % 3], t[e])).map(|j| *j as usize);
+        // Zusammenhängende Bereiche, in denen `ok` für Anfang, letztes und nächstes Dreieck gilt.
+        let spread = |of: &mut Vec<u32>, s: usize, id: u32, ok: &dyn Fn(usize, usize) -> bool| {
+            let (mut list, mut k) = (vec![s], 0);
+            of[s] = id;
+            while k < list.len() {
+                for e in 0..3 {
+                    if let Some(j) = next(self.tris[list[k]], e) {
+                        if of[j] == u32::MAX && ok(list[k], j) {
+                            of[j] = id;
+                            list.push(j);
                         }
                     }
-                    k += 1;
                 }
-                // Einzelne ebene Dreiecke gehören meist zu einer runden Fläche.
-                if flat && list.len() < 2 && n > 12 {
-                    list.iter().for_each(|i| self.of[*i] = u32::MAX);
-                    continue;
-                }
-                let surf = if flat { Surf::plane(self.tri(s)[0], ns[s]) } else { Surf::Free };
-                self.faces.push(Face { name: Name { feat, part: id, copy: 0 }, surf });
+                k += 1;
+            }
+            list
+        };
+        let mut patch = vec![u32::MAX; n];
+        let mut groups: Vec<(Vec<usize>, f64)> = vec![];
+        for s in 0..n {
+            if patch[s] == u32::MAX {
+                let l = spread(&mut patch, s, groups.len() as u32, &|_, j| dot(ns[s], ns[j]) > 0.999_999);
+                let a = l.iter().map(|i| { let t = self.tri(*i); len(cross(sub(t[1], t[0]), sub(t[2], t[0]))) }).sum();
+                groups.push((l, a));
             }
         }
+        let (mut of, mut faces) = (vec![u32::MAX; n], vec![]);
+        for (g, (list, area)) in groups.iter().enumerate() {
+            // Ein Streifen zwischen zwei ähnlich großen, kaum geneigten Nachbarn gehört zu einer runden Fläche.
+            let mut soft: Vec<u32> = vec![];
+            for i in list {
+                for j in (0..3).filter_map(|e| next(self.tris[*i], e)) {
+                    let o = patch[j];
+                    if o as usize != g && dot(ns[*i], ns[j]) > 0.85 && groups[o as usize].1 * 4.0 > *area && !soft.contains(&o) {
+                        soft.push(o);
+                    }
+                }
+            }
+            if soft.len() < 2 && (list.len() > 1 || n <= 12 || soft.is_empty()) {
+                list.iter().for_each(|i| of[*i] = faces.len() as u32);
+                faces.push(Surf::plane(self.tri(list[0])[0], ns[list[0]]));
+            }
+        }
+        for s in 0..n {
+            if of[s] == u32::MAX {
+                spread(&mut of, s, faces.len() as u32, &|i, j| dot(ns[i], ns[j]) > 0.85);
+                faces.push(Surf::Free);
+            }
+        }
+        self.of = of;
+        self.faces = faces.into_iter().enumerate().map(|(i, surf)| Face { name: Name { feat, part: i as u32, copy: 0 }, surf, tag: 0 }).collect();
     }
 }
 
+/// Rundet auf ein feines Raster, damit Flächen, die aufeinanderliegen sollen, das nach mehreren Schritten auch genau tun.
+fn tick(v: f64) -> f64 {
+    (v * 1e9).round() / 1e9
+}
 /// Verknüpft zwei Körper. `Op::New` gibt den ersten zurück.
 pub fn boolean(a: &Solid, b: &Solid, op: Op) -> Result<Solid, Error> {
     let op = match op {
@@ -623,6 +672,11 @@ pub fn hull(p: &[V3]) -> Vec<V3> {
 }
 
 /// Seiten der konvexen Hülle: Normale und Fläche je Dreieck.
+/// Konvexe Hülle als Netz.
+pub fn hull_mesh(p: &[V3]) -> (Vec<V3>, Vec<[u32; 3]>) {
+    let m = Manifold::hull(&p.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect::<Vec<_>>()).get_mesh_gl64(-1);
+    (m.vert_properties.chunks_exact(m.num_prop as usize).map(|c| [c[0], c[1], c[2]]).collect(), m.tri_verts.chunks_exact(3).map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect())
+}
 pub fn hull_sides(p: &[V3]) -> Vec<(V3, f64)> {
     let m = Manifold::hull(&p.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect::<Vec<_>>()).get_mesh_gl64(-1);
     let k = m.num_prop as usize;

@@ -307,7 +307,7 @@ fn floats(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 /// Futures von wgpu sind hier nach einmaligem Nachfragen fertig.
-fn now<T>(f: impl Future<Output = T>) -> Option<T> {
+pub(crate) fn now<T>(f: impl Future<Output = T>) -> Option<T> {
     match std::pin::pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(v) => Some(v),
         Poll::Pending => None,

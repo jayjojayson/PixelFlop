@@ -78,7 +78,7 @@ Angaben für convert
   --srgb                     Farben nach sRGB umrechnen
   --overwrite                Vorhandene Dateien ersetzen
 
-3D-Modelle (pixelflop3d, stl, 3mf, obj) lassen sich ebenso umwandeln:
+3D-Modelle (pixelflop3d, step, stl, 3mf, obj) lassen sich ebenso umwandeln:
   pixelflop convert teil.pixelflop3d --to teil.stl
 
 Formate zum Schreiben: ";
@@ -103,7 +103,7 @@ Options for convert
   --srgb                     Convert colors to sRGB
   --overwrite                Replace existing files
 
-3D models (pixelflop3d, stl, 3mf, obj) can be converted as well:
+3D models (pixelflop3d, step, stl, 3mf, obj) can be converted as well:
   pixelflop convert part.pixelflop3d --to part.stl
 
 Formats for writing: ";

@@ -13,6 +13,8 @@ pub enum Shift {
     By(f64),
     /// Um den Winkel (als Tangens) gegen die Richtung `a` geneigt, fest auf Höhe von `o`.
     Tilt { o: V3, a: V3, k: f64 },
+    /// Auf eine andere Ebene `n · p = d`.
+    Onto { n: V3, d: f64 },
 }
 
 /// Verschiebt Flächen. Die Form der übrigen bleibt, sie werden nur länger oder kürzer.
@@ -44,6 +46,7 @@ pub fn shift_faces(s: &Solid, shift: &dyn Fn(u32) -> Shift) -> Result<Solid, Err
                     Shift::Stay => (n, dot(n, p), false),
                     Shift::By(d) => (n, dot(n, p) + d, true),
                     Shift::Tilt { o, a, k } => (mad(n, a, k), dot(n, p) + k * dot(a, o), true),
+                    Shift::Onto { n, d } => (n, d, true),
                 }
             })
             .collect();
@@ -90,6 +93,7 @@ fn moved(s: &Solid, f: u32, face: &Face, by: Shift) -> Surf {
             let base = mad(c, a, dot(sub(o, c), a));
             Surf::Cone { o: mad(base, a, r / (sign * k)), a, k: k.abs() }
         }
+        (Shift::Onto { n, d }, _) => Surf::Plane { n, d },
         _ => Surf::Free,
     }
 }
@@ -183,6 +187,51 @@ pub fn rim(list: &[[u32; 3]]) -> Vec<Vec<u32>> {
     out
 }
 
+/// Zieht ebene Flächen gerade heraus oder drückt sie hinein, auch wenn ihre Nachbarn in derselben Ebene liegen.
+pub fn pull(s: &Solid, faces: &[u32], d: f64, feat: u32) -> Result<Solid, Error> {
+    let mut b = crate::solid::Builder::default();
+    for f in faces {
+        let Surf::Plane { .. } = s.faces[*f as usize].surf else { return Err(Error::NotFlat) };
+        let (_, n) = s.face_point(*f).ok_or(Error::NoFace)?;
+        let list: Vec<[u32; 3]> = (0..s.tris.len()).filter(|i| s.of[*i] == *f).map(|i| s.tris[i]).collect();
+        let name = |part| Name { feat, part, copy: *f };
+        let at = |v: u32, h: f64| mad(s.verts[v as usize], n, h);
+        let mut ids: HashMap<u32, [u32; 2]> = HashMap::new();
+        for v in list.iter().flatten() {
+            if !ids.contains_key(v) {
+                ids.insert(*v, [b.vert(at(*v, 0.0)), b.vert(at(*v, d))]);
+            }
+        }
+        let p = s.verts[list[0][0] as usize];
+        let (low, up) = (b.face(name(crate::make::START), Surf::plane(p, mul(n, -d.signum()))), b.face(name(crate::make::END), Surf::plane(mad(p, n, d), mul(n, d.signum()))));
+        for t in &list {
+            let [x, y, z] = t.map(|v| ids[&v]);
+            b.tri(low, x[0], z[0], y[0]);
+            b.tri(up, x[1], y[1], z[1]);
+        }
+        let mut k = 0;
+        for l in rim(&list) {
+            for i in 0..l.len() {
+                let (u, v) = (l[i], l[(i + 1) % l.len()]);
+                let side = b.face(name(crate::make::SIDE + k), Surf::plane(at(u, 0.0), cross(sub(at(v, 0.0), at(u, 0.0)), n)));
+                k += 1;
+                let (u, v) = (ids[&u], ids[&v]);
+                b.quad(side, u[0], v[0], v[1], u[1]);
+            }
+        }
+    }
+    let mut t = b.done()?;
+    // Ebenen der Seiten zeigen nach außen, auch beim Hineindrücken.
+    for f in 0..t.faces.len() {
+        if let (Surf::Plane { n, d }, Some(i)) = (t.faces[f].surf, t.of.iter().position(|x| *x == f as u32)) {
+            if dot(n, t.tri_normal(i)) < 0.0 {
+                t.faces[f].surf = Surf::Plane { n: mul(n, -1.0), d: -d };
+            }
+        }
+    }
+    boolean(s, &t, if d > 0.0 { Op::Join } else { Op::Cut })
+}
+
 /// Höhlt aus. `open` bleiben offen, positive Dicke liegt innen, negative außen.
 pub fn shell(s: &Solid, open: &[u32], t: f64, feat: u32) -> Result<Solid, Error> {
     if t.abs() < 1e-4 {
@@ -192,18 +241,31 @@ pub fn shell(s: &Solid, open: &[u32], t: f64, feat: u32) -> Result<Solid, Error>
     let lid = t.abs().max(1.0);
     if t > 0.0 {
         // Offene Seiten des Hohlraums ragen heraus, damit der Schnitt sauber wird.
-        let small = s.faces.iter().any(|f| matches!(f.surf, Surf::Cylinder { r, .. } | Surf::Sphere { r, .. } | Surf::Torus { small: r, .. } if r <= t));
-        let mut hole = shift_faces(s, &|f| Shift::By(if open.contains(&f) { lid } else { -t })).map_err(|e| if small { Error::ShellRound } else { e })?;
+        // Rundungen, die kleiner sind als die Wand, verschwinden innen: Dort bleibt eine scharfe Kante.
+        let (core, open) = sharp(s, open, t)?;
+        let mut hole = shift_faces(&core, &|f| Shift::By(if open.contains(&f) { lid } else { -t }))?;
         name(&mut hole);
         if hole.mass().volume >= s.mass().volume + 1e-9 && open.is_empty() {
             return Err(Error::Thickness);
         }
         return boolean(s, &hole, Op::Cut);
     }
-    let mut out = shift_faces(s, &|f| if open.contains(&f) { Shift::Stay } else { Shift::By(-t) })?;
+    let (core, there) = sharp(s, open, t)?;
+    let mut out = shift_faces(&core, &|f| if there.contains(&f) { Shift::Stay } else { Shift::By(-t) })?;
     name(&mut out);
     let hole = if open.is_empty() { s.clone() } else { shift_faces(s, &|f| if open.contains(&f) { Shift::By(lid) } else { Shift::Stay })? };
     boolean(&out, &hole, Op::Cut)
+}
+
+/// Körper ohne die Rundungen, die eine Wand der Dicke `t` nicht überstehen, und die offenen Flächen darin.
+fn sharp(s: &Solid, open: &[u32], t: f64) -> Result<(Solid, Vec<u32>), Error> {
+    let small: Vec<u32> = crate::faces::small_rounds(s, t).into_iter().filter(|f| !open.contains(f)).collect();
+    if small.is_empty() {
+        return Ok((s.clone(), open.to_vec()));
+    }
+    let core = crate::faces::delete(s, &small).map_err(|_| Error::ShellRound)?;
+    let open = open.iter().filter_map(|f| crate::refs::FaceRef::to(Default::default(), s, *f)).map(|r| r.find(&core)).collect::<Result<_, _>>()?;
+    Ok((core, open))
 }
 
 #[cfg(test)]
@@ -232,6 +294,11 @@ mod tests {
         let v = shell(&r, &[face(&r, [0.0, 0.0, 1.0])], 2.0, 4).unwrap();
         let area = |a: f64, b: f64, r: f64| a * b - (4.0 - PI) * r * r;
         near(v.mass().volume, area(20.0, 30.0, 5.0) * 10.0 - area(16.0, 26.0, 3.0) * 8.0, 2e-3);
+        // Wand dicker als die Rundung: innen scharfe Ecken.
+        let v = shell(&r, &[face(&r, [0.0, 0.0, 1.0])], 6.0, 4).unwrap();
+        near(v.mass().volume, area(20.0, 30.0, 5.0) * 10.0 - 8.0 * 18.0 * 4.0, 2e-3);
+        let all = blend(&s, &(0..12).collect::<Vec<_>>(), Cut::Round(1.5), 3).unwrap();
+        near(all.mass().volume - shell(&all, &[], 2.0, 4).unwrap().mass().volume, 16.0 * 26.0 * 6.0, 1e-6);
     }
     #[test]
     fn push_pull_and_draft() {

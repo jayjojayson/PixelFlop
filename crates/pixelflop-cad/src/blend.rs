@@ -12,6 +12,22 @@ pub enum Cut {
     Round(f64),
     /// Abstände auf den beiden Flächen.
     Flat(f64, f64),
+    /// Radius am Anfang und am Ende des Kantenzugs, dazwischen gleichmäßig.
+    Vary(f64, f64),
+}
+impl Cut {
+    fn at(self, t: f64) -> Cut {
+        match self {
+            Cut::Vary(a, b) => Cut::Round(a + (b - a) * t),
+            c => c,
+        }
+    }
+    fn size(self) -> f64 {
+        match self {
+            Cut::Round(r) => r,
+            Cut::Flat(a, b) | Cut::Vary(a, b) => a.max(b),
+        }
+    }
 }
 /// Nummern der entstehenden Flächen.
 const FACE: u32 = 1000;
@@ -141,7 +157,7 @@ fn section(a: &Side, b: &Side, t: V3, cut: Cut, out: f64, steps: usize) -> Resul
     }
     let gap = match cut {
         Cut::Round(r) => (r * 0.05).min(0.02),
-        Cut::Flat(x, y) => (x.min(y) * 0.05).min(0.02),
+        Cut::Flat(x, y) | Cut::Vary(x, y) => (x.min(y) * 0.05).min(0.02),
     } * out;
     let (mut arc, mut center) = (vec![], p);
     let (na, nb);
@@ -170,6 +186,7 @@ fn section(a: &Side, b: &Side, t: V3, cut: Cut, out: f64, steps: usize) -> Resul
                 arc.push(mad(m, d, r));
             }
         }
+        Cut::Vary(..) => return Err(Error::Size),
         Cut::Flat(x, y) => {
             // A liegt links der Laufrichtung, B rechts.
             let mut qa = mad(p, unit(cross(a.n, t)), x);
@@ -210,7 +227,7 @@ fn slide(pts: &mut [V3], d: V3, s: &Side, off: f64) {
 pub fn blend(s: &Solid, edges: &[usize], cut: Cut, feat: u32) -> Result<Solid, Error> {
     let ok = match cut {
         Cut::Round(r) => r > 1e-4,
-        Cut::Flat(a, b) => a > 1e-4 && b > 1e-4,
+        Cut::Flat(a, b) | Cut::Vary(a, b) => a > 1e-4 && b > 1e-4,
     };
     if !ok {
         return Err(Error::Size);
@@ -250,7 +267,8 @@ fn stage(s: &Solid, edges: &[usize], cut: Cut, feat: u32, first: u32) -> Result<
         }
     }
     let steps = match cut {
-        Cut::Round(r) => {
+        Cut::Round(_) | Cut::Vary(..) => {
+            let r = cut.size();
             // Größter Winkel aller Kanten; alle Bögen teilen sich gleich, damit Ecken aufgehen.
             let w = seen.iter().map(|e| dot(body.normal(all[*e].faces[0], all[*e].pts[0]), body.normal(all[*e].faces[1], all[*e].pts[0])).clamp(-1.0, 1.0).acos()).fold(0.0, f64::max);
             ((segments(r).min(128) as f64 * w / TAU).ceil() as usize).clamp(4, 48)
@@ -322,6 +340,12 @@ fn tool(b: &Body, c: &Chain, cut: Cut, out: f64, steps: usize, stops: &HashMap<u
     let at = |i: usize| s.verts[path[i % n].0 as usize];
     let dir = |i: usize| unit(sub(at(i + 1), at(i)));
     let side = |f: u32, v: u32| Side::new(s.faces[f as usize].surf, s.verts[v as usize], b.normal(f, v));
+    // Zurückgelegter Weg für veränderliche Radien; ein Ring beginnt und endet gleich.
+    let way: Vec<f64> = (0..n).scan(0.0, |w, i| { if i > 0 { *w += dist(at(i - 1), at(i)); } Some(*w) }).collect();
+    let total = way[n - 1].max(1e-12);
+    if c.closed && matches!(cut, Cut::Vary(a, b) if a != b) {
+        return Err(Error::Pick);
+    }
     let mut rings: Vec<Section> = vec![];
     for i in 0..n {
         let (v, k) = path[i];
@@ -336,7 +360,7 @@ fn tool(b: &Body, c: &Chain, cut: Cut, out: f64, steps: usize, stops: &HashMap<u
         // Die wahre Tangente liegt in beiden Flächen; die Sehnen des Linienzugs weichen davon etwas ab.
         let true_t = unit(cross(a.n, b_.n));
         let t = [true_t, mul(true_t, -1.0)].into_iter().find(|x| dot(*x, t) > 0.9).unwrap_or(t);
-        let mut sec = section(&a, &b_, t, cut, out, steps)?;
+        let mut sec = section(&a, &b_, t, cut.at(way[i] / total), out, steps)?;
         if !c.closed && (i == 0 || i == n - 1) {
             let d = if i == 0 { mul(t, -1.0) } else { t };
             end(b, &mut sec.pts, v, d, faces[k], cut, out, stops);
@@ -351,10 +375,7 @@ fn tool(b: &Body, c: &Chain, cut: Cut, out: f64, steps: usize, stops: &HashMap<u
             return Err(Error::FilletSize);
         }
     }
-    let size = match cut {
-        Cut::Round(r) => r,
-        Cut::Flat(x, y) => x.max(y),
-    };
+    let size = cut.size();
     for k in 0..c.edges.len() {
         let of: Vec<usize> = (0..if c.closed { n } else { n - 1 }).filter(|i| path[*i].1 == k).collect();
         let Some(&i) = of.get(of.len() / 2) else { continue };
@@ -446,6 +467,7 @@ fn shape(s: &Solid, f: [u32; 2], rings: &[Section], of: &[usize], n: usize, cut:
             let (big, h) = polar(r0.center);
             Surf::Torus { c: mad(o, ax, h), a: ax, big, small: r }
         }
+        Cut::Vary(..) => Surf::Free,
         Cut::Flat(..) => {
             let ((x, h), (y, g)) = (polar(r0.pts[1]), polar(r0.pts[m - 3]));
             let k = (y - x) / (g - h);
@@ -459,10 +481,7 @@ fn shape(s: &Solid, f: [u32; 2], rings: &[Section], of: &[usize], n: usize, cut:
 fn end(b: &Body, pts: &mut [V3], v: u32, d: V3, faces: [u32; 2], cut: Cut, out: f64, stops: &HashMap<u32, Vec<usize>>) {
     let s = b.s;
     let p = s.verts[v as usize];
-    let size = match cut {
-        Cut::Round(r) => r,
-        Cut::Flat(x, y) => x.max(y),
-    };
+    let size = cut.size();
     // Einspringende Ecke zweier gewählter Kanten: Gehrung.
     for e in stops.get(&v).into_iter().flatten() {
         let f = s.edges()[*e].faces;
@@ -588,6 +607,15 @@ mod tests {
         let top: Vec<usize> = (0..12).filter(|e| s.edge_pts(&s.edges()[*e]).iter().all(|p| p[2] > 19.0)).collect();
         assert_eq!(blend(&s, &top, Cut::Round(3.0), 2).unwrap().faces.len(), 10);
         assert_eq!(blend(&s, &[0], Cut::Round(25.0), 2).unwrap_err(), Error::FilletSize);
+    }
+    #[test]
+    fn varying_radius() {
+        let s = cube();
+        let r = blend(&s, &[pick(&s, [10.0, 10.0, 10.0])], Cut::Vary(2.0, 5.0), 2).unwrap();
+        // Mittel von r² über einen linearen Verlauf.
+        near(r.mass().volume, 8000.0 - LOST * 20.0 * (4.0 + 25.0 + 10.0) / 3.0, 2e-4);
+        let l = primitive(Prim::Cylinder, [20.0, 10.0, 0.0], &Frame::XY, 1).unwrap();
+        assert!(blend(&l, &[pick(&l, [10.0, 0.0, 10.0])], Cut::Vary(1.0, 2.0), 2).is_err());
     }
     #[test]
     fn round_edges_and_hollows() {

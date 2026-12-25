@@ -13,7 +13,7 @@ use eframe::egui::*;
 use pixelflop_cad::inspect::{self, Thing};
 use pixelflop_cad::math::{self, Bounds, Frame, V2, V3, dot, mad, sub};
 use pixelflop_cad::model::{Blob, Kind, State};
-use pixelflop_cad::refs::{AxisRef, PlaneRef};
+use pixelflop_cad::refs::{AxisRef, PlaneRef, PointRef, corners};
 use pixelflop_cad::solid::{Surf, ray_tri};
 use pixelflop_cad::view::{Camera, Item, Line, Scene, edge_lines, render};
 use rayon::prelude::*;
@@ -107,7 +107,48 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
     if !extras {
         return s;
     }
-    // Raster auf der Grundebene oder der Skizze, mit einem Abstand passend zum Zoom.
+    // Sichtbare Skizzen außer der offenen.
+    for (id, p) in &st.sketches {
+        if !d.seen(*id) || matches!(&d.mode, Mode::Sketch(e) if e.id == Some(*id)) {
+            continue;
+        }
+        for (c, v) in &p.sketch.curves {
+            let on = |l: &Pick| matches!(l, Pick::Sketch(x) if x == id) || matches!(l, Pick::Curve(x, y) if x == id && y == c);
+            let hot = d.sel.iter().any(|x| on(&x.0)) || d.hover.as_ref().is_some_and(|x| on(&x.0));
+            let color = rgba(if hot { k.accent2 } else if v.aux { k.muted } else { k.accent }, if v.aux { 0.6 } else { 1.0 });
+            for l in p.sketch.strokes(*c) {
+                for q in l.windows(2) {
+                    s.lines.push(Line { a: p.frame.at(q[0]), b: p.frame.at(q[1]), color, width: if hot { 2.6 } else { 1.7 }, over: false });
+                }
+            }
+        }
+    }
+    s
+}
+/// Die Szene mit allem, was gerade gewählt ist oder unter dem Mauszeiger liegt.
+fn full(d: &mut CadDoc, shown: &State, base: &State, k: &Tokens, shades: &[Pick]) -> Scene {
+    // Beim Einstellen eines Schritts zählt seine Auswahl, nicht die alte.
+    let (keep, over) = (std::mem::take(&mut d.sel), d.hover.clone());
+    let form = matches!(d.mode, Mode::Form(_));
+    if form {
+        d.hover = None;
+    } else {
+        d.sel = shades.iter().map(|p| (p.clone(), [0.0; 3])).collect();
+    }
+    let mut s = scene(d, shown, k, true);
+    (d.sel, d.hover) = (keep, over);
+    if form {
+        // Flächen und Kanten gehören zum Stand vor dem Schritt; ihre Umrisse liegen über der Vorschau.
+        for (p, w) in shades.iter().map(|p| (p, 3.0)).chain(d.hover.iter().map(|h| (&h.0, 2.2))) {
+            outline(&mut s, p, base, k, w);
+        }
+    }
+    s
+}
+/// Raster auf der Grundebene oder der Skizze, mit einem Abstand passend zum Zoom, und die Achsen.
+fn ground(d: &CadDoc, k: &Tokens) -> Vec<Line> {
+    let mut v = vec![];
+    let sketching = matches!(d.mode, Mode::Sketch(_));
     let f = match &d.mode {
         Mode::Sketch(e) => e.frame,
         _ => Frame::XY,
@@ -126,35 +167,19 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
             // Nach außen verblassen.
             let fade = 1.0 - (i as f32 / n as f32).abs();
             for (a, b) in [(-w, 0.0), (0.0, w)] {
-                s.lines.push(Line { a: at(a), b: at(b), color: rgba(soft, (if big { 0.13 } else { 0.055 }) * fade), width: 1.0, over: false });
+                v.push(Line { a: at(a), b: at(b), color: rgba(soft, (if big { 0.13 } else { 0.055 }) * fade), width: 1.0, over: false });
             }
         }
     }
     let far = 40.0 * step;
-    for (v, c) in [([1.0, 0.0, 0.0], AXES[0]), ([0.0, 1.0, 0.0], AXES[1]), ([0.0, 0.0, 1.0], AXES[2])] {
-        if sketching && dot(v, f.n()).abs() > 0.5 {
+    for (dir, c) in [([1.0, 0.0, 0.0], AXES[0]), ([0.0, 1.0, 0.0], AXES[1]), ([0.0, 0.0, 1.0], AXES[2])] {
+        if sketching && dot(dir, f.n()).abs() > 0.5 {
             continue;
         }
-        let up = v[2] > 0.5 && !sketching;
-        s.lines.push(Line { a: if up { [0.0; 3] } else { math::mul(v, -far) }, b: math::mul(v, if up { step * 3.0 } else { far }), color: rgba(c, 0.55), width: 1.3, over: false });
+        let up = dir[2] > 0.5 && !sketching;
+        v.push(Line { a: if up { [0.0; 3] } else { math::mul(dir, -far) }, b: math::mul(dir, if up { step * 3.0 } else { far }), color: rgba(c, 0.55), width: 1.3, over: false });
     }
-    // Sichtbare Skizzen außer der offenen.
-    for (id, p) in &st.sketches {
-        if !d.seen(*id) || matches!(&d.mode, Mode::Sketch(e) if e.id == Some(*id)) {
-            continue;
-        }
-        for (c, v) in &p.sketch.curves {
-            let on = |l: &Pick| matches!(l, Pick::Sketch(x) if x == id) || matches!(l, Pick::Curve(x, y) if x == id && y == c);
-            let hot = d.sel.iter().any(|x| on(&x.0)) || d.hover.as_ref().is_some_and(|x| on(&x.0));
-            let color = rgba(if hot { k.accent2 } else if v.aux { k.muted } else { k.accent }, if v.aux { 0.6 } else { 1.0 });
-            for l in p.sketch.strokes(*c) {
-                for q in l.windows(2) {
-                    s.lines.push(Line { a: p.frame.at(q[0]), b: p.frame.at(q[1]), color, width: if hot { 2.6 } else { 1.7 }, over: false });
-                }
-            }
-        }
-    }
-    s
+    v
 }
 const BRAND_CAP: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
 pub const AXES: [Color32; 3] = [Color32::from_rgb(0xe5, 0x53, 0x4b), Color32::from_rgb(0x3e, 0xb8, 0x6a), Color32::from_rgb(0x4f, 0x8c, 0xff)];
@@ -196,6 +221,23 @@ fn active_want(d: &CadDoc) -> Option<Want> {
         _ => None,
     }
 }
+/// Punkte, die gerade zu sehen und zu treffen sind, außer den Ecken der Körper.
+fn dots(d: &CadDoc, st: &State) -> Vec<(Pick, V3)> {
+    let want = active_want(d);
+    let mut v = vec![];
+    if !matches!(d.mode, Mode::Sketch(_)) && matches!(want, None | Some(Want::Point)) {
+        v.extend(st.points.iter().filter(|(i, _)| d.seen(**i)).map(|(i, p)| (Pick::Step(*i), *p)));
+    }
+    if want == Some(Want::Point) {
+        v.push((Pick::Point(PointRef::Origin), [0.0; 3]));
+    }
+    if matches!(want, Some(Want::Point | Want::Spot | Want::Dots)) {
+        for (id, s) in st.sketches.iter().filter(|s| d.design.model.step(*s.0).is_some_and(|x| !x.hidden || want != Some(Want::Point))) {
+            v.extend(s.sketch.points.iter().filter(|p| *p.0 != pixelflop_cad::sketch::ORIGIN).map(|(i, p)| (Pick::Point(PointRef::Sketch(*id, *i)), s.frame.at(*p))));
+        }
+    }
+    v
+}
 pub fn measurable(p: &Pick) -> bool {
     matches!(p, Pick::Body(_) | Pick::Face(..) | Pick::Edge(..))
 }
@@ -232,6 +274,18 @@ pub fn hits(d: &CadDoc, st: &State, eye: &Eye, at: Pos2) -> Vec<(Pick, V3)> {
     for (r, p, q) in axes(d, st, &bounds) {
         a = best(a, near(p, q), &|| Pick::Axis(r.clone()), 6.0);
     }
+    let mut pt = None;
+    for (p, w) in dots(d, st) {
+        pt = best(pt, near(w, w), &|| p.clone(), 9.0);
+    }
+    if matches!(active_want(d), Some(Want::Point | Want::Corner)) {
+        for b in &bodies {
+            for v in corners(&b.solid) {
+                let w = b.solid.verts[v as usize];
+                pt = best(pt, near(w, w), &|| Pick::Point(PointRef::corner(b.id, &b.solid, v)), 9.0);
+            }
+        }
+    }
     let mut e = None;
     for b in &bodies {
         for (i, x) in b.solid.edges().iter().enumerate().filter(|e| !e.1.smooth) {
@@ -242,7 +296,7 @@ pub fn hits(d: &CadDoc, st: &State, eye: &Eye, at: Pos2) -> Vec<(Pick, V3)> {
     }
     let mut c = None;
     let mut reg = None;
-    for (id, s) in st.sketches.iter().filter(|(id, _)| d.design.model.step(**id).is_some_and(|x| !x.hidden || active_want(d).is_some_and(|w| matches!(w, Want::Profile | Want::Path | Want::Spot)))) {
+    for (id, s) in st.sketches.iter().filter(|(id, _)| d.design.model.step(**id).is_some_and(|x| !x.hidden || active_want(d).is_some_and(|w| matches!(w, Want::Profile | Want::Path | Want::Spot | Want::Dots)))) {
         for cu in s.sketch.curves.keys() {
             for w in s.sketch.strokes(*cu).iter().flat_map(|l| l.windows(2)) {
                 c = best(c, near(s.frame.at(w[0]), s.frame.at(w[1])), &|| Pick::Curve(*id, *cu), 6.0);
@@ -258,7 +312,7 @@ pub fn hits(d: &CadDoc, st: &State, eye: &Eye, at: Pos2) -> Vec<(Pick, V3)> {
             }
         }
     }
-    for x in [a, c, e].into_iter().flatten() {
+    for x in [pt, a, c, e].into_iter().flatten() {
         out.push((x.2, x.1));
     }
     if let Some((_, p, w)) = reg {
@@ -370,6 +424,11 @@ impl App {
         let still = k.still;
         let free = self.free_rect(r);
         let on_card = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| self.cad.cards.iter().any(|c| c.contains(p)));
+        if self.m().is_none() {
+            return;
+        }
+        let mut card = self.cad.card.take();
+        let fast = self.set.gpu;
         let Some(d) = self.mm() else { return };
         let ctx = ui.ctx().clone();
         d.play_tick(ctx.input(|i| i.time), &ctx);
@@ -541,34 +600,38 @@ impl App {
             Mode::Measure(v) => v.iter().map(|p| p.0.clone()).collect(),
             _ => d.sel.iter().map(|p| p.0.clone()).collect(),
         };
-        let fine = if moving { 1 } else { 2 };
+        let quick = card.as_ref().is_some_and(|c| c.alive()) && fast;
+        let fine = if moving && !quick { 1 } else { 2 };
         let key = Shown { cam: d.cam, size, fine, rev: d.rev, hover: d.hover.as_ref().map(|h| h.0.clone()), sel: shades.clone(), look: k, section: d.section, play: d.play.map(|p| p.at) };
-        if d.key.as_ref() != Some(&key) || d.tex.is_none() {
-            // Beim Einstellen eines Schritts zählt seine Auswahl, nicht die alte.
-            let keep = std::mem::take(&mut d.sel);
-            let form = matches!(d.mode, Mode::Form(_));
-            d.sel = if form { vec![] } else { shades.iter().map(|p| (p.clone(), [0.0; 3])).collect() };
-            let hover = d.hover.clone().filter(|_| form);
-            if form {
-                d.hover = None;
+        let mut image = None;
+        if let Some(c) = card.as_mut().filter(|_| quick) {
+            // Ohne Blick und Bildgröße: davon hängt nicht ab, was auf der Grafikkarte liegt.
+            let still = Shown { cam: Camera::default(), size: [0; 2], ..key.clone() };
+            let now = Some((d.uid, key.clone()));
+            image = if c.shown == now {
+                c.image()
+            } else {
+                let ready = c.holds(d.uid, &still) || c.load(d.uid, Some(still), &full(d, &shown, &base, &k, &shades)).is_some();
+                if ready { c.draw(&d.cam, size, &ground(d, &k)) } else { None }
+            };
+            c.shown = now.filter(|_| image.is_some());
+            if image.is_some() {
+                (d.tex, d.key) = (None, None);
             }
-            let mut s = scene(d, &shown, &k, true);
-            if form {
-                // Flächen und Kanten gehören zum Stand vor dem Schritt; ihre Umrisse liegen über der Vorschau.
-                d.hover = hover;
-                for (p, w) in shades.iter().map(|p| (p, 3.0)).chain(d.hover.iter().map(|h| (&h.0, 2.2))) {
-                    outline(&mut s, p, &base, &k, w);
+        }
+        if image.is_none() {
+            if d.key.as_ref() != Some(&key) || d.tex.is_none() {
+                let mut s = full(d, &shown, &base, &k, &shades);
+                s.lines.extend(ground(d, &k));
+                let p = render(&s, &d.cam, size[0], size[1], fine);
+                let img = ColorImage::from_rgba_premultiplied(size, &p.rgba);
+                match &mut d.tex {
+                    Some(t) => t.set(img, TextureOptions::LINEAR),
+                    None => d.tex = Some(ctx.load_texture("cad", img, TextureOptions::LINEAR)),
                 }
+                d.key = Some(key);
             }
-            d.sel = keep;
-            let p = render(&s, &d.cam, size[0], size[1], fine);
-            let img = ColorImage::from_rgba_premultiplied(size, &p.rgba);
-            match &mut d.tex {
-                Some(t) => t.set(img, TextureOptions::LINEAR),
-                None => d.tex = Some(ctx.load_texture("cad", img, TextureOptions::LINEAR)),
-            }
-            d.pic = p;
-            d.key = Some(key);
+            image = d.tex.as_ref().map(|t| t.id());
         }
         if fine == 1 {
             // Nach der Bewegung noch einmal fein.
@@ -576,8 +639,8 @@ impl App {
         }
         let p = ui.painter().with_clip_rect(r);
         canvases(d, &shown, &eye, &p, &ctx);
-        if let Some(t) = &d.tex {
-            p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        if let Some(t) = image {
+            p.image(t, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         overlays(d, &base, &eye, &p, &shades);
         handles_ui(d, &base, &eye, &p, &resp, ui);
@@ -592,6 +655,7 @@ impl App {
         if sketching {
             self.sketch_view(ui, &resp, &eye, moving);
         }
+        self.cad.card = card;
         self.view_bar(ui, free, &mut todo);
         for x in todo {
             match x {
@@ -765,9 +829,9 @@ impl App {
 fn context_list(d: &CadDoc) -> Vec<CadCmd> {
     use CadCmd::*;
     match d.sel.first().or(d.hover.as_ref()).map(|p| &p.0) {
-        Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, PlaneOffset, LayFlat, LookAt],
+        Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, DeleteFace, SplitFace, Emboss, PlaneOffset, LayFlat, LookAt],
         Some(Pick::Edge(..)) => vec![Fillet, Chamfer, CadCmd::Axis, Measure],
-        Some(Pick::Body(_)) => vec![Move, Combine, Shell, Mirror, PatRect, PatCirc, Scale, ExportStl, Remove],
+        Some(Pick::Body(_)) => vec![Move, Combine, Shell, Mirror, PatRect, PatCirc, Scale, ExportStl, ExportStep, Remove],
         Some(Pick::Sketch(_) | Pick::Region(..) | Pick::Curve(..)) => vec![Extrude, Revolve, EditSketch, Hole, ExportSketch],
         Some(Pick::Plane(_)) => vec![Sketch, PlaneOffset, LookAt],
         _ => CadCmd::ALL.iter().copied().filter(|c| c.group() == Group::Sketch).chain([Box, Cylinder, Fit, Home]).collect(),
@@ -846,6 +910,20 @@ fn overlays(d: &CadDoc, st: &State, eye: &Eye, p: &Painter, sel: &[Pick]) {
         let on = hot(&Pick::Axis(r));
         if let (Some(a), Some(b)) = (eye.to(a), eye.to(b)) {
             p.line_segment([a, b], Stroke::new(if on { 3.0 } else { 1.6 }, c));
+        }
+    }
+    for (x, at) in dots(d, st) {
+        let Some(q) = eye.to(at) else { continue };
+        let on = hot(&x) || matches!(x, Pick::Step(i) if sel.contains(&Pick::Point(PointRef::Made(i))));
+        let c = if on { k.accent2 } else if matches!(x, Pick::Step(_)) { BRAND_CAP } else { k.accent };
+        p.circle(q, if on { 5.0 } else { 3.2 }, c, Stroke::new(1.0, k.panel2));
+    }
+    // Gewählte Punkte bleiben sichtbar, auch wenn gerade nach etwas anderem gefragt wird.
+    for x in sel.iter().chain(d.hover.iter().map(|h| &h.0)) {
+        if let Pick::Point(r) = x {
+            if let Some(q) = st.point(r).ok().and_then(|w| eye.to(w)) {
+                p.circle(q, 5.0, k.accent2, Stroke::new(1.5, k.panel2));
+            }
         }
     }
     let choose = active_want(d) == Some(Want::Profile);

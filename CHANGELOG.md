@@ -3,6 +3,27 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.6] – 2026-12-25
+
+### Neu: 3D-Zeichnen
+- **STEP lesen und schreiben:** Körper mit ebenen und runden Flächen, Namen und Farben für andere CAD-Programme, in der App, auf der Kommandozeile und für Assistenten.
+- **Darstellung auf der Grafikkarte:** Auch Modelle mit über einer Million Dreiecken lassen sich flüssig drehen. Ohne passende Grafikkarte zeichnet wie bisher der Prozessor.
+- **Flächen bearbeiten:** löschen, teilen, ersetzen, zu einer Kuppel wölben. Text und Profile lassen sich auf ebene und runde Flächen prägen.
+- **Verrunden** mit unterschiedlichem Radius an Anfang und Ende und innerhalb von Mustern. **Ecken abschneiden.**
+- **Aushöhlen** klappt auch, wenn eine Rundung kleiner ist als die Wand.
+- **Muster** entlang eines Wegs und auf den Punkten einer Skizze. **Wabengitter** mit Waben, Quadraten, Kreisen oder Dreiecken.
+- **Maschinenteile:** Zahnrad, Hohlrad und Zahnstange, Riemenscheibe für neun Zahnriemen, Keilwelle mit passender Nabe.
+- **Kunststoffteile:** Schraubdom mit Rippen, Falz für Deckel und Gehäuse, Schnapphaken mit Aussparung im Gegenstück.
+- **Laserteile:** Fingerzinken, Zapfen und Schlitze, Fräsecken.
+- **Zellen** zwischen sich schneidenden Körpern einzeln füllen, **Hüllkörper** eng anliegend, als Quader oder Zylinder.
+- **Netz verbessern:** Krümel entfernen, Dreiecke verringern, Ebenen, Zylinder und Kugeln wiedererkennen.
+- **Hilfsgeometrie:** Ebene durch drei Punkte, tangential oder am Weg, Achse durch zwei Punkte oder aus zwei Ebenen, Konstruktionspunkte. Dafür lassen sich Ecken, Kanten und Skizzenpunkte anklicken.
+- **Gewindereihen nach Norm** zur Auswahl: metrisch, UNC, UNF und Rohrgewinde.
+
+### Geändert
+- Die Befehle für Bauteile und für Muster haben im 3D-Bereich eigene Menüs.
+- 3D-Projekte mit den neuen Schritten brauchen zum Öffnen mindestens diese Version. Ältere Projekte öffnen sich wie bisher.
+
 ## [0.2.5] – 2026-12-25
 
 ### Neu: Bildbearbeitung

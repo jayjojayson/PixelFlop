@@ -219,6 +219,28 @@ pub fn prism(r: &Region, f: &Frame, h: [f64; 2], taper: f64, feat: u32) -> Resul
     })
 }
 
+/// Zieht einen Querschnitt über Paare aus Höhe und Verdrehung im Bogenmaß; ohne `turn` wird er stattdessen verschoben.
+pub fn stack(r: &Region, f: &Frame, levels: &[(f64, f64)], turn: bool, feat: u32) -> Result<Solid, Error> {
+    if levels.len() == 2 && levels[0].1 == levels[1].1 {
+        return prism(r, f, [levels[0].0, levels[1].0], 0.0, feat);
+    }
+    let rings = levels
+        .iter()
+        .map(|(h, a)| {
+            let (s, c) = a.sin_cos();
+            r.loops().flat_map(|l| l.pts.iter().map(|p| f.up(if turn { [p[0] * c - p[1] * s, p[0] * s + p[1] * c] } else { [p[0] + a, p[1]] }, *h))).collect()
+        })
+        .collect();
+    Skin { region: r, rings, ring: false, feat }.build(&|_, id, t, c| {
+        let s = match t {
+            Trace::Arc { c: m, r } if turn && len2(m) < 1e-12 => Surf::Cylinder { o: f.o, a: f.n(), r },
+            Trace::Line if !turn => flat(c),
+            _ => Surf::Free,
+        };
+        (side(id, 0), s)
+    })
+}
+
 /// Dreht einen Querschnitt um eine Achse in seiner Ebene.
 pub fn revolve(r: &Region, f: &Frame, o: V2, d: V2, from: f64, angle: f64, feat: u32) -> Result<Solid, Error> {
     let d = unit2(d);

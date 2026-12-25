@@ -1,5 +1,6 @@
 //! Der 3D-Bereich: Modelle neben den Bildern, mit eigener Ansicht, Skizzen, Arbeitsschritten und Zeitleiste.
 
+pub mod card;
 pub mod cmd;
 pub mod form;
 pub mod panels;
@@ -19,9 +20,8 @@ use eframe::egui::*;
 use pixelflop_cad::io as cad_io;
 use pixelflop_cad::math::{Bounds, Frame, V3};
 use pixelflop_cad::model::{Blob, Design, Kind, MATERIALS, Model, Step};
-use pixelflop_cad::refs::{AxisRef, BodyId, PlaneRef};
+use pixelflop_cad::refs::{AxisRef, BodyId, PlaneRef, PointRef};
 use pixelflop_cad::sketch::Id as SkId;
-use pixelflop_cad::solid::Solid;
 use pixelflop_cad::view::{Camera, Picture};
 use pixelflop_cad::{Error, inspect};
 use pixelflop_core::buffer::PixelBuf;
@@ -41,6 +41,8 @@ pub enum Pick {
     Sketch(u32),
     Region(u32, usize),
     Curve(u32, SkId),
+    /// Ecke eines Körpers, Punkt einer Skizze oder der Ursprung.
+    Point(PointRef),
     Step(u32),
 }
 
@@ -106,7 +108,6 @@ pub struct CadDoc {
     pub play: Option<Play>,
     pub check: Option<Check>,
     pub clash: Vec<(BodyId, BodyId, f64)>,
-    pub pic: Picture,
     pub key: Option<view::Shown>,
     pub tex: Option<TextureHandle>,
     /// Vorlagenbilder als Texturen, nach Nummer.
@@ -138,7 +139,6 @@ impl CadDoc {
             play: None,
             check: None,
             clash: vec![],
-            pic: Picture::default(),
             key: None,
             tex: None,
             images: Default::default(),
@@ -393,6 +393,8 @@ pub struct Cad {
     pub unfold: Option<usize>,
     /// Flächen der schwebenden Boxen über der Ansicht.
     pub cards: Vec<eframe::egui::Rect>,
+    /// Zeichnet die Ansicht auf der Grafikkarte, wenn sie dafür taugt.
+    pub card: Option<Box<card::Card>>,
     /// Umbenennen im Browser: was, Text, eben erst begonnen.
     pub rename: Option<(Pick, String, bool)>,
     pub search: String,
@@ -453,7 +455,7 @@ impl App {
                     let title = if own { file_name(&p) } else { stem_any(&p) };
                     a.cad_add(m, title, own.then(|| p.clone()));
                     if fixed {
-                        a.toast(t("Das Netz hatte Lücken. Sie wurden geschlossen.", "The mesh had gaps. They were closed."));
+                        a.toast(mended(&ext));
                     }
                     a.set.add_recent(&p);
                     a.set.save();
@@ -734,6 +736,7 @@ impl App {
             CadCmd::ExportStl => self.cad_export("stl", "STL"),
             CadCmd::Export3mf => self.cad_export("3mf", "3MF"),
             CadCmd::ExportObj => self.cad_export("obj", "OBJ"),
+            CadCmd::ExportStep => self.cad_export("step", "STEP"),
             CadCmd::ExportPly => self.cad_export("ply", "PLY"),
             CadCmd::ExportSketch => self.cad_export_sketch(),
             CadCmd::ToImage => {
@@ -806,7 +809,7 @@ impl App {
     fn cad_import(&mut self, c: CadCmd) {
         let mesh = c == CadCmd::ImportMesh;
         let (title, ext): (&str, &[&str]) = match c {
-            CadCmd::ImportMesh => (t("Netz einlesen", "Import Mesh"), &cad_io::IN),
+            CadCmd::ImportMesh => (t("Körper einlesen", "Import Bodies"), &cad_io::IN),
             CadCmd::ImportLines => (t("Zeichnung einlesen", "Import Drawing"), &["svg", "dxf"]),
             _ => (t("Bild wählen", "Choose Image"), io::OPEN_EXT),
         };
@@ -825,17 +828,23 @@ impl App {
         let Some(d) = self.mm() else { return };
         let r = std::fs::read(&p).map_err(|e| Error::File(e.to_string())).and_then(|b| {
             if mesh {
-                let id = d.design.model.next + 1;
-                let (s, _) = cad_io::read(&b, &ext, id)?;
-                Ok(d.design.edit(t("Netz einlesen", "Import Mesh"), |m| add_mesh(m, s)))
+                let mut m = d.design.model.clone();
+                let fixed = cad_io::import(&mut m, &b, &ext)?;
+                d.design.edit(t("Körper einlesen", "Import Bodies"), |x| *x = m);
+                Ok(fixed)
             } else {
                 let sketch = cad_io::read_sketch(&b, &ext, PlaneRef::Xy)?;
-                d.design.add(t("Zeichnung einlesen", "Import Drawing"), Kind::Sketch { sketch })
+                d.design.add(t("Zeichnung einlesen", "Import Drawing"), Kind::Sketch { sketch }).map(|_| false)
             }
         });
         d.touch();
         match r {
-            Ok(_) => self.cad_run(CadCmd::Fit),
+            Ok(fixed) => {
+                if fixed {
+                    self.toast(mended(&ext));
+                }
+                self.cad_run(CadCmd::Fit);
+            }
             Err(e) => self.cad_fail(&e),
         }
     }
@@ -857,7 +866,7 @@ impl App {
             Kind::Canvas { blob, on: PlaneRef::Xy, at: [0.0.into(), 0.0.into()], width: 100.0.into(), opacity: 150 }
         };
         let id = d.design.model.push(kind.clone());
-        d.open_form(form::Form { id, fresh: true, kind, part: form::Part::Plane, auto: false, old, stale: true, focus: true, grab: None, poses: vec![] });
+        d.open_form(form::Form::new(id, true, kind, form::Part::Plane, false, old));
         self.cad_run(CadCmd::Fit);
     }
     fn cad_export(&mut self, ext: &'static str, name: &str) {
@@ -920,14 +929,12 @@ pub fn backup(m: &Model, b: &Backup, file: &std::path::Path, info: &std::path::P
 }
 fn mesh_model(b: &[u8], ext: &str) -> Result<(Model, bool), Error> {
     let mut m = Model::default();
-    let (s, fixed) = cad_io::read(b, ext, 2)?;
-    add_mesh(&mut m, s);
+    let fixed = cad_io::import(&mut m, b, ext)?;
     Ok((m, fixed))
 }
-pub fn add_mesh(m: &mut Model, s: Solid) -> u32 {
-    let blob = m.id();
-    m.blobs.insert(blob, Blob::Mesh(Arc::new(s)));
-    m.push(Kind::Mesh { blob })
+/// Hinweis nach dem Einlesen einer Datei, die nicht ganz sauber war.
+fn mended(ext: &str) -> &'static str {
+    if matches!(ext, "step" | "stp") { t("Einige Flächen ließen sich nur annähern.", "Some faces could only be approximated.") } else { t("Das Netz hatte Lücken. Sie wurden geschlossen.", "The mesh had gaps. They were closed.") }
 }
 fn stem_any(p: &std::path::Path) -> String {
     p.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned())

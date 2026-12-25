@@ -1,8 +1,8 @@
-//! Lesen und Schreiben: STL, OBJ und 3MF für den Druck, SVG und DXF für Skizzen, dazu das eigene Format.
+//! Lesen und Schreiben: STL, OBJ und 3MF für den Druck, STEP für andere CAD-Programme, SVG und DXF für Skizzen, dazu das eigene Format.
 
 use crate::Error;
 use crate::math::*;
-use crate::model::{Blob, Model, State};
+use crate::model::{Blob, Kind, Model, State};
 use crate::region::from_lines;
 use crate::refs::{BodyId, PlaneRef};
 use crate::sketch::{Shape, Sketch};
@@ -16,8 +16,8 @@ use std::sync::Arc;
 /// Endung der Modelle.
 pub const EXT: &str = "pixelflop3d";
 /// Formate, die Körper aufnehmen.
-pub const OUT: [&str; 4] = ["stl", "3mf", "obj", "ply"];
-pub const IN: [&str; 3] = ["stl", "3mf", "obj"];
+pub const OUT: [&str; 5] = ["stl", "3mf", "obj", "ply", "step"];
+pub const IN: [&str; 5] = ["stl", "3mf", "obj", "step", "stp"];
 
 /// Körper zum Ausgeben: Name, Netz, Farbe.
 pub struct Part {
@@ -36,6 +36,7 @@ pub fn write(parts: &[Part], ext: &str) -> Result<Vec<u8>, Error> {
         "obj" => Ok(obj(parts).into_bytes()),
         "ply" => Ok(ply(parts)),
         "3mf" => threemf(parts),
+        "step" | "stp" => crate::step::write(parts),
         _ => Err(Error::Format),
     }
 }
@@ -118,6 +119,32 @@ fn threemf(parts: &[Part]) -> Result<Vec<u8>, Error> {
     let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>";
     let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>";
     zip::write(&[("[Content_Types].xml".into(), types.into(), true), ("_rels/.rels".into(), rels.into(), true), ("3D/3dmodel.model".into(), m.into_bytes(), true)]).map_err(|e| Error::File(e.message(false)))
+}
+
+/// Legt die Körper einer Datei als Schritte in ein Modell. Das Ergebnis sagt, ob Lücken geschlossen oder Flächen angenähert wurden.
+pub fn import(m: &mut Model, data: &[u8], ext: &str) -> Result<bool, Error> {
+    // Der nächste Schritt bekommt die übernächste Nummer, davor kommt die seines Netzes.
+    let feat = m.next + 2;
+    let list = match ext {
+        "step" | "stp" => crate::step::read(data, feat)?,
+        _ => {
+            let (solid, mended) = read(data, ext, feat)?;
+            vec![crate::step::Piece { name: String::new(), solid, color: None, mended }]
+        }
+    };
+    let mut fixed = false;
+    for mut p in list {
+        let blob = m.id();
+        p.solid.faces.iter_mut().for_each(|f| f.name.feat = blob + 1);
+        m.blobs.insert(blob, Blob::Mesh(Arc::new(p.solid)));
+        let id = m.push(Kind::Mesh { blob });
+        if !p.name.is_empty() || p.color.is_some() {
+            let l = m.look_mut(BodyId(id, 0));
+            (l.name, l.color) = (p.name, p.color);
+        }
+        fixed |= p.mended;
+    }
+    Ok(fixed)
 }
 
 type Soup = (Vec<V3>, Vec<[u32; 3]>);
@@ -251,7 +278,44 @@ impl Local for roxmltree::Node<'_, '_> {
     }
 }
 /// Verbindet fast gleiche Ecken, wirft doppelte Dreiecke weg und schließt Löcher.
-fn mend(v: Vec<V3>, t: Vec<[u32; 3]>) -> Soup {
+/// Dreht Dreiecke um, die gegen ihre Nachbarn laufen; je Stück entscheidet die Mehrheit.
+fn align(t: &mut [[u32; 3]]) {
+    let mut on: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    for (i, t) in t.iter().enumerate() {
+        (0..3).for_each(|k| on.entry((t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3]))).or_default().push(i as u32));
+    }
+    let mut seen = vec![false; t.len()];
+    for s in 0..t.len() {
+        if seen[s] {
+            continue;
+        }
+        seen[s] = true;
+        let (mut list, mut k, mut turned) = (vec![s], 0, vec![]);
+        while k < list.len() {
+            let c = t[list[k]];
+            for e in 0..3 {
+                let (a, b) = (c[e], c[(e + 1) % 3]);
+                // Nur eindeutige Nachbarn verraten die richtige Seite.
+                if let Some(l) = on.get(&(a.min(b), a.max(b))).filter(|l| l.len() == 2) {
+                    let j = l.iter().copied().find(|j| *j as usize != list[k]).unwrap_or(l[0]) as usize;
+                    if !seen[j] {
+                        seen[j] = true;
+                        if (0..3).any(|x| (t[j][x], t[j][(x + 1) % 3]) == (a, b)) {
+                            t[j].swap(1, 2);
+                            turned.push(j);
+                        }
+                        list.push(j);
+                    }
+                }
+            }
+            k += 1;
+        }
+        if turned.len() * 2 > list.len() {
+            list.iter().for_each(|i| t[*i].swap(1, 2));
+        }
+    }
+}
+pub(crate) fn mend(v: Vec<V3>, t: Vec<[u32; 3]>) -> Soup {
     let size = len(Bounds::of(v.iter().copied()).size()).max(1e-9);
     let g = size * 1e-5;
     let mut seen: HashMap<[i64; 3], u32> = HashMap::new();
@@ -267,7 +331,9 @@ fn mend(v: Vec<V3>, t: Vec<[u32; 3]>) -> Soup {
         .collect();
     let mut half: HashMap<(u32, u32), u32> = HashMap::new();
     let mut tris: Vec<[u32; 3]> = vec![];
-    for t in t.iter().map(|t| t.map(|i| to[i as usize])) {
+    let mut t: Vec<[u32; 3]> = t.iter().map(|t| t.map(|i| to[i as usize])).collect();
+    align(&mut t);
+    for t in t {
         let e = |k: usize| (t[k], t[(k + 1) % 3]);
         // Eine Kante darf in jeder Richtung nur einmal vorkommen.
         if t[0] == t[1] || t[1] == t[2] || t[0] == t[2] || (0..3).any(|k| half.contains_key(&e(k))) {
@@ -616,6 +682,21 @@ mod tests {
         d[80] -= 1;
         let (r, fixed) = read(&d, "stl", 1).unwrap();
         assert!(fixed && (r.mass().volume - 125.0).abs() < 1e-3);
+    }
+    #[test]
+    fn broken_meshes_are_repaired() {
+        let b = crate::make::primitive(crate::make::Prim::Box, [10.0, 10.0, 10.0], &Frame::XY, 1).unwrap();
+        let v: Vec<V3> = (0..12).flat_map(|i| b.tri(i)).collect();
+        let mut t: Vec<[u32; 3]> = (0..12).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect();
+        // Verkehrte Dreiecke, ein doppeltes und ein fehlendes.
+        for i in [1, 5, 8] {
+            t[i].swap(0, 1);
+        }
+        t.push(t[2]);
+        t.remove(9);
+        assert!(Solid::from_soup(v.clone(), t.clone(), 1).is_err());
+        let (v, t) = mend(v, t);
+        assert!((Solid::from_soup(v, t, 1).unwrap().mass().volume - 1000.0).abs() < 1e-6);
     }
     #[test]
     fn projects_and_sketches() {

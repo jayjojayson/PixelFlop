@@ -1598,7 +1598,7 @@ impl App {
                 None => t("Diese Grafikkarte eignet sich nicht dafür.", "This graphics card is not suitable.").into(),
             };
             let mut on = self.set.gpu && name.is_some();
-            if ui.checkbox(&mut on, t("Ebenen auf der Grafikkarte berechnen", "Compose layers on the graphics card")).on_hover_text(&tip).on_disabled_hover_text(&tip).changed() {
+            if ui.checkbox(&mut on, t("Bild und 3D-Ansicht auf der Grafikkarte berechnen", "Use the graphics card for images and the 3D view")).on_hover_text(&tip).on_disabled_hover_text(&tip).changed() {
                 self.set.gpu = on;
                 for i in 0..self.docs.len() {
                     self.docs[i].comp = self.compositor();

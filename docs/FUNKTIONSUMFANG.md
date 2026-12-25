@@ -125,6 +125,20 @@ Die Rechtschreibprüfung nutzt Hunspell-Wörterbücher, die auf dem Rechner lieg
 | Körper | Dünne Wand, Rippe und Steg, Teilen mit Passstiften, Teilebibliothek |
 | Druck | Ausrichtung vorschlagen, Übergabe an ein Druckprogramm |
 
+### Seit 0.2.6: 3D-Zeichnen
+
+| Bereich | Umfang |
+|---|---|
+| Dateien | STEP lesen und schreiben, mit runden Flächen, Namen und Farben |
+| Flächen | Löschen, teilen, ersetzen, Kuppel, Prägen auf ebenen und runden Flächen |
+| Kanten und Ecken | Verrundung mit zwei Radien und in Mustern, Ecken abschneiden, Fräsecken |
+| Körper | Zellen füllen, Hüllkörper, Netz verbessern |
+| Bauteile | Zahnrad, Hohlrad, Zahnstange, Riemenscheibe, Keilwelle, Schraubdom, Falz, Schnapphaken, Fingerzinken, Zapfen und Schlitze |
+| Muster | Am Weg, auf Punkten, Wabengitter |
+| Hilfsgeometrie | Ebene durch drei Punkte, tangential und am Weg, Achse durch zwei Punkte oder aus zwei Ebenen, Punkte |
+| Gewinde | Reihen M, M fein, UNC, UNF und G |
+| Darstellung | Auf der Grafikkarte, ersatzweise auf dem Prozessor |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
@@ -143,8 +157,8 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 
 ## Fehlt oder ungeprüft
 
-- 3D: Es gibt noch kein STEP, keine Baugruppen mit Gelenken und keine technischen Zeichnungen.
-- 3D: Aushöhlen klappt nicht, wenn die Wand dicker ist als eine vorhandene Rundung. PixelFlop sagt das dann.
+- 3D: Es gibt noch keine Baugruppen mit Gelenken und keine technischen Zeichnungen.
+- 3D: Beim Lesen von STEP werden Flächen zu feinen Netzen. Die Schritte, aus denen ein Teil in einem anderen Programm entstand, stehen nicht in der Datei. Frei geformte Flächen schreibt PixelFlop als viele kleine Ebenen.
 - 3D: STL und 3MF sind durch Zurücklesen geprüft, noch nicht mit einem echten Druck oder allen Druckprogrammen.
 
 - PDN lässt sich nur lesen, nicht schreiben.

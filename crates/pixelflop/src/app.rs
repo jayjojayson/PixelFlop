@@ -217,6 +217,7 @@ impl App {
     /// Nutzt die Grafikkarte des Fensters auch zum Rechnen.
     pub fn use_gpu(&mut self, r: Option<&eframe::egui_wgpu::RenderState>) {
         self.gpu = r.and_then(crate::gpu::Gpu::new);
+        self.cad.card = r.and_then(crate::cad::card::Card::new);
     }
     /// Der Rechenweg für neue Dokumente nach den Einstellungen.
     pub fn compositor(&self) -> Arc<Compositor> {

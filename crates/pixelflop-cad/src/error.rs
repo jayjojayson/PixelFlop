@@ -56,6 +56,10 @@ errors! {
     FilletEdge = "Diese Kante lässt sich nicht verrunden, die Flächen gehen schon glatt ineinander über.", "This edge cannot be rounded, its faces already meet smoothly.";
     Thickness = "Der Abstand ist für diesen Körper zu groß.", "The distance is too large for this body.";
     ShellRound = "Die Wand ist dicker als eine Rundung am Körper. Dünner wählen oder erst aushöhlen und dann verrunden.", "The wall is thicker than a rounded edge. Choose a thinner wall, or hollow the body first and round it afterwards.";
+    NoHeal = "Die Lücke lässt sich mit den Nachbarflächen nicht schließen.", "The neighboring faces cannot close the gap.";
+    NoPoint = "Der gewählte Punkt ist nicht mehr da.", "The selected point no longer exists.";
+    NoRim = "Diese Fläche ist kein umlaufender Rand. Erst den Körper aushöhlen.", "This face is not a surrounding rim. Shell the body first.";
+    Outside = "Das Profil ragt über die Fläche hinaus.", "The profile extends beyond the face.";
     Angle = "Dieser Winkel ist nicht möglich.", "This angle is not possible.";
     Conflict = "Das widerspricht den vorhandenen Bedingungen und Maßen.", "This conflicts with the existing constraints and dimensions.";
     Redundant = "Das ist durch die vorhandenen Bedingungen schon festgelegt.", "This is already determined by the existing constraints.";

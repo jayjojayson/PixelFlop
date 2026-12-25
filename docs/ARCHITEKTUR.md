@@ -90,16 +90,19 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `sketch` / `solve` / `region` | Skizzen mit Maßen und Bedingungen lösen, geschlossene Flächen finden |
 | `draw` / `parts` | Weitere Kurven und Bearbeitungen in Skizzen, Normteile |
 | `make` | Extrudieren, Drehen, Führen, Übergang, Grundkörper, Gewinde, Relief aus Bild |
-| `blend` / `offset` | Verrunden und Fasen, Aushöhlen, Flächen verschieben, Formschräge |
+| `blend` / `offset` / `faces` | Verrunden und Fasen, Aushöhlen, Flächen verschieben, löschen, teilen, ersetzen und prägen, Formschräge |
+| `gears` / `joints` | Zahnräder, Riemenscheiben, Keilwellen, Gewindereihen; Laser- und Kunststoffteile, Gitter, Zellen, Hüllen |
+| `scan` | Netze säubern, vereinfachen und glatte Flächen darin erkennen |
 | `solid` | Körper als geschlossenes Dreiecksnetz, jedes Dreieck kennt seine Fläche |
 | `refs` | Findet Flächen und Kanten wieder, wenn sich frühere Schritte ändern |
 | `model` / `expr` | Schritte, Zeitleiste, Rückgängig, Parameter und Formeln mit Einheiten |
 | `inspect` | Messen, Gewicht, Überschneidungen, Druckprüfung |
+| `step` | STEP lesen und schreiben |
 | `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pixelflop3d`; Zeichnen der Ansicht |
 
-- Körper sind Netze, keine exakten Flächen. Für den 3D-Druck reicht das, STEP geht damit nicht. Rundungen sind so fein geteilt, dass sie glatt gedruckt werden.
+- Körper sind Netze, keine exakten Flächen. Jedes Dreieck kennt aber die Form seiner Fläche, etwa Zylinder oder Kugel. STEP bekommt daraus wieder echte runde Flächen. Rundungen sind so fein geteilt, dass sie glatt gedruckt werden.
 - Körper verrechnet die Bibliothek `manifold-rust`. Ihr Ergebnis ist immer ein geschlossenes Netz.
-- Die Ansicht rechnet der Prozessor. Sie sieht dadurch auf allen Systemen gleich aus und braucht keine Grafikkarte.
+- `view` zeichnet auf dem Prozessor: für Vorschaubilder, für Assistenten und wenn keine Grafikkarte passt.
 - Lange Berechnungen laufen im Hintergrund, die Oberfläche bleibt bedienbar.
 
 ## 3. Oberfläche und Darstellung (`pixelflop`)
@@ -113,6 +116,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 - Vier Sprachen: Deutsch und Englisch stehen im Code nebeneinander (`t("Datei", "File")`), Französisch und Spanisch in
   `crates/pixelflop/i18n/*.json` mit dem englischen Text als Schlüssel. Ein Test meldet jeden fehlenden oder überzähligen Eintrag.
 - Der 3D-Bereich (`cad`) teilt sich Fenster, Themes, Einstellungen und Assistent mit der Bildbearbeitung. Text und Formen haben ihr eigenes Fenster (`typeset`).
+- Die 3D-Ansicht zeichnet die Grafikkarte (`cad/card`). Netze und Linien bleiben dort liegen, beim Drehen wandert nur der Blick. Ein Test vergleicht das Bild mit dem des Prozessors.
 - Paneele liegen in Gruppen (`dock`), ihre Anordnung steht in den Einstellungen. Vorgaben verwaltet `library`, eigene Kürzel, Menüs und Werkzeugleiste `custom`.
 - Eigene Farben und Maße (`design`) legen sich über das Theme. Schrift und Akzent werden so abgestimmt, dass sie lesbar bleiben.
 

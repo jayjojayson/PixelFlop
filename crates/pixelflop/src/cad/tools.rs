@@ -100,43 +100,76 @@ fn feature(mut v: Value) -> Res<Kind> {
 }
 /// Beispiele aller Arbeitsschritte, für `list_options`.
 pub fn features() -> Value {
-    json!([
-        {"type": "extrude", "sketch": 1, "extent": {"dist": 10}, "op": "new"},
-        {"type": "extrude", "sketch": 1, "profiles": [{"at": [5, 5]}], "extent": "through", "flip": true, "op": "cut"},
-        {"type": "extrude", "sketch": 1, "extent": {"symmetric": "height"}, "taper": 2, "start": 0, "op": "join"},
-        {"type": "extrude", "sketch": 1, "extent": {"dist": 10}, "thin": {"t": 2, "side": 0, "curves": []}, "op": "new"},
-        {"type": "rib", "sketch": 3, "t": 2, "side": 0, "web": false, "flip": false},
-        {"type": "part", "spots": {"on": {"plane": {"face": {"at": [0, 0, 10]}}, "at": [[0, 0]]}}, "kind": "socket", "size": "M3", "len": 12, "sunk": true, "thread": false, "bore": true, "show": true, "play": 0.2},
-        {"type": "part", "spots": {"sketch": {"sketch": 1}}, "kind": "bearing", "size": "608"},
-        {"type": "revolve", "sketch": 1, "axis": "z", "angle": 360},
-        {"type": "sweep", "sketch": 1, "path": 2, "twist": 0},
-        {"type": "loft", "sections": [[1, null], [2, null]], "smooth": false},
-        {"type": "primitive", "shape": "box", "on": "xy", "at": [0, 0, 0], "size": [40, 20, 10], "op": "new"},
-        {"type": "primitive", "shape": "cylinder", "at": [0, 0, 0], "size": [10, 20, 0]},
-        {"type": "coil", "d": 20, "pitch": 5, "turns": 6, "size": 2, "wire": "round"},
-        {"type": "hole", "spots": {"on": {"plane": {"face": {"at": [0, 0, 10]}}, "at": [[0, 0], [10, 5]]}}, "d": 4.5, "depth": null, "kind": {"sink": {"d": 9, "angle": 90}}},
-        {"type": "hole", "spots": {"sketch": {"sketch": 1}}, "d": 6, "depth": 12, "thread": 1, "play": 0.2},
-        {"type": "thread", "face": {"at": [5, 0, 10]}, "pitch": 1.5, "play": 0.2},
-        {"type": "fillet", "edges": [{"at": [20, 10, 5]}], "r": 2},
-        {"type": "chamfer", "edges": [{"at": [20, 0, 10]}], "a": 1},
-        {"type": "shell", "open": [{"at": [0, 0, 10]}], "t": 2},
-        {"type": "draft", "faces": [{"at": [20, 0, 5]}], "plane": "xy", "angle": 3},
-        {"type": "push_pull", "faces": [{"at": [20, 0, 5]}], "d": 5},
-        {"type": "combine", "target": [2, 0], "tools": [[3, 0]], "op": "join"},
-        {"type": "split", "bodies": [[2, 0]], "by": "xz"},
-        {"type": "split", "bodies": [[2, 0]], "by": "yz", "pins": {"kind": "loose", "n": 2, "d": 5, "depth": 6, "play": 0.3}},
-        {"type": "move", "bodies": [[2, 0]], "shift": [10, 0, 0], "axis": "z", "angle": 45, "copy": false},
-        {"type": "lay_flat", "face": {"at": [20, 0, 5]}},
-        {"type": "lay_flat", "face": {"body": [2, 0], "at": [0, 0, 0]}, "down": [0, 0, 1]},
-        {"type": "scale", "bodies": [[2, 0]], "k": [2, 2, 2]},
-        {"type": "mirror", "items": {"bodies": [[2, 0]]}, "plane": "yz", "join": true},
-        {"type": "pattern_rect", "items": {"steps": [4]}, "a": "x", "n": 3, "gap": 12, "b": ["y", 2, 15]},
-        {"type": "pattern_circ", "items": {"steps": [4]}, "axis": "z", "n": 6, "angle": 360},
-        {"type": "remove", "bodies": [[3, 0]]},
-        {"type": "plane", "def": {"offset": ["xy", 20]}},
-        {"type": "axis", "def": {"face": {"at": [5, 0, 10]}}},
-    ])
+    serde_json::from_str(FEATURES).unwrap_or_default()
 }
+const FEATURES: &str = r#"[
+    {"type": "extrude", "sketch": 1, "extent": {"dist": 10}, "op": "new"},
+    {"type": "extrude", "sketch": 1, "profiles": [{"at": [5, 5]}], "extent": "through", "flip": true, "op": "cut"},
+    {"type": "extrude", "sketch": 1, "extent": {"symmetric": "height"}, "taper": 2, "start": 0, "op": "join"},
+    {"type": "extrude", "sketch": 1, "extent": {"dist": 10}, "thin": {"t": 2, "side": 0, "curves": []}, "op": "new"},
+    {"type": "rib", "sketch": 3, "t": 2, "side": 0, "web": false, "flip": false},
+    {"type": "part", "spots": {"on": {"plane": {"face": {"at": [0, 0, 10]}}, "at": [[0, 0]]}}, "kind": "socket", "size": "M3", "len": 12, "sunk": true, "thread": false, "bore": true, "show": true, "play": 0.2},
+    {"type": "part", "spots": {"sketch": {"sketch": 1}}, "kind": "bearing", "size": "608"},
+    {"type": "revolve", "sketch": 1, "axis": "z", "angle": 360},
+    {"type": "sweep", "sketch": 1, "path": 2, "twist": 0},
+    {"type": "loft", "sections": [[1, null], [2, null]], "smooth": false},
+    {"type": "primitive", "shape": "box", "on": "xy", "at": [0, 0, 0], "size": [40, 20, 10], "op": "new"},
+    {"type": "primitive", "shape": "cylinder", "at": [0, 0, 0], "size": [10, 20, 0]},
+    {"type": "coil", "d": 20, "pitch": 5, "turns": 6, "size": 2, "wire": "round"},
+    {"type": "hole", "spots": {"on": {"plane": {"face": {"at": [0, 0, 10]}}, "at": [[0, 0], [10, 5]]}}, "d": 4.5, "depth": null, "kind": {"sink": {"d": 9, "angle": 90}}},
+    {"type": "hole", "spots": {"sketch": {"sketch": 1}}, "d": 6, "depth": 12, "thread": 1, "play": 0.2},
+    {"type": "hole", "spots": {"on": {"plane": "xy", "at": [[0, 0]]}}, "d": 6.35, "thread": 1.27, "depth": 10, "flip": true},
+    {"type": "thread", "face": {"at": [5, 0, 10]}, "pitch": 1.5, "play": 0.2},
+    {"type": "fillet", "edges": [{"at": [20, 10, 5]}], "r": 2},
+    {"type": "fillet", "edges": [{"at": [20, 10, 5]}], "r": 2, "r2": 5},
+    {"type": "chamfer", "edges": [{"at": [20, 0, 10]}], "a": 1},
+    {"type": "shell", "open": [{"at": [0, 0, 10]}], "t": 2},
+    {"type": "draft", "faces": [{"at": [20, 0, 5]}], "plane": "xy", "angle": 3},
+    {"type": "push_pull", "faces": [{"at": [20, 0, 5]}], "d": 5},
+    {"type": "delete_face", "faces": [{"at": [20, 0, 5]}]},
+    {"type": "split_face", "faces": [{"at": [0, 0, 10]}], "by": "yz"},
+    {"type": "split_face", "faces": [{"at": [0, 0, 10]}], "sketch": 3},
+    {"type": "replace_face", "faces": [{"at": [0, 0, 10]}], "by": 5},
+    {"type": "dome", "faces": [{"at": [0, 0, 10]}], "h": 4},
+    {"type": "emboss", "sketch": 3, "face": {"at": [10, 0, 5]}, "h": 1},
+    {"type": "corner", "at": [{"corner": {"at": [20, 10, 10]}}], "a": 5},
+    {"type": "cells", "bodies": [[2, 0], [3, 0]], "at": [], "join": false, "keep": false},
+    {"type": "hull", "bodies": [[2, 0], [3, 0]], "shape": "convex", "gap": 0, "keep": false},
+    {"type": "mesh_fix", "bodies": [[2, 0]], "crumbs": 1, "tol": 0.05, "smooth": 8},
+    {"type": "fingers", "a": [2, 0], "b": [3, 0], "n": 5, "play": 0.1},
+    {"type": "tabs", "face": {"at": [20, 0, 5]}, "into": [3, 0], "n": 2, "w": 10, "len": 0, "play": 0.1},
+    {"type": "dogbone", "edges": [{"at": [10, 10, 5]}], "d": 3, "side": false},
+    {"type": "boss", "spots": {"on": {"plane": {"face": {"at": [0, 0, 2]}}, "at": [[10, 10]]}}, "d": 7, "h": 12, "hole": 2.5, "deep": 0, "draft": 1, "ribs": 4, "reach": 5},
+    {"type": "lip", "faces": [{"at": [19, 0, 20]}], "w": 1, "h": 2, "play": 0.15, "groove": false, "outside": false},
+    {"type": "snap", "spots": {"on": {"plane": {"face": {"at": [0, 0, 2]}}, "at": [[10, 0]]}}, "turn": 0, "w": 6, "t": 1.6, "len": 12, "hook": 1.2, "angle": 35, "into": [], "play": 0.2},
+    {"type": "gear", "on": "xy", "at": [0, 0, 0], "kind": "spur", "m": 2, "z": 20, "width": 8, "angle": 20, "helix": 0, "double": false, "bore": 5, "play": 0.1, "op": "new"},
+    {"type": "gear", "kind": "inner", "m": 2, "z": 40, "width": 8},
+    {"type": "pulley", "on": "xy", "at": [0, 0, 0], "belt": "gt2", "z": 20, "width": 7, "flange": 1, "bore": 5, "play": 0.1},
+    {"type": "splined", "on": "xy", "at": [0, 0, 0], "n": 6, "inner": 16, "outer": 20, "b": 4, "len": 40, "op": "new"},
+    {"type": "grid", "sketch": 3, "cell": "hex", "size": 8, "wall": 1.6, "border": 2, "whole": false, "depth": null},
+    {"type": "combine", "target": [2, 0], "tools": [[3, 0]], "op": "join"},
+    {"type": "split", "bodies": [[2, 0]], "by": "xz"},
+    {"type": "split", "bodies": [[2, 0]], "by": "yz", "pins": {"kind": "loose", "n": 2, "d": 5, "depth": 6, "play": 0.3}},
+    {"type": "move", "bodies": [[2, 0]], "shift": [10, 0, 0], "axis": "z", "angle": 45, "copy": false},
+    {"type": "lay_flat", "face": {"at": [20, 0, 5]}},
+    {"type": "lay_flat", "face": {"body": [2, 0], "at": [0, 0, 0]}, "down": [0, 0, 1]},
+    {"type": "scale", "bodies": [[2, 0]], "k": [2, 2, 2]},
+    {"type": "mirror", "items": {"bodies": [[2, 0]]}, "plane": "yz", "join": true},
+    {"type": "pattern_rect", "items": {"steps": [4]}, "a": "x", "n": 3, "gap": 12, "b": ["y", 2, 15]},
+    {"type": "pattern_circ", "items": {"steps": [4]}, "axis": "z", "n": 6, "angle": 360},
+    {"type": "pattern_path", "items": {"steps": [4]}, "path": 3, "n": 5, "gap": null, "align": true},
+    {"type": "pattern_points", "items": {"bodies": [[2, 0]]}, "sketch": 3},
+    {"type": "remove", "bodies": [[3, 0]]},
+    {"type": "plane", "def": {"offset": ["xy", 20]}},
+    {"type": "plane", "def": {"through": ["origin", {"corner": {"at": [20, 10, 10]}}, {"free": [0, 10, 10]}]}},
+    {"type": "plane", "def": {"tangent": [{"at": [5, 0, 10]}, 0]}},
+    {"type": "plane", "def": {"path": {"sketch": 3, "at": 50}}},
+    {"type": "point", "def": {"at": [10, 0, 5]}},
+    {"type": "point", "def": {"meet": ["z", "xy"]}},
+    {"type": "axis", "def": {"points": ["origin", {"made": 6}]}},
+    {"type": "axis", "def": {"planes": ["xz", {"made": 5}]}},
+    {"type": "axis", "def": {"face": {"at": [5, 0, 10]}}}
+]"#;
 /// Beispiele aller Formen einer Skizze, für `list_options`.
 pub fn shapes() -> Value {
     json!([
@@ -557,7 +590,7 @@ pub fn writes() -> Vec<&'static str> {
 pub fn open(app: &mut App, p: &Path) -> Res<bool> {
     let p = std::path::absolute(p).unwrap_or_else(|_| p.into());
     if !is_model(&p) {
-        return Err("This is not a 3D file. Known: pixelflop3d, stl, 3mf, obj.".into());
+        return Err("This is not a 3D file. Known: pixelflop3d, stl, 3mf, obj, step.".into());
     }
     let ext = pixelflop_core::io::extension(&p);
     let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -624,7 +657,12 @@ pub fn describe(app: &App, details: bool) -> Res<Value> {
                     v["dimensions"] = Value::Object(dims.collect());
                 }
                 (Kind::Sketch { .. }, None) => v["type"] = "sketch".into(),
-                (k, _) => v["feature"] = serde_json::to_value(k).unwrap_or_default(),
+                (k, _) => {
+                    v["feature"] = serde_json::to_value(k).unwrap_or_default();
+                    if let Some(p) = st.points.get(&s.id) {
+                        v["at"] = json!(r3(*p));
+                    }
+                }
             }
             v
         })

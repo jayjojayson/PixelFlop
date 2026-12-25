@@ -54,6 +54,28 @@ pub enum AxisRef {
     /// Gerade in einer Skizze.
     Line(u32, u32),
     Free(V3, V3),
+    /// Durch zwei Punkte.
+    Points(PointRef, PointRef),
+    /// Schnittlinie zweier Ebenen.
+    Planes(PlaneRef, PlaneRef),
+}
+/// Ein Punkt im Raum.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointRef {
+    #[default]
+    Origin,
+    /// Konstruktionspunkt eines Schritts.
+    Made(u32),
+    /// Ecke eines Körpers, an der sich diese Flächen treffen.
+    Corner { #[serde(default)] body: BodyId, #[serde(default)] names: Vec<Name>, at: V3 },
+    /// Mitte einer geraden Kante oder Mittelpunkt einer runden.
+    Edge(EdgeRef),
+    /// Mitte einer Kugel oder eines Rings, sonst ein Punkt der Fläche.
+    Face(FaceRef),
+    /// Punkt einer Skizze.
+    Sketch(u32, u32),
+    Free(V3),
 }
 
 /// So weit darf ein Punkt abweichen, wenn der Name nichts mehr trifft, gemessen an der Größe des Körpers.
@@ -72,6 +94,42 @@ impl FaceRef {
             }
         }
         near(&mut all.clone()).filter(|x| x.0 <= REACH * len(s.bounds().size())).map(|x| x.1).ok_or(Error::NoFace)
+    }
+}
+/// Ecken eines Körpers, an denen Kanten enden.
+pub fn corners(s: &Solid) -> Vec<u32> {
+    let mut v: Vec<u32> = s.edges().iter().filter(|e| !e.closed).flat_map(|e| [e.pts[0], e.pts[e.pts.len() - 1]]).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+impl PointRef {
+    pub fn corner(body: BodyId, s: &Solid, v: u32) -> PointRef {
+        PointRef::Corner { body, names: Self::around(s, v), at: s.verts[v as usize] }
+    }
+    fn around(s: &Solid, v: u32) -> Vec<Name> {
+        let mut n: Vec<Name> = (0..s.tris.len()).filter(|i| s.tris[*i].contains(&v)).map(|i| s.faces[s.of[i] as usize].name).collect();
+        n.sort_unstable();
+        n.dedup();
+        n
+    }
+    /// Sucht eine Ecke wieder: erst über die Namen ihrer Flächen, sonst die nächste.
+    pub fn find(s: &Solid, names: &[Name], at: V3) -> Result<u32, Error> {
+        let all = corners(s);
+        let near = |l: &mut dyn Iterator<Item = u32>| l.map(|v| (dist(s.verts[v as usize], at), v)).min_by(|a, b| a.0.total_cmp(&b.0));
+        if !names.is_empty() {
+            let mut on: std::collections::HashMap<u32, Vec<Name>> = std::collections::HashMap::new();
+            for (t, f) in s.tris.iter().zip(&s.of) {
+                let n = s.faces[*f as usize].name;
+                if names.contains(&n) {
+                    t.iter().for_each(|v| on.entry(*v).or_default().push(n));
+                }
+            }
+            if let Some(hit) = near(&mut all.iter().copied().filter(|v| on.get(v).is_some_and(|l| names.iter().all(|n| l.contains(n))))) {
+                return Ok(hit.1);
+            }
+        }
+        near(&mut all.iter().copied()).filter(|x| x.0 <= REACH * len(s.bounds().size())).map(|x| x.1).ok_or(Error::NoPoint)
     }
 }
 impl EdgeRef {

@@ -11,7 +11,7 @@ use crate::widgets::{choice, color3_button, hint, icon_button, section};
 use eframe::egui::*;
 use pixelflop_cad::expr::{Num, Param};
 use pixelflop_cad::make::Prim;
-use pixelflop_cad::model::{Kind, MATERIALS};
+use pixelflop_cad::model::{Kind, MATERIALS, PlaneDef};
 use pixelflop_cad::refs::{AxisRef, BodyId, PlaneRef};
 
 /// Umschaltknopf mit Symbol und Text.
@@ -82,7 +82,38 @@ fn kind_cmd(k: &Kind) -> CadCmd {
         Kind::PatternRect { .. } => CadCmd::PatRect,
         Kind::PatternCirc { .. } => CadCmd::PatCirc,
         Kind::Remove { .. } => CadCmd::Remove,
-        Kind::Plane { .. } => CadCmd::PlaneOffset,
+        Kind::DeleteFace { .. } => CadCmd::DeleteFace,
+        Kind::SplitFace { .. } => CadCmd::SplitFace,
+        Kind::ReplaceFace { .. } => CadCmd::ReplaceFace,
+        Kind::Dome { .. } => CadCmd::Dome,
+        Kind::Emboss { .. } => CadCmd::Emboss,
+        Kind::Corner { .. } => CadCmd::Corner,
+        Kind::Cells { .. } => CadCmd::Cells,
+        Kind::Hull { .. } => CadCmd::Hull,
+        Kind::Fingers { .. } => CadCmd::Fingers,
+        Kind::Tabs { .. } => CadCmd::Tabs,
+        Kind::Dogbone { .. } => CadCmd::Dogbone,
+        Kind::Boss { .. } => CadCmd::Boss,
+        Kind::Lip { .. } => CadCmd::Lip,
+        Kind::Snap { .. } => CadCmd::SnapHook,
+        Kind::Gear { .. } => CadCmd::Gear,
+        Kind::Pulley { .. } => CadCmd::Pulley,
+        Kind::Splined { .. } => CadCmd::Splined,
+        Kind::MeshFix { .. } => CadCmd::MeshFix,
+        Kind::PatternPath { .. } => CadCmd::PatPath,
+        Kind::PatternPoints { .. } => CadCmd::PatPoints,
+        Kind::Grid { .. } => CadCmd::Grid,
+        Kind::Point { .. } => CadCmd::Point,
+        Kind::Plane { def } => match def {
+            PlaneDef::Offset(..) => CadCmd::PlaneOffset,
+            PlaneDef::Angle(..) => CadCmd::PlaneAngle,
+            PlaneDef::Middle(..) => CadCmd::PlaneMid,
+            PlaneDef::Points(..) | PlaneDef::Through(..) => CadCmd::PlaneThrough,
+            PlaneDef::Tangent(..) => CadCmd::PlaneTangent,
+            PlaneDef::Path { .. } => CadCmd::PlanePath,
+        },
+        Kind::Axis { def: AxisRef::Points(..) } => CadCmd::AxisPoints,
+        Kind::Axis { def: AxisRef::Planes(..) } => CadCmd::AxisPlanes,
         Kind::Axis { .. } => CadCmd::Axis,
         Kind::Mesh { .. } => CadCmd::ImportMesh,
         Kind::Relief { .. } => CadCmd::Relief,
@@ -265,7 +296,7 @@ impl App {
             (t("Ursprung", "Origin"), root, true),
             (t("Körper", "Bodies"), bodies, false),
             (t("Skizzen", "Sketches"), steps(|k| matches!(k, Kind::Sketch { .. })), false),
-            (t("Hilfsgeometrie", "Construction"), steps(|k| matches!(k, Kind::Plane { .. } | Kind::Axis { .. })), false),
+            (t("Hilfsgeometrie", "Construction"), steps(|k| matches!(k, Kind::Plane { .. } | Kind::Axis { .. } | Kind::Point { .. })), false),
             (t("Vorlagen", "References"), steps(|k| matches!(k, Kind::Canvas { .. })), false),
         ];
         let q = search.to_lowercase();
@@ -664,7 +695,7 @@ impl App {
         }
         // Naheliegende nächste Schritte zur Auswahl
         let next: &[CadCmd] = match d.sel.first().map(|s| &s.0) {
-            Some(Pick::Face(..)) => &[CadCmd::Sketch, CadCmd::PushPull, CadCmd::Hole, CadCmd::Part, CadCmd::Shell, CadCmd::LayFlat],
+            Some(Pick::Face(..)) => &[CadCmd::Sketch, CadCmd::PushPull, CadCmd::Hole, CadCmd::Part, CadCmd::Shell, CadCmd::DeleteFace, CadCmd::LayFlat],
             Some(Pick::Edge(..)) => &[CadCmd::Fillet, CadCmd::Chamfer],
             Some(Pick::Region(..) | Pick::Sketch(_)) => &[CadCmd::Extrude, CadCmd::Revolve, CadCmd::EditSketch],
             Some(Pick::Body(_)) => &[CadCmd::Move, CadCmd::Combine, CadCmd::Orient, CadCmd::ExportStl, CadCmd::Send],

@@ -15,6 +15,9 @@ pub enum Group {
     Sketch,
     Create,
     Modify,
+    /// Maschinenteile, Verbindungen und Kunststoffteile.
+    Kit,
+    Repeat,
     Build,
     Check,
     Insert,
@@ -26,12 +29,14 @@ pub enum Group {
     Rule,
 }
 impl Group {
-    pub const MENUS: [Group; 8] = [Group::Sketch, Group::Create, Group::Modify, Group::Build, Group::Check, Group::Insert, Group::Output, Group::View];
+    pub const MENUS: [Group; 10] = [Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::View];
     pub fn name(self) -> &'static str {
         match self {
             Group::Sketch => t("Skizze", "Sketch"),
             Group::Create => t("Erstellen", "Create"),
             Group::Modify => t("Ändern", "Modify"),
+            Group::Kit => t("Bauteile", "Parts"),
+            Group::Repeat => t("Muster", "Pattern"),
             Group::Build => t("Konstruktion", "Construct"),
             Group::Check => t("Prüfen", "Inspect"),
             Group::Insert => t("Einfügen", "Insert"),
@@ -80,13 +85,28 @@ cads! {
     Hole Create CadHole "H" true "Bohrung" "Hole" "Löcher mit Senkung oder Gewinde bohren" "Drill holes with countersink or thread";
     Thread Create CadThread "" false "Gewinde" "Thread" "Gewinde auf einen runden Bolzen schneiden" "Cut a thread onto a round rod";
     Rib Create CadRib "" false "Rippe oder Steg" "Rib or Web" "Aus einer Linie eine Verstärkung bis zum Körper bauen" "Turn a line into a reinforcement up to the body";
-    Part Create CadScrew "" false "Normteil" "Standard Part" "Schraube, Mutter, Scheibe, Einpressmutter oder Lager mit passender Bohrung" "Screw, nut, washer, insert or bearing with a matching hole";
+    Part Kit CadScrew "" false "Normteil" "Standard Part" "Schraube, Mutter, Scheibe, Einpressmutter oder Lager mit passender Bohrung" "Screw, nut, washer, insert or bearing with a matching hole";
+    Gear Kit CadGear "" false "Zahnrad" "Gear" "Stirnrad, Hohlrad oder Zahnstange mit Evolventenzähnen" "Spur gear, ring gear or rack with involute teeth";
+    Pulley Kit CadPulley "" false "Riemenscheibe" "Pulley" "Für Zahnriemen wie GT2, HTD oder T5" "For timing belts such as GT2, HTD or T5";
+    Splined Kit CadSplined "" false "Keilwelle" "Splined Shaft" "Welle mit geraden Keilen oder die passende Nabe" "Shaft with straight splines or the matching hub";
+    Boss Kit CadBoss "" false "Schraubdom" "Screw Boss" "Säule mit Schraubloch und Rippen" "Column with a screw hole and ribs";
+    Lip Kit CadLip "" false "Falz" "Lip or Groove" "Steg oder Nut an einem Rand, damit Deckel und Gehäuse ineinander greifen" "Lip or groove along a rim so that lid and case interlock";
+    SnapHook Kit CadSnap "" false "Schnapphaken" "Snap Hook" "Federnder Haken mit Aussparung im Gegenstück" "Springy hook with a pocket in the counterpart";
+    Fingers Kit CadFingers "" false "Fingerzinken" "Finger Joint" "Zwei Platten an der Ecke verzahnen" "Interlock two panels at the corner";
+    Tabs Kit CadTabs "" false "Zapfen und Schlitze" "Tabs and Slots" "Zapfen an einer Kante und Schlitze im Gegenstück" "Tabs on one edge and slots in the counterpart";
+    Dogbone Kit CadDogbone "" false "Fräsecken" "Dogbone Corners" "Innenecken freistellen, damit eckige Teile hineinpassen" "Relieve inner corners so that square parts fit";
     Relief Create CadRelief "" false "Relief aus Bild" "Relief from Image" "Helligkeit eines Bildes in Höhe umsetzen" "Turn the brightness of an image into height";
     Fillet Modify CadFillet "F" true "Verrunden" "Fillet" "Kanten abrunden" "Round edges";
     Chamfer Modify CadChamfer "" true "Fase" "Chamfer" "Kanten abschrägen" "Bevel edges";
     Shell Modify CadShell "" true "Aushöhlen" "Shell" "Körper hohl machen, gewählte Flächen bleiben offen" "Hollow a body, chosen faces stay open";
     Draft Modify CadDraft "" false "Formschräge" "Draft" "Flächen gegen eine Ebene neigen" "Tilt faces against a plane";
     PushPull Modify CadPush "Q" true "Drücken/Ziehen" "Press/Pull" "Flächen nach außen oder innen schieben" "Move faces outward or inward";
+    DeleteFace Modify CadFaceDel "" false "Fläche löschen" "Delete Face" "Fläche entfernen und die Lücke mit den Nachbarn schließen" "Remove a face and close the gap with its neighbors";
+    SplitFace Modify CadFaceCut "" false "Fläche teilen" "Split Face" "Flächen an einer Ebene oder Skizze trennen" "Divide faces at a plane or sketch";
+    ReplaceFace Modify CadFaceTo "" false "Fläche ersetzen" "Replace Face" "Flächen auf eine andere Ebene verlegen" "Move faces onto another plane";
+    Dome Modify CadDome "" false "Kuppel" "Dome" "Ebene Fläche wölben" "Bulge a flat face";
+    Emboss Modify CadEmboss "" false "Prägen" "Emboss" "Text oder Profile auf ebene und runde Flächen aufbringen" "Put text or profiles onto flat and round faces";
+    Corner Modify CadCorner "" false "Ecke abschneiden" "Cut Corner" "Körperecken schräg abschneiden" "Slice off the corners of a body";
     Combine Modify CadCombine "" true "Kombinieren" "Combine" "Körper verbinden, abziehen oder schneiden" "Join, subtract or intersect bodies";
     Split Modify CadSplit "" false "Teilen" "Split" "Körper an einer Ebene trennen" "Cut bodies apart at a plane";
     SplitFit Modify CadSplit "" false "An Bauraum teilen" "Split to Fit Printer" "Zu große Körper mit Passstiften in druckbare Stücke trennen" "Cut oversized bodies into printable pieces with alignment pins";
@@ -94,25 +114,38 @@ cads! {
     LayFlat Modify CadBed "" true "Auf Druckbett legen" "Lay on Print Bed" "Gewählte Fläche nach unten auf die Grundebene legen" "Put the chosen face down on the ground plane";
     Orient Modify CadOrient "" true "Druckausrichtung" "Print Orientation" "Die Lage mit den wenigsten Stützen vorschlagen" "Suggest the position that needs the fewest supports";
     Scale Modify CadScale "" false "Skalieren" "Scale" "Körper vergrößern oder verkleinern" "Enlarge or shrink bodies";
-    Mirror Modify CadMirror "" false "Spiegeln" "Mirror" "Körper oder Schritte an einer Ebene spiegeln" "Mirror bodies or steps at a plane";
-    PatRect Modify CadPatRect "" false "Rechteckmuster" "Rectangular Pattern" "In Reihen wiederholen" "Repeat in rows";
-    PatCirc Modify CadPatCirc "" false "Kreismuster" "Circular Pattern" "Um eine Achse wiederholen" "Repeat around an axis";
+    Cells Modify CadCells "" false "Zellen" "Cells" "Räume zwischen sich schneidenden Körpern einzeln füllen" "Fill the spaces between intersecting bodies one by one";
+    Hull Modify CadHull "" false "Hüllkörper" "Hull" "Kleinste Hülle, Kiste oder Zylinder um Körper" "Tightest hull, box or cylinder around bodies";
+    MeshFix Modify CadMeshFix "" false "Netz verbessern" "Improve Mesh" "Krümel entfernen, Dreiecke verringern, glatte Flächen erkennen" "Remove crumbs, reduce triangles, recognize smooth faces";
+    Mirror Repeat CadMirror "" false "Spiegeln" "Mirror" "Körper oder Schritte an einer Ebene spiegeln" "Mirror bodies or steps at a plane";
+    PatRect Repeat CadPatRect "" false "Rechteckmuster" "Rectangular Pattern" "In Reihen wiederholen" "Repeat in rows";
+    PatCirc Repeat CadPatCirc "" false "Kreismuster" "Circular Pattern" "Um eine Achse wiederholen" "Repeat around an axis";
+    PatPath Repeat CadPatPath "" false "Muster am Weg" "Path Pattern" "Entlang einer Skizzenlinie wiederholen" "Repeat along a sketch line";
+    PatPoints Repeat CadPatPoints "" false "Muster auf Punkten" "Point Pattern" "An jedem Punkt einer Skizze wiederholen" "Repeat at every point of a sketch";
+    Grid Repeat CadHoney "" false "Wabengitter" "Honeycomb Grid" "Öffnungen als Waben, Quadrate, Kreise oder Dreiecke in eine Fläche schneiden" "Cut honeycombs, squares, circles or triangles into a face";
     Remove Modify Trash "" true "Körper entfernen" "Remove Body" "Gewählte Körper weglassen" "Leave out the chosen bodies";
     PlaneOffset Build CadPlane "" false "Ebene mit Abstand" "Offset Plane" "Parallel zu einer Ebene oder Fläche" "Parallel to a plane or face";
     PlaneAngle Build CadPlaneAngle "" false "Ebene mit Winkel" "Angled Plane" "Um eine Achse oder Kante geneigt" "Tilted around an axis or edge";
     PlaneMid Build CadPlaneMid "" false "Mittelebene" "Midplane" "Genau zwischen zwei Ebenen" "Exactly between two planes";
+    PlaneThrough Build CadPlane3 "" false "Ebene durch drei Punkte" "Plane Through Three Points" "Aus Ecken, Kanten oder Skizzenpunkten" "From corners, edges or sketch points";
+    PlaneTangent Build CadPlaneTan "" false "Tangentialebene" "Tangent Plane" "Berührt eine runde Fläche" "Touches a round face";
+    PlanePath Build CadPlanePath "" false "Ebene am Weg" "Plane Along Path" "Quer zu einer Skizzenlinie" "Across a sketch line";
     Axis Build CadAxis "" false "Achse" "Axis" "Aus einer Kante oder runden Fläche" "From an edge or a round face";
+    AxisPoints Build CadAxis2 "" false "Achse durch zwei Punkte" "Axis Through Two Points" "Aus Ecken, Kanten oder Skizzenpunkten" "From corners, edges or sketch points";
+    AxisPlanes Build CadAxisCut "" false "Achse aus zwei Ebenen" "Axis From Two Planes" "Wo sich zwei Ebenen schneiden" "Where two planes meet";
+    Point Build CadPoint "" false "Konstruktionspunkt" "Construction Point" "Fester Punkt für Ebenen, Achsen und Muster" "Fixed point for planes and axes";
     Params Build CadParams "" false "Parameter" "Parameters" "Benannte Maße, die sich in jedem Feld verwenden lassen" "Named dimensions usable in every field";
     Measure Check Ruler "I" true "Messen" "Measure" "Abstände, Winkel, Längen und Flächen" "Distances, angles, lengths and areas";
     Section Check CadSection "" false "Schnitt" "Section View" "Körper aufgeschnitten zeigen" "Show bodies cut open";
     PrintCheck Check CadPrinter "" true "Druckprüfung" "Print Check" "Überhänge, Wandstärke und Bauraum prüfen" "Check overhangs, wall thickness and build volume";
     Clash Check CadClash "" false "Überschneidungen" "Interference" "Körper finden, die ineinander stecken" "Find bodies that overlap";
-    ImportMesh Insert CadMesh "" true "STL, 3MF oder OBJ" "STL, 3MF or OBJ" "Fertiges Netz als Körper einlesen" "Read a finished mesh as a body";
+    ImportMesh Insert CadMesh "" true "STEP, STL, 3MF oder OBJ" "STEP, STL, 3MF or OBJ" "Fertige Körper aus einer Datei einlesen" "Read finished bodies from a file";
     ImportLines Insert Curve "" false "SVG oder DXF als Skizze" "SVG or DXF as Sketch" "Linien einer Zeichnung übernehmen" "Take over the lines of a drawing";
     Canvas Insert Image "" false "Bildvorlage" "Reference Image" "Ein Bild zum Nachzeichnen auf eine Ebene legen" "Put an image on a plane to trace it";
     ExportStl Output CadPrinter "" true "STL für den 3D-Druck" "STL for 3D Printing" "Sichtbare oder gewählte Körper als STL sichern" "Save visible or selected bodies as STL";
     Export3mf Output CadPrinter "" true "3MF für den 3D-Druck" "3MF for 3D Printing" "Mit Namen, Farben und Maßeinheit" "With names, colors and units";
     Send Output CadSend "" true "An Druckprogramm übergeben" "Send to Slicer" "Körper direkt in PrusaSlicer, OrcaSlicer, Bambu Studio, Cura und andere öffnen" "Open the bodies in PrusaSlicer, OrcaSlicer, Bambu Studio, Cura and others";
+    ExportStep Output CadBox "" false "STEP für CAD-Programme" "STEP for CAD Programs" "Mit runden Flächen, Namen und Farben" "With round faces, names and colors";
     ExportObj Output CadMesh "" false "OBJ" "OBJ" "Netz für andere 3D-Programme" "Mesh for other 3D programs";
     ExportPly Output CadMesh "" false "PLY mit Farben" "PLY with Colors" "Netz mit den Farben der Körper" "Mesh with the colors of the bodies";
     ExportSketch Output Curve "" false "Skizze als DXF oder SVG" "Sketch as DXF or SVG" "Für Laser, Fräse oder Plotter" "For laser cutters, mills or plotters";
@@ -184,9 +217,9 @@ impl Group {
     fn tone(self) -> Color32 {
         match self {
             Group::Sketch | Group::Draw | Group::Output => icons::GREEN,
-            Group::Build | Group::Check => icons::ORANGE,
+            Group::Build | Group::Check | Group::Kit => icons::ORANGE,
             Group::Insert | Group::Rule => icons::VIOLET,
-            Group::Create | Group::Modify | Group::Change | Group::View => icons::BLUE,
+            Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View => icons::BLUE,
         }
     }
 }
@@ -229,7 +262,7 @@ impl CadCmd {
 const MAIN: &[CadCmd] = {
     use CadCmd::*;
     &[
-        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, PatRect, PlaneOffset, Params, Measure, Section, PrintCheck, ImportMesh, ExportStl, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
+        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, Gear, PatRect, PlaneOffset, Params, Measure, Section, PrintCheck, ImportMesh, ExportStl, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
         DrawPolygon, DrawSlot, DrawText, Dim, Trim, Offset, Round, Aux, RuleFlat, RuleSame, RuleParallel, RulePerp, RuleTangent, RuleEqual,
     ]
 };
@@ -261,7 +294,7 @@ impl App {
     /// Leiste unter dem Menü: Gruppen mit den wichtigsten Befehlen und einem Aufklappmenü für den Rest.
     pub fn cad_ribbon(&mut self, ui: &mut Ui) {
         let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
-        let groups: &[Group] = if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Build, Group::Check, Group::Insert, Group::Output] };
+        let groups: &[Group] = if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
         let mut go = None;
         let k = tk();
         if sketching {
