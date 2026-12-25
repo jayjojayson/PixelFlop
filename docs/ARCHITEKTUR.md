@@ -1,7 +1,6 @@
 # PixelFlop: Gesamtarchitektur
 
-PixelFlop ist ein natives Programm für Bildbearbeitung und 3D-Zeichnen in Rust. Er nutzt keinen Browser, keine Web-Ansicht und kein Electron.
-`pixelflop.html` ist nur noch die visuelle Vorlage.
+PixelFlop ist ein natives Programm für Bildbearbeitung und 3D-Zeichnen in Rust. Es nutzt keinen Browser, keine Web-Ansicht und kein Electron.
 
 Mit **[ANNAHME]** markierte Punkte sind Festlegungen, die nicht ausdrücklich vorgegeben waren.
 

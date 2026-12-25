@@ -1,4 +1,4 @@
-//! Erzeugt alle Programmsymbole aus `pixelflop-logo.svg`: `cargo run -p pixelflop-core --example icons`
+//! Erzeugt alle Programmsymbole aus `packaging/icons/logo.svg`: `cargo run -p pixelflop-core --example icons`
 
 use pixelflop_core::buffer::PixelBuf;
 use pixelflop_core::io::flat::{ExportOptions, encode, render_svg};
@@ -9,7 +9,7 @@ fn png(b: &PixelBuf) -> Vec<u8> {
 }
 
 fn main() {
-    let svg = fs::read("pixelflop-logo.svg").expect("im Projektordner starten");
+    let svg = fs::read("packaging/icons/logo.svg").expect("im Projektordner starten");
     let at = |s: u32| render_svg(&svg, Some(s as f32)).unwrap();
     let dir = "packaging/icons";
     for s in [16, 24, 32, 48, 64, 128, 256, 512] {
