@@ -113,7 +113,7 @@ impl App {
                 l.trim();
             }
             if !matches!(l.kind, LayerKind::Smart(_)) {
-                l.kind = LayerKind::Smart(SmartObject { source: l.pixels.clone(), quad: transform::rect_quad(l.rect()), warp: None, filters: vec![] });
+                l.kind = LayerKind::Smart(SmartObject::new(l.pixels.clone(), transform::rect_quad(l.rect())));
             }
         }
         let Some(LayerKind::Smart(s)) = orig.layer(id).map(|l| &l.kind) else { return };

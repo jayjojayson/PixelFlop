@@ -9,7 +9,8 @@ use crate::files::Layered;
 use crate::lang::{Lang, de, lang, loc, set_lang, t};
 use crate::more::Extra;
 use crate::theme::{Theme, tk};
-use crate::tools::{GROUPS, Tool};
+use crate::dock::Pane;
+use crate::tools::Tool;
 use eframe::egui::*;
 use pixelflop_core::adjust::{Adjustment, Auto, auto_levels, equalize};
 use pixelflop_core::blend::BlendMode;
@@ -244,6 +245,9 @@ impl Cmd {
     }
 
     pub fn shortcut(self) -> Option<(Modifiers, Key)> {
+        crate::custom::own_key(self).unwrap_or_else(|| self.standard())
+    }
+    fn standard(self) -> Option<(Modifiers, Key)> {
         use Cmd::*;
         Some(match self {
             New => (C, Key::N),
@@ -338,6 +342,9 @@ impl Cmd {
         ];
         v.extend((0..Adjustment::catalog().len()).map(Adjust));
         v.extend(Extra::ALL.iter().map(|x| X(*x)));
+        v.extend((0..=pixelflop_core::smart::StackMode::ALL.len()).map(|i| X(Extra::Stack(i))));
+        v.extend((0..Pane::ALL.len()).map(|i| X(Extra::Pane(i))));
+        v.extend((0..crate::dock::workspaces().len()).map(|i| X(Extra::Workspace(i))));
         v.extend(Theme::ALL.map(SetTheme));
         v.extend(Lang::ALL.map(Language));
         v.extend(filters::FILTERS.iter().map(|f| Filter(f.id)));
@@ -511,12 +518,14 @@ impl App {
     }
 
     fn tool_key(&mut self, key: &str, cycle: bool) {
-        let Some(gi) = GROUPS.iter().position(|g| g.iter().any(|x| x.key() == key)) else { return };
-        let g: Vec<Tool> = GROUPS[gi].iter().copied().filter(|x| x.key() == key && self.shows_tool(*x)).collect();
+        let mut g: Vec<Tool> = self.toolbar().concat();
+        // Was nicht in der Leiste steht, bleibt über seine Taste erreichbar.
+        g.extend(Tool::ALL.iter().copied().filter(|x| !g.contains(x)).collect::<Vec<_>>());
+        g.retain(|x| x.key() == key && self.shows_tool(*x));
         if g.is_empty() {
             return;
         }
-        let last = self.group.get(&gi).copied().filter(|x| g.contains(x)).unwrap_or(g[0]);
+        let last = self.group.values().copied().find(|x| g.contains(x)).unwrap_or(g[0]);
         let next = if cycle && g.contains(&self.tool) { g[(g.iter().position(|x| *x == self.tool).unwrap_or(0) + 1) % g.len()] } else { last };
         self.set_tool(next);
     }
@@ -577,7 +586,7 @@ impl App {
             X(x) => self.extra(x),
             New => self.dialog = Some(Dialog::new_doc(self)),
             Open => self.open_dialog(),
-            Place => self.place_dialog(),
+            Place => self.place_dialog(false),
             Save => {
                 self.save(self.cur, false);
             }
@@ -594,7 +603,7 @@ impl App {
             }
             Record => {
                 self.record();
-                self.ui.tabs[2] = 4;
+                self.show_pane(crate::dock::Pane::Actions);
             }
             PlayAction => self.play(self.actions.sel),
             Close => self.close(self.cur),
@@ -1131,7 +1140,7 @@ impl App {
         if let Some(d) = self.dm() {
             d.target = Target::Mask;
         }
-        self.ui.tabs[1] = 0;
+        self.show_pane(crate::dock::Pane::Properties);
     }
 
     pub fn open_live(&mut self, op: Op) {
@@ -1274,6 +1283,7 @@ impl App {
             return self.cad_menu(ui);
         }
         let mut go = None;
+        let mut own_go = None;
         let has = self.d().is_some();
         let toggled = |c: Cmd, s: &App| match c {
             Rulers => Some(s.set.rulers),
@@ -1294,6 +1304,7 @@ impl App {
             Language(l) => Some(lang() == l),
             X(Extra::Simple) => Some(s.set.simple),
             X(Extra::Expert) => Some(!s.set.simple),
+            X(Extra::Pane(i)) => Some(!s.ui.panels_hidden && s.pane_shown(Pane::ALL[i])),
             _ => None,
         };
         let wide = |ui: &mut Ui| ui.set_min_width(220.0);
@@ -1321,11 +1332,14 @@ impl App {
                 });
                 let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, c.name(), has, None, &mut go);
                 item(ui, Place);
-                ui.separator();
+                item(ui, X(Extra::PlaceLinked));
+                item(ui, X(Extra::LoadStack));
+                crate::custom::line(ui);
                 let layered = Layered::ALL.map(SaveLayered);
                 for c in [Save, SaveAs, X(Extra::SaveCopy), X(Extra::Revert), Export, X(Extra::ExportLayer)] {
                     item(ui, c);
                 }
+                item(ui, X(Extra::Package));
                 ui.add_enabled_ui(has, |ui| {
                     ui.menu_button(t("Kopie mit Ebenen speichern", "Save Layered Copy"), |ui| {
                         for l in layered {
@@ -1333,21 +1347,21 @@ impl App {
                         }
                     });
                 });
-                ui.separator();
+                crate::custom::line(ui);
                 for c in [X(Extra::ToRelief), X(Extra::ToCanvas)] {
                     item(ui, c);
                 }
-                ui.separator();
+                crate::custom::line(ui);
                 item(ui, Print);
-                ui.separator();
+                crate::custom::line(ui);
                 for c in [Batch, Record, PlayAction, X(Extra::Scripts), X(Extra::Assistant), X(Extra::Panorama), X(Extra::Hdr)] {
                     item(ui, c);
                 }
-                ui.separator();
+                crate::custom::line(ui);
                 for c in [Close, X(Extra::CloseOthers), CloseAll] {
                     item(ui, c);
                 }
-                ui.separator();
+                crate::custom::line(ui);
                 item(ui, Quit);
             });
             let me = &*self;
@@ -1358,30 +1372,30 @@ impl App {
             ui.menu_button(t("Bearbeiten", "Edit"), |ui| {
                 wide(ui);
                 items!(ui, Undo, Redo, X(Extra::Fade));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, Cut, Copy, CopyMerged, Paste);
                 ui.menu_button(t("Einfügen spezial", "Paste Special"), |ui| items!(ui, X(Extra::PasteInPlace), X(Extra::PasteInto), X(Extra::PasteOutside)));
                 items!(ui, Clear);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, Fill, FillFg, FillBg, ContentFill, X(Extra::Carve), StrokeSel);
                 ui.menu_button(t("Mit KI erzeugen", "Generate with AI"), |ui| items!(ui, X(Extra::MakeImage), X(Extra::MakeFill), X(Extra::MakeChange)));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, Transform, Warp, X(Extra::Puppet), X(Extra::PerspWarp));
                 ui.menu_button(t("Transformieren", "Transform"), |ui| items!(ui, X(Extra::Again), LayerFlipH, LayerFlipV, LayerCw, LayerCcw, Layer180));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::AutoAlign), X(Extra::AutoBlend));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, DefineTip, DefinePattern);
-                ui.separator();
-                items!(ui, Palette, Prefs);
+                crate::custom::line(ui);
+                items!(ui, Palette, X(Extra::LoadPresets), X(Extra::Customize), Prefs);
             });
             ui.menu_button(t("Bild", "Image"), |ui| {
                 wide(ui);
                 ui.menu_button(t("Modus", "Mode"), |ui| {
                     items!(ui, ModeGray, ModeDuotone, ModeRgb, ModeCmyk, ModeLab, ModeMulti);
-                    ui.separator();
+                    crate::custom::line(ui);
                     items!(ui, Depth8, Depth16, Depth32);
-                    ui.separator();
+                    crate::custom::line(ui);
                     items!(ui, AssignProfile, ConvertProfile);
                 });
                 ui.menu_button(t("Korrekturen", "Adjustments"), |ui| {
@@ -1389,18 +1403,18 @@ impl App {
                     for i in 0..cat {
                         item(ui, Adjust(i));
                         if matches!(i, 4 | LOOKUP) {
-                            ui.separator();
+                            crate::custom::line(ui);
                         }
                     }
-                    ui.separator();
+                    crate::custom::line(ui);
                     items!(ui, ShadowsHighlights, X(Extra::MatchColor), Equalize);
                 });
                 items!(ui, AutoTone, AutoContrast, AutoColor);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, ImageSize, CanvasSize);
                 ui.menu_button(t("Bilddrehung", "Image Rotation"), |ui| items!(ui, RotCw, RotCcw, Rot180, RotAny, FlipH, FlipV));
                 items!(ui, CropSel, Trim, X(Extra::RevealAll));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, DuplicateDoc, X(Extra::ApplyImage), X(Extra::Calculations), X(Extra::SplitChannels), X(Extra::SplitScans));
             });
             ui.menu_button(t("Ebene", "Layer"), |ui| {
@@ -1408,7 +1422,7 @@ impl App {
                 items!(ui, NewLayer);
                 ui.menu_button(t("Neu aus Auswahl", "New from Selection"), |ui| items!(ui, ViaCopy, ViaCut));
                 items!(ui, DupLayer, DelLayer, RenameLayer);
-                ui.separator();
+                crate::custom::line(ui);
                 ui.menu_button(t("Neue Einstellungsebene", "New Adjustment Layer"), |ui| {
                     for i in 0..cat {
                         item(ui, AdjLayer(i));
@@ -1419,17 +1433,31 @@ impl App {
                 ui.menu_button(t("Ebenenmaske", "Layer Mask"), |ui| items!(ui, MaskReveal, MaskHide, MaskApply, MaskInvert, MaskToggle, MaskDelete, X(Extra::MaskAlpha)));
                 ui.menu_button(t("Vektormaske", "Vector Mask"), |ui| items!(ui, VecReveal, VecFromPath, VecRaster, VecToggle, VecDelete));
                 items!(ui, Clip, LinkLayers);
-                ui.separator();
-                items!(ui, ToSmart, Rasterize);
+                crate::custom::line(ui);
+                ui.menu_button(t("Smartobjekt", "Smart Object"), |ui| {
+                    items!(ui, ToSmart);
+                    crate::custom::line(ui);
+                    items!(ui, X(Extra::SmartEdit), X(Extra::SmartReplace), X(Extra::SmartExport));
+                    crate::custom::line(ui);
+                    items!(ui, X(Extra::SmartRelink), X(Extra::SmartEmbed), X(Extra::LinksUpdate));
+                    crate::custom::line(ui);
+                    ui.menu_button(t("Ebenen verrechnen", "Combine Layers"), |ui| {
+                        for i in 0..=pixelflop_core::smart::StackMode::ALL.len() {
+                            item(ui, X(Extra::Stack(i)));
+                        }
+                    });
+                });
+                ui.menu_button(t("Rahmen", "Frame"), |ui| items!(ui, X(Extra::FrameFrom), X(Extra::FramePlace), X(Extra::FrameCover), X(Extra::FrameContain)));
+                items!(ui, Rasterize);
                 ui.menu_button(t("Formen verrechnen", "Combine Shapes"), |ui| items!(ui, Combine(BoolOp::Add), Combine(BoolOp::Subtract), Combine(BoolOp::Intersect), Combine(BoolOp::Exclude)));
-                ui.separator();
+                crate::custom::line(ui);
                 ui.menu_button(t("Gruppe", "Group"), |ui| items!(ui, NewGroup, GroupSel, Ungroup));
                 ui.menu_button(t("Sichtbarkeit und Sperre", "Visibility and Lock"), |ui| items!(ui, X(Extra::Hide), X(Extra::Isolate), X(Extra::ShowAll), X(Extra::Lock)));
                 ui.menu_button(t("Ebenenkompositionen", "Layer Comps"), |ui| {
                     item(ui, X(Extra::CompNew));
                     let names: Vec<String> = me.d().map_or(vec![], |d| d.doc.comps.iter().map(|c| c.name.clone()).collect());
                     if !names.is_empty() {
-                        ui.separator();
+                        crate::custom::line(ui);
                     }
                     for (i, n) in names.iter().enumerate() {
                         ui.menu_button(n.as_str(), |ui| items!(ui, X(Extra::CompApply(i)), X(Extra::CompUpdate(i)), X(Extra::CompDelete(i))));
@@ -1439,47 +1467,47 @@ impl App {
                 ui.menu_button(t("Ausrichten", "Align"), |ui| items!(ui, AlignL, AlignCH, AlignR, AlignT, AlignCV, AlignB, DistH, DistV));
                 ui.menu_button(t("Aufräumen", "Clean Up"), |ui| {
                     items!(ui, X(Extra::DeleteEmpty), X(Extra::DeleteHidden));
-                    ui.separator();
+                    crate::custom::line(ui);
                     items!(ui, X(Extra::Defringe), X(Extra::MatteBlack), X(Extra::MatteWhite));
                 });
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, Merge, MergeVisible, Stamp, Flatten);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::CopyCss), X(Extra::CopySvg), X(Extra::KeepShape));
             });
             ui.menu_button(t("Text", "Type"), |ui| {
                 wide(ui);
                 items!(ui, X(Extra::Styles), X(Extra::Glyphs));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::OnPath), X(Extra::InShape), X(Extra::Unflow));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::ToPoint), X(Extra::ToBox), X(Extra::TextShape), X(Extra::TextPath), Rasterize);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::FindText), X(Extra::Spelling), X(Extra::FixFonts));
-                ui.separator();
+                crate::custom::line(ui);
                 ui.menu_button(t("Groß- und Kleinschreibung", "Change Case"), |ui| items!(ui, X(Extra::Upper), X(Extra::Lower), X(Extra::Title)));
                 items!(ui, X(Extra::Lorem));
             });
             ui.menu_button(t("Auswahl", "Select"), |ui| {
                 wide(ui);
                 items!(ui, SelAll, Deselect, Reselect, Inverse);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::Subject), X(Extra::Sky), X(Extra::Focus), ColorRange, SelFromLayer, SelFromMask, X(Extra::Luminosity));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, Refine, X(Extra::Hair));
                 ui.menu_button(t("Auswahl verändern", "Modify"), |ui| items!(ui, SelMod(Modify::Feather), SelMod(Modify::Grow), SelMod(Modify::Shrink), SelMod(Modify::Smooth), SelMod(Modify::Border)));
                 items!(ui, X(Extra::Grow), X(Extra::Similar), X(Extra::TransformSel));
-                ui.separator();
+                crate::custom::line(ui);
                 ui.menu_button(t("Ebenen", "Layers"), |ui| items!(ui, X(Extra::AllLayers), X(Extra::SameKind), X(Extra::Linked), X(Extra::LayerAbove), X(Extra::LayerBelow)));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::SelShape), QuickMask, SaveSel);
             });
             ui.menu_button(t("Filter", "Filter"), |ui| {
                 wide(ui);
                 items!(ui, LastFilter);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::Develop), X(Extra::Gallery), Filter("lenscorrect"), Filter("wideangle"), X(Extra::Vanish));
-                ui.separator();
+                crate::custom::line(ui);
                 for g in filters::Group::ALL {
                     ui.menu_button(loc(g.name(de())), |ui| {
                         for f in filters::FILTERS.iter().filter(|f| f.group == g && f.id != "develop") {
@@ -1491,15 +1519,15 @@ impl App {
             ui.menu_button(t("Ansicht", "View"), |ui| {
                 wide(ui);
                 items!(ui, ZoomIn, ZoomOut, Fit, X(Extra::FitLayer), Zoom100, Zoom200, X(Extra::PrintSize));
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, ProofSetup, ProofColors, GamutWarning);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, Rulers, Grid, PixelGrid, Guides, Snap, NewGuide, X(Extra::GuideLayout), X(Extra::GuidesLayer), ClearGuides);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::NextDoc), X(Extra::PrevDoc), HidePanels, Fullscreen);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, X(Extra::Simple), X(Extra::Expert));
-                ui.separator();
+                crate::custom::line(ui);
                 ui.menu_button(t("Theme", "Theme"), |ui| {
                     for th in Theme::ALL {
                         item(ui, SetTheme(th));
@@ -1511,14 +1539,46 @@ impl App {
                     }
                 });
             });
+            ui.menu_button(t("Fenster", "Window"), |ui| {
+                wide(ui);
+                ui.menu_button(t("Arbeitsbereich", "Workspace"), |ui| {
+                    let n = crate::dock::workspaces().len();
+                    for i in 0..n {
+                        item(ui, X(Extra::Workspace(i)));
+                    }
+                    let own: Vec<String> = me.set.workspaces.iter().map(|w| w.0.clone()).collect();
+                    if !own.is_empty() {
+                        crate::custom::line(ui);
+                    }
+                    for (i, w) in own.iter().enumerate() {
+                        menu_item(ui, X(Extra::Workspace(n + i)), w.clone(), has, None, &mut own_go);
+                    }
+                    crate::custom::line(ui);
+                    item(ui, X(Extra::WorkspaceSave));
+                    ui.add_enabled_ui(!own.is_empty(), |ui| {
+                        ui.menu_button(t("Arbeitsbereich löschen", "Delete Workspace"), |ui| {
+                            for (i, w) in own.iter().enumerate() {
+                                menu_item(ui, X(Extra::WorkspaceDelete(i)), w.clone(), has, None, &mut own_go);
+                            }
+                        });
+                    });
+                });
+                items!(ui, X(Extra::Customize));
+                crate::custom::line(ui);
+                for i in 0..Pane::ALL.len() {
+                    item(ui, X(Extra::Pane(i)));
+                }
+                crate::custom::line(ui);
+                items!(ui, HidePanels, X(Extra::NextDoc), X(Extra::PrevDoc));
+            });
             ui.menu_button(t("Hilfe", "Help"), |ui| {
                 wide(ui);
                 items!(ui, Palette, Shortcuts);
-                ui.separator();
+                crate::custom::line(ui);
                 items!(ui, CheckUpdate, Website, About);
             });
         });
-        if let Some(c) = go {
+        if let Some(c) = go.or(own_go) {
             self.run(c);
         }
     }
@@ -1538,6 +1598,9 @@ impl App {
 }
 
 pub fn menu_item(ui: &mut Ui, c: Cmd, name: String, has: bool, mark: Option<bool>, go: &mut Option<Cmd>) {
+    if crate::custom::hidden(c) {
+        return;
+    }
     let mut b = Button::new(name).wrap_mode(TextWrapMode::Extend);
     let k = c.shortcut_text();
     if mark == Some(true) {

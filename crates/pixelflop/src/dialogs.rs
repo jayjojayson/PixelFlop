@@ -275,6 +275,7 @@ pub enum Dialog {
     Guide { horizontal: bool, pos: f32 },
     Palette { q: String, sel: usize },
     Shortcuts,
+    Customize,
     About,
     Live(Box<LiveOp>),
     Batch(BatchSetup),
@@ -364,6 +365,7 @@ impl Dialog {
             Dialog::Refine(_) => t("Kante verfeinern", "Refine Edge").into(),
             Dialog::Guide { .. } => t("Neue Hilfslinie", "New Guide").into(),
             Dialog::Shortcuts => t("Tastenkürzel", "Keyboard Shortcuts").into(),
+            Dialog::Customize => t("Oberfläche anpassen", "Customize Interface").into(),
             Dialog::Live(l) => l.op.name(),
             Dialog::Batch(_) | Dialog::BatchRun => t("Stapelverarbeitung", "Batch").into(),
             Dialog::Unsaved { .. } => t("Änderungen sichern?", "Save changes?").into(),
@@ -382,7 +384,7 @@ impl Dialog {
     }
     fn width(&self) -> f32 {
         match self {
-            Dialog::New { .. } | Dialog::Shortcuts => 560.0,
+            Dialog::New { .. } | Dialog::Shortcuts | Dialog::Customize => 560.0,
             Dialog::Print(_) => 590.0,
             Dialog::Style(_) => 500.0,
             Dialog::Live(l) if matches!(l.op, Op::Develop { .. } | Op::Gallery(_)) => 520.0,
@@ -477,7 +479,7 @@ impl App {
         if !popup && end == End::Open && self.dialog.is_none() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) && !matches!(dlg, Dialog::Recovery { .. }) {
                 end = End::Cancel;
-            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(dlg, Dialog::Ask(Ask::Make(_)) | Dialog::Shortcuts | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
+            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(dlg, Dialog::Ask(Ask::Make(_)) | Dialog::Shortcuts | Dialog::Customize | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
                 end = End::Ok;
             }
         }
@@ -891,7 +893,7 @@ impl App {
                 }
             }
             Dialog::Recovery { files, dirs } => self.recover(files, dirs),
-            Dialog::Prefs | Dialog::Palette { .. } | Dialog::Shortcuts | Dialog::About | Dialog::Update => {}
+            Dialog::Prefs | Dialog::Palette { .. } | Dialog::Shortcuts | Dialog::Customize | Dialog::About | Dialog::Update => {}
         }
     }
 
@@ -1333,6 +1335,16 @@ impl App {
                         c[1].painter().text(r.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, a, FontId::proportional(11.5), k.accent2);
                     }
                 });
+                let own = ui.button(t("Anpassen …", "Customize…")).clicked();
+                let e = close_button(ui);
+                if own {
+                    self.customize(0);
+                    return End::Cancel;
+                }
+                e
+            }
+            Dialog::Customize => {
+                self.customize_ui(ui);
                 close_button(ui)
             }
             Dialog::About => {
@@ -1633,8 +1645,7 @@ impl App {
                 continue;
             }
             if self.shows(c) && (has || !c.needs_doc() || cad && matches!(c, Cmd::Save | Cmd::SaveAs | Cmd::Close | Cmd::Undo | Cmd::Redo)) {
-                // Im Menü steht das Theme unter „Theme“, hier braucht der Name den Zusammenhang.
-                let n = if let Cmd::SetTheme(x) = c { format!("Theme {}", x.name()) } else { c.name() };
+                let n = crate::custom::full_name(c);
                 list.push((false, n, c.shortcut_text(), Hit::C(c)));
             }
         }

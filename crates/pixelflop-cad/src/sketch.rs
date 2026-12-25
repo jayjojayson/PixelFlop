@@ -24,10 +24,28 @@ pub enum Shape {
     /// Endpunkt der langen Achse und Länge der kurzen Halbachse.
     Ellipse { c: Id, a: Id, r: f64 },
     /// Weiche Kurve durch die Punkte.
-    Spline { p: Vec<Id>, closed: bool },
+    Spline { p: Vec<Id>, closed: bool, #[serde(default, skip_serializing_if = "Flow::plain")] flow: Flow },
+    /// Kegelschnitt von `a` nach `b`; `k` ist der Schnittpunkt der Tangenten, `rho` die Fülle von 0 bis 1.
+    Conic { a: Id, b: Id, k: Id, rho: f64 },
     Text { at: Id, text: String, font: String, size: f64, bold: bool, italic: bool, angle: f64 },
     /// Feste Linie, etwa eine übernommene Körperkante oder ein Import.
     Fixed { p: Vec<V2>, closed: bool, arc: Option<(V2, f64)>, link: Option<EdgeRef> },
+}
+/// Wie eine weiche Kurve ihren Punkten folgt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flow {
+    #[default]
+    Through,
+    /// Stützpunkt, Griff, Griff, Stützpunkt und so weiter; geschlossen ohne den letzten Stützpunkt.
+    Handles,
+    /// Kontrollpunkte ziehen die Kurve an, nur die Enden liegen darauf.
+    Control,
+}
+impl Flow {
+    fn plain(&self) -> bool {
+        *self == Flow::Through
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Curve {
@@ -68,6 +86,8 @@ pub enum Rule {
     Concentric(Id, Id),
     Collinear(Id, Id),
     Symmetric(Id, Id, Id),
+    /// Der erste Punkt liegt auf der Geraden durch die beiden anderen.
+    Straight(Id, Id, Id),
     Fix(Id, V2),
     Dim {
         gauge: Gauge,
@@ -78,9 +98,15 @@ pub enum Rule {
         /// Platz der Maßzahl.
         #[serde(default)]
         at: V2,
+        /// Zulässige Abweichung nach oben und unten, nur zur Anzeige.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tol: Option<[f64; 2]>,
     },
 }
 impl Rule {
+    pub fn dim(gauge: Gauge, value: impl Into<Num>, at: V2) -> Rule {
+        Rule::Dim { gauge, value: value.into(), driven: false, at, tol: None }
+    }
     /// Punkte und Kurven, auf die sich die Regel bezieht.
     pub fn uses(&self) -> Vec<Id> {
         use Gauge::*;
@@ -88,7 +114,7 @@ impl Rule {
         match self {
             Same(a, b) | On(a, b) | Level(a, b) | Plumb(a, b) | Parallel(a, b) | Perpendicular(a, b) | Tangent(a, b) | Equal(a, b) | Middle(a, b) | Concentric(a, b) | Collinear(a, b) => vec![*a, *b],
             Horizontal(a) | Vertical(a) | Fix(a, _) => vec![*a],
-            Symmetric(a, b, l) => vec![*a, *b, *l],
+            Symmetric(a, b, l) | Straight(a, b, l) => vec![*a, *b, *l],
             Dim { gauge, .. } => match gauge {
                 Dist(a, b) | DistX(a, b) | DistY(a, b) | ToLine(a, b) | Angle(a, b, _) => vec![*a, *b],
                 Radius(c) | Diameter(c) => vec![*c],
@@ -106,7 +132,7 @@ impl Rule {
         match self {
             Same(a, b) | On(a, b) | Level(a, b) | Plumb(a, b) | Parallel(a, b) | Perpendicular(a, b) | Tangent(a, b) | Equal(a, b) | Middle(a, b) | Concentric(a, b) | Collinear(a, b) => [a, b].into_iter().for_each(f),
             Horizontal(a) | Vertical(a) | Fix(a, _) => f(a),
-            Symmetric(a, b, l) => [a, b, l].into_iter().for_each(f),
+            Symmetric(a, b, l) | Straight(a, b, l) => [a, b, l].into_iter().for_each(f),
             Dim { gauge, .. } => match gauge {
                 Dist(a, b) | DistX(a, b) | DistY(a, b) | ToLine(a, b) | Angle(a, b, _) => [a, b].into_iter().for_each(f),
                 Radius(c) | Diameter(c) => f(c),
@@ -163,7 +189,7 @@ impl Sketch {
     pub fn is_empty(&self) -> bool {
         self.curves.is_empty() && self.points.len() < 2
     }
-    fn id(&mut self) -> Id {
+    pub(crate) fn id(&mut self) -> Id {
         self.next += 1;
         self.next - 1
     }
@@ -193,7 +219,7 @@ impl Sketch {
     }
     pub fn dim(&mut self, gauge: Gauge, value: impl Into<Num>) -> Id {
         let at = self.label_spot(&gauge);
-        self.rule(Rule::Dim { gauge, value: value.into(), driven: false, at })
+        self.rule(Rule::dim(gauge, value, at))
     }
     /// Fügt eine Regel hinzu und löst. Widersprüche und Doppeltes werden abgelehnt.
     pub fn constrain(&mut self, r: Rule, v: &Vars) -> Result<Id, Error> {
@@ -212,12 +238,16 @@ impl Sketch {
         Ok(id)
     }
     /// Passen die Arten der beteiligten Kurven zur Regel?
-    fn fits(&self, r: &Rule) -> bool {
+    /// Passt eine Regel zu den Arten ihrer Punkte und Kurven?
+    pub fn fits(&self, r: &Rule) -> bool {
         use Rule::*;
         let line = |i: &Id| self.line(*i).is_some();
         let round = |i: &Id| matches!(self.curves.get(i).map(|c| &c.shape), Some(Shape::Circle { .. } | Shape::Arc { .. }));
         let pt = |i: &Id| self.points.contains_key(i);
+        // Weiche Kurven mit Griffen haben an ihren Enden eine feste Richtung.
+        let bent = |i: &Id| self.ends(*i).is_some_and(|e| self.tip(*i, e[0]).is_some());
         match r {
+            Tangent(a, b) if bent(a) || bent(b) => a != b && self.joint(*a, *b).is_some() && [a, b].iter().all(|i| line(i) || round(i) || bent(i)),
             Same(a, b) | Level(a, b) | Plumb(a, b) => a != b && pt(a) && pt(b),
             On(p, c) => pt(p) && (line(c) || round(c)),
             Horizontal(a) | Vertical(a) => line(a) && *a > AXIS_Y,
@@ -227,6 +257,7 @@ impl Sketch {
             Middle(p, l) => pt(p) && line(l) && *l > AXIS_Y,
             Concentric(a, b) => a != b && round(a) && round(b),
             Symmetric(a, b, l) => a != b && pt(a) && pt(b) && line(l),
+            Straight(a, b, c) => a != b && b != c && a != c && pt(a) && pt(b) && pt(c),
             Fix(p, _) => pt(p) && *p != ORIGIN,
             Dim { gauge, .. } => match gauge {
                 Gauge::Dist(a, b) | Gauge::DistX(a, b) | Gauge::DistY(a, b) => a != b && pt(a) && pt(b),
@@ -265,6 +296,7 @@ impl Sketch {
             Some(Shape::Arc { c, a, b }) => vec![*c, *a, *b],
             Some(Shape::Ellipse { c, a, .. }) => vec![*c, *a],
             Some(Shape::Spline { p, .. }) => p.clone(),
+            Some(Shape::Conic { a, b, k, .. }) => vec![*a, *b, *k],
             Some(Shape::Text { at, .. }) => vec![*at],
             _ => vec![],
         }
@@ -272,8 +304,8 @@ impl Sketch {
     /// Offene Enden einer Kurve.
     pub fn ends(&self, i: Id) -> Option<[Id; 2]> {
         match &self.curves.get(&i)?.shape {
-            Shape::Line { a, b } | Shape::Arc { a, b, .. } => Some([*a, *b]),
-            Shape::Spline { p, closed: false } => Some([*p.first()?, *p.last()?]),
+            Shape::Line { a, b } | Shape::Arc { a, b, .. } | Shape::Conic { a, b, .. } => Some([*a, *b]),
+            Shape::Spline { p, closed: false, .. } => Some([*p.first()?, *p.last()?]),
             _ => None,
         }
     }
@@ -299,7 +331,15 @@ impl Sketch {
                     })
                     .collect()
             }
-            Shape::Spline { p, closed } => spline(&p.iter().map(|i| self.pt(*i)).collect::<Vec<_>>(), *closed),
+            Shape::Spline { p, closed, flow } => {
+                let v: Vec<V2> = p.iter().map(|i| self.pt(*i)).collect();
+                match flow {
+                    Flow::Through => spline(&v, *closed),
+                    Flow::Handles => crate::draw::bezier(&v, *closed),
+                    Flow::Control => crate::draw::control(&v, *closed),
+                }
+            }
+            Shape::Conic { a, b, k, rho } => crate::draw::conic(self.pt(*a), self.pt(*b), self.pt(*k), *rho),
             Shape::Fixed { p, .. } => p.clone(),
             Shape::Text { .. } => self.text_loops(i).into_iter().flatten().collect(),
         }
@@ -333,7 +373,15 @@ impl Sketch {
         let hit: Vec<Id> = self.curves.keys().copied().filter(|c| self.curve_points(*c).iter().any(|p| gone.contains(p))).collect();
         for c in hit {
             // Eine Spline verliert nur den Punkt, solange genug übrig bleiben.
-            if let Some(Curve { shape: Shape::Spline { p, .. }, .. }) = self.curves.get_mut(&c) {
+            if let Some(Curve { shape: Shape::Spline { p, closed, flow: Flow::Handles }, .. }) = self.curves.get_mut(&c) {
+                if !gone.contains(&c) {
+                    if let Some(rest) = crate::draw::without(p, *closed, &gone) {
+                        let old = std::mem::replace(p, rest);
+                        gone.extend(old.into_iter().filter(|i| !p.contains(i)));
+                        continue;
+                    }
+                }
+            } else if let Some(Curve { shape: Shape::Spline { p, .. }, .. }) = self.curves.get_mut(&c) {
                 if !gone.contains(&c) && p.iter().filter(|i| !gone.contains(i)).count() >= 2 {
                     p.retain(|i| !gone.contains(i));
                     continue;
@@ -353,7 +401,7 @@ impl Sketch {
         self.tidy();
     }
     /// Entfernt Regeln, deren Bezug fehlt.
-    fn tidy(&mut self) {
+    pub(crate) fn tidy(&mut self) {
         let ok = |i: &Id| *i <= AXIS_Y || self.points.contains_key(i) || self.curves.contains_key(i);
         let bad: Vec<Id> = self.rules.iter().filter(|r| !r.1.uses().iter().all(ok) || !self.fits(r.1)).map(|r| *r.0).collect();
         bad.iter().for_each(|i| _ = self.rules.remove(i));
@@ -375,6 +423,7 @@ impl Sketch {
                 Shape::Arc { c, a, b } => [c, a, b].into_iter().for_each(f),
                 Shape::Ellipse { c, a, .. } => [c, a].into_iter().for_each(f),
                 Shape::Spline { p, .. } => p.iter_mut().for_each(f),
+                Shape::Conic { a, b, k, .. } => [a, b, k].into_iter().for_each(f),
                 Shape::Text { at, .. } => f(at),
                 Shape::Fixed { .. } => {}
             }
@@ -637,7 +686,7 @@ impl Sketch {
         Ok(())
     }
     /// Hält einen neuen Endpunkt auf der Kurve, die ihn erzeugt hat.
-    fn stick(&mut self, p: Id, not: Id) {
+    pub(crate) fn stick(&mut self, p: Id, not: Id) {
         let q = self.pt(p);
         if let Some(j) = self.points.iter().find(|x| *x.0 != p && *x.0 != ORIGIN && dist2(*x.1, q) < 1e-6).map(|x| *x.0) {
             return self.weld(j, p);
@@ -926,7 +975,8 @@ impl Sketch {
                 Shape::Arc { c, a, b } if flips => Shape::Arc { c: g(c), a: g(b), b: g(a) },
                 Shape::Arc { c, a, b } => Shape::Arc { c: g(c), a: g(a), b: g(b) },
                 Shape::Ellipse { c, a, r } => Shape::Ellipse { c: g(c), a: g(a), r: r * k },
-                Shape::Spline { p, closed } => Shape::Spline { p: p.iter().map(g).collect(), closed: *closed },
+                Shape::Spline { p, closed, flow } => Shape::Spline { p: p.iter().map(g).collect(), closed: *closed, flow: *flow },
+                Shape::Conic { a, b, k, rho } => Shape::Conic { a: g(a), b: g(b), k: g(k), rho: *rho },
                 Shape::Text { at, text, font, size, bold, italic, angle } => {
                     Shape::Text { at: g(at), text: text.clone(), font: font.clone(), size: size * k, bold: *bold, italic: *italic, angle: angle + turn.to_degrees() }
                 }
@@ -937,7 +987,9 @@ impl Sketch {
             curves.insert(*i, n);
             out.push(n);
         }
-        let keep: Vec<Rule> = self.rules.values().filter(|r| matches!(r, Rule::Tangent(..) | Rule::Equal(..) | Rule::Parallel(..) | Rule::Perpendicular(..) | Rule::Middle(..) | Rule::On(..) | Rule::Concentric(..))).cloned().collect();
+        // Beim reinen Verschieben bleiben auch Waagerechte und Senkrechte, was sie sind.
+        let still = !flips && turn.abs() < 1e-9 && (k - 1.0).abs() < 1e-9;
+        let keep: Vec<Rule> = self.rules.values().filter(|r| still && matches!(r, Rule::Horizontal(_) | Rule::Vertical(_)) || matches!(r, Rule::Straight(..) | Rule::Tangent(..) | Rule::Equal(..) | Rule::Parallel(..) | Rule::Perpendicular(..) | Rule::Middle(..) | Rule::On(..) | Rule::Concentric(..))).cloned().collect();
         for mut r in keep {
             let u = r.uses();
             let known = |i: &Id| curves.contains_key(i) || map.contains_key(i);

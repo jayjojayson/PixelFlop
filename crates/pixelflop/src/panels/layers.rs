@@ -6,6 +6,7 @@ use crate::doc::{Show, Target};
 use crate::forms::PathHome;
 use crate::icons::{self, Icon};
 use crate::lang::{de, loc, t};
+use crate::more::Extra;
 use crate::theme::tk;
 use crate::widgets::*;
 use eframe::egui::{self, *};
@@ -38,6 +39,7 @@ fn rows(v: &[Layer], depth: usize, dim: bool, out: &mut Vec<Row>) {
         let icon = match &l.kind {
             LayerKind::Raster => None,
             LayerKind::Group { .. } if l.board.is_some() => Some(Icon::Artboard),
+            LayerKind::Group { .. } if l.frame => Some(Icon::Frame),
             LayerKind::Group { .. } => Some(Icon::Folder),
             LayerKind::Adjustment(_) => Some(Icon::Adjust),
             LayerKind::Fill(_) => Some(Icon::Bucket),
@@ -94,7 +96,84 @@ enum Drop {
     Into(LayerId),
 }
 
+/// Suche nach Art, Name und Farbmarkierung.
+#[derive(Default, Clone)]
+pub struct Find {
+    pub kind: usize,
+    pub text: String,
+    pub label: Option<u8>,
+}
+fn kinds() -> [&'static str; 12] {
+    [
+        t("Alle Arten", "All Kinds"), t("Pixel", "Pixels"), t("Korrektur", "Adjustment"), t("Füllung", "Fill"), t("Text", "Text"), t("Form", "Shape"), t("Smartobjekt", "Smart Object"), t("Gruppe", "Group"), t("Rahmen", "Frame"),
+        t("Mit Stil", "With Style"), t("Mit Maske", "With Mask"), t("Ausgeblendet", "Hidden"),
+    ]
+}
+impl Find {
+    pub fn fits(&self, l: &Layer) -> bool {
+        let kind = match self.kind {
+            0 => true,
+            1 => l.is_raster(),
+            2 => matches!(l.kind, LayerKind::Adjustment(_)),
+            3 => matches!(l.kind, LayerKind::Fill(_)),
+            4 => matches!(l.kind, LayerKind::Text(_)),
+            5 => matches!(l.kind, LayerKind::Shape(_)),
+            6 => matches!(l.kind, LayerKind::Smart(_)),
+            7 => l.is_group() && !l.frame,
+            8 => l.frame,
+            9 => l.style.as_ref().is_some_and(|s| s.any()),
+            10 => l.mask.is_some() || l.vector.is_some(),
+            _ => !l.visible,
+        };
+        kind && self.label.is_none_or(|x| x == l.label) && l.name.to_lowercase().contains(&self.text.trim().to_lowercase())
+    }
+}
+/// Alle Ebenen ohne Einrückung, auch aus zugeklappten Gruppen.
+fn found(v: &[Layer], dim: bool, f: &Find, out: &mut Vec<Row>) {
+    for l in v.iter().rev() {
+        if f.fits(l) {
+            rows(std::slice::from_ref(l), 0, dim, out);
+            // Nur die Ebene selbst; ihre Kinder prüft die nächste Runde.
+            let at = out.iter().rposition(|r| r.id == l.id).unwrap_or(0);
+            out.truncate(at + 1);
+        }
+        if let Some(c) = l.children() {
+            found(c, dim || !l.visible, f, out);
+        }
+    }
+}
+
 impl App {
+    fn find_bar(&mut self, ui: &mut Ui) {
+        let Some(mut f) = self.ui.find.clone() else { return };
+        let mut open = true;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let w = (ui.available_width() - 152.0).max(60.0);
+            ui.add(TextEdit::singleline(&mut f.text).hint_text(t("Name", "Name")).desired_width(w));
+            let names: Vec<(usize, &str)> = kinds().into_iter().enumerate().collect();
+            choice(ui, "find-kind", &mut f.kind, &names, 84.0);
+            let c = LABELS[f.label.unwrap_or(0) as usize % LABELS.len()].map_or(tk().panel3, rgb);
+            let s = swatch(ui, c, Vec2::splat(18.0), t("Nach Farbmarkierung", "By color label"));
+            Popup::menu(&s).show(|ui| {
+                if ui.button(t("Alle Farben", "All Colors")).clicked() {
+                    f.label = None;
+                }
+                ui.horizontal(|ui| {
+                    for (i, c) in LABELS.iter().enumerate() {
+                        let n = format!("{} {i}", t("Farbmarkierung", "Color label"));
+                        if swatch(ui, c.map_or(tk().panel3, rgb), Vec2::splat(17.0), &n).clicked() {
+                            f.label = Some(i as u8);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            open = !icon_button(ui, Icon::Close, 20.0, false, t("Suche beenden", "Close search")).clicked();
+        });
+        self.ui.find = open.then_some(f);
+    }
+
     pub fn layers_panel(&mut self, ui: &mut Ui) {
         let k = tk();
         let Some(l) = self.d().and_then(|d| d.doc.active_layer()) else {
@@ -157,6 +236,9 @@ impl App {
                     });
                 }
             }
+            if icon_button(ui, Icon::Search, 22.0, self.ui.find.is_some(), t("Ebenen suchen und filtern", "Search and filter layers")).clicked() {
+                self.ui.find = if self.ui.find.is_some() { None } else { Some(Find::default()) };
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(DragValue::new(&mut fill).range(0.0..=100.0).suffix(" %").max_decimals(0).speed(0.5)).on_hover_text(t("Wirkt nur auf den Inhalt, nicht auf den Ebenenstil", "Affects the contents only, not the layer style")).changed() {
                     self.tweak(t("Fläche", "Fill"), |d| {
@@ -168,6 +250,9 @@ impl App {
                 ui.label(RichText::new(t("Fläche", "Fill")).size(11.0).color(k.muted));
             });
         });
+        }
+        if !simple {
+            self.find_bar(ui);
         }
         ui.add_space(3.0);
 
@@ -225,7 +310,14 @@ impl App {
         ui.spacing_mut().item_spacing.y = 1.0;
         let Some(d) = self.docs.get_mut(self.cur) else { return };
         let mut list = vec![];
-        rows(&d.doc.layers, 0, false, &mut list);
+        let find = self.ui.find.clone().filter(|_| !self.set.simple);
+        match &find {
+            Some(f) => found(&d.doc.layers, false, f, &mut list),
+            None => rows(&d.doc.layers, 0, false, &mut list),
+        }
+        if list.is_empty() {
+            hint(ui, t("Keine passenden Ebenen.", "No matching layers."));
+        }
         let (active, selected, target, show) = (d.doc.active, d.doc.selected.clone(), d.target, d.show);
         let drag_id = Id::unique("layer-drag");
         let dragging: Option<LayerId> = ctx.data(|m| m.get_temp(drag_id));
@@ -307,9 +399,9 @@ impl App {
             let ts = h - 10.0;
             let (tr, th) = spot(ui, ts, "thumb");
             let tr = Rect::from_center_size(tr.center(), Vec2::splat(ts));
-            let simple = matches!(row.icon, Some(Icon::Folder | Icon::Artboard | Icon::Adjust | Icon::Bucket));
+            let simple = matches!(row.icon, Some(Icon::Folder | Icon::Artboard | Icon::Frame | Icon::Adjust | Icon::Bucket));
             if let (true, Some(i)) = (simple, row.icon) {
-                if !matches!(i, Icon::Folder | Icon::Artboard) {
+                if !matches!(i, Icon::Folder | Icon::Artboard | Icon::Frame) {
                     p.rect_filled(tr, 3.0, k.panel3);
                 }
                 icons::paint(&p, tr.shrink(ts * 0.22), i, k.muted);
@@ -481,7 +573,8 @@ impl App {
                     }
                 }));
             }
-            if resp.drag_started() {
+            // In der gefilterten Liste sagt die Reihenfolge nichts über den Platz.
+            if resp.drag_started() && find.is_none() {
                 ctx.data_mut(|m| m.insert_temp(drag_id, id));
             }
             if let (Some(dg), Some(q)) = (dragging, pointer) {
@@ -520,6 +613,17 @@ impl App {
                 ui.separator();
                 for c in [Cmd::ToSmart, Cmd::Rasterize, Cmd::Clip, Cmd::LinkLayers, Cmd::Warp] {
                     item(ui, c);
+                }
+                let special: &[Extra] = match row.icon {
+                    Some(Icon::Smart) => &[Extra::SmartEdit, Extra::SmartReplace, Extra::SmartExport],
+                    Some(Icon::Frame) => &[Extra::FramePlace, Extra::FrameCover, Extra::FrameContain],
+                    _ => &[],
+                };
+                if !special.is_empty() {
+                    ui.separator();
+                }
+                for x in special {
+                    item(ui, Cmd::X(*x));
                 }
                 if row.vector.is_some() {
                     ui.separator();
@@ -624,7 +728,9 @@ impl App {
                 self.text = Some(id);
                 self.text_focus = true;
             }
-            Some(LayerKind::Adjustment(_) | LayerKind::Fill(_) | LayerKind::Shape(_) | LayerKind::Smart(_)) => self.ui.tabs[1] = 0,
+            Some(LayerKind::Adjustment(_) | LayerKind::Fill(_) | LayerKind::Shape(_)) => self.show_pane(crate::dock::Pane::Properties),
+            Some(LayerKind::Smart(_)) => self.smart_edit(id),
+            _ if d.doc.layer(id).is_some_and(|l| l.frame) => self.show_pane(crate::dock::Pane::Properties),
             _ => self.run(Cmd::Styles),
         }
     }

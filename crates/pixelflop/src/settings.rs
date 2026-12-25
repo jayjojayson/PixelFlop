@@ -42,10 +42,19 @@ pub struct Settings {
     /// Ebenen für die Anzeige auf der Grafikkarte zusammenrechnen.
     pub gpu: bool,
     pub swatches: Vec<[u8; 3]>,
+    /// Eigene Pinsel und Formen bis 0.2.4, seitdem in der Vorgabensammlung.
+    #[serde(skip_serializing)]
     pub brushes: Vec<(String, Brush)>,
     pub sidebar: f32,
-    /// Höhenanteile der beiden oberen Paneelgruppen.
-    pub split: [f32; 2],
+    /// Anordnung der Paneele und gesicherte Arbeitsbereiche.
+    pub panels: crate::dock::Arrange,
+    pub workspaces: Vec<(String, crate::dock::Arrange)>,
+    /// Eigene Tastenkürzel nach Befehl, leer heißt ohne; Werkzeuge beginnen mit „Tool.“.
+    pub keys: std::collections::BTreeMap<String, String>,
+    /// Ausgeblendete Menüpunkte.
+    pub hidden: std::collections::BTreeSet<String>,
+    /// Eigene Gruppen der Werkzeugleiste.
+    pub toolbar: Option<Vec<Vec<crate::tools::Tool>>>,
     pub fg: [u8; 4],
     pub bg: [u8; 4],
     /// Nur das Nötigste zeigen statt aller Werkzeuge und Befehle.
@@ -53,7 +62,9 @@ pub struct Settings {
     pub ai: crate::ai::AiSettings,
     /// Grenzwerte der Druckprüfung im 3D-Bereich.
     pub print3d: Print3d,
-    /// Eigene Formen, die längere Seite misst 100.
+    /// Druckprogramm für die Übergabe; leer nimmt das erste gefundene.
+    pub slicer: PathBuf,
+    #[serde(skip_serializing)]
     pub shapes: Vec<(String, Vec<pixelflop_core::shape::SubPath>)>,
     /// Zuletzt benutztes Wörterbuch und gemerkte Wörter.
     pub dictionary: String,
@@ -105,12 +116,17 @@ impl Default for Settings {
             swatches: default_swatches(),
             brushes: vec![],
             sidebar: 300.0,
-            split: [0.27, 0.27],
+            panels: Default::default(),
+            workspaces: vec![],
+            keys: Default::default(),
+            hidden: Default::default(),
+            toolbar: None,
             fg: [0, 0, 0, 255],
             bg: [255, 255, 255, 255],
             simple: false,
             ai: Default::default(),
             print3d: Default::default(),
+            slicer: PathBuf::new(),
             shapes: vec![],
             dictionary: String::new(),
             words: Default::default(),
@@ -156,6 +172,7 @@ impl Settings {
         let mut s = s.unwrap_or_default();
         s.lang = s.lang.or(s.german.take().map(|g| if g { Lang::De } else { Lang::En }));
         s.look.clean();
+        s.panels.clean();
         s.designs.iter_mut().for_each(|d| d.look.clean());
         s.ui_scale = s.ui_scale.clamp(0.7, 2.0);
         s.sidebar = s.sidebar.clamp(240.0, 520.0);

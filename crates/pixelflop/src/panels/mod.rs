@@ -1,7 +1,8 @@
-//! Seitenleiste mit drei Paneelgruppen.
+//! Inhalt der Paneele.
 
 pub mod adjust;
 pub mod color;
+pub mod info;
 pub mod layers;
 pub mod props;
 
@@ -11,7 +12,7 @@ use crate::doc::{Show, Target};
 use pixelflop_core::color::Mode;
 use crate::icons::{self, Icon};
 use crate::lang::{de, loc, t};
-use crate::layout::area_frame;
+use crate::dock::Pane;
 use crate::theme::{semibold, tk};
 use crate::tools::Tool;
 use crate::widgets::*;
@@ -55,149 +56,43 @@ fn tile_choice(ui: &mut Ui, id: &str, v: &mut Option<Tile>, list: &[Tile], none:
 }
 
 impl App {
-    pub fn sidebar(&mut self, ui: &mut Ui) {
-        let k = tk();
-        let full = ui.available_rect_before_wrap();
-        let gap = if k.gap > 0.0 { k.gap } else { 1.0 };
-        let h = full.height() - 2.0 * gap;
-        let [a, b] = self.set.split;
-        let ha = (h * a).max(120.0).round();
-        let hb = (h * b).max(120.0).min((h - ha - 160.0).max(60.0)).round();
-        let mut y = full.min.y;
-        let groups: [&[&str]; 3] = [
-            &[t("Farbe", "Color"), t("Felder", "Swatches"), t("Navigator", "Navigator"), t("Histogramm", "Histogram")],
-            &[t("Eigenschaften", "Properties"), t("Korrekturen", "Adjustments"), t("Pinsel", "Brushes"), t("Formen", "Shapes")],
-            &[t("Ebenen", "Layers"), t("Kanäle", "Channels"), t("Pfade", "Paths"), t("Protokoll", "History"), t("Aktionen", "Actions")],
-        ];
-        // Einfach heißt: Farbe wählen und Ebenen, sonst nichts.
-        let simple = self.set.simple;
-        for (gi, names) in groups.iter().enumerate() {
-            let names = if simple { &names[..if gi == 0 { 2 } else { 1 }] } else { names };
-            let gh = match gi {
-                1 if simple => continue,
-                0 if simple => ha.max(230.0),
-                0 => ha,
-                1 => hb,
-                _ => full.max.y - y,
-            };
-            let r = Rect::from_min_size(pos2(full.min.x, y), vec2(full.width(), gh));
-            if gi > 0 {
-                // Griff zum Ändern der Höhe.
-                let g = Rect::from_center_size(pos2(full.center().x, y - gap / 2.0), vec2(full.width(), 7.0));
-                let s = ui.interact(g, ui.scope_id().with(("split", gi)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeVertical);
-                if s.dragged() {
-                    let v = &mut self.set.split[gi - 1];
-                    *v = (*v + s.drag_delta().y / h).clamp(0.08, 0.6);
-                }
-                if k.lines {
-                    ui.painter().hline(full.x_range(), y - 0.5, Stroke::new(1.0, if s.hovered() || s.dragged() { k.accent } else { k.border }));
-                }
-            }
-            let mut child = ui.new_child(UiBuilder::new().id_salt(("group", gi)).max_rect(r));
-            child.set_clip_rect(r.intersect(ui.clip_rect()));
-            let f = area_frame(k.panel, Margin::ZERO);
-            child.painter().rect_filled(r, f.corner_radius, k.panel);
-            self.tab_row(&mut child, gi, names);
-            let body = child.available_rect_before_wrap().shrink2(vec2(10.0, 0.0));
-            let mut inner = child.new_child(UiBuilder::new().id_salt("body").max_rect(body.with_max_y(r.max.y - 4.0)));
-            inner.set_clip_rect(Rect::from_min_max(pos2(r.min.x, body.min.y), pos2(r.max.x, r.max.y - 2.0)).intersect(ui.clip_rect()));
-            self.panel(&mut inner, gi);
-            y += gh + gap;
-        }
-    }
-
-    fn tab_row(&mut self, ui: &mut Ui, gi: usize, names: &[&str]) {
-        let k = tk();
-        let h = (29.0 * k.density).round();
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-        let mut x = r.min.x + 6.0;
-        // Passt die Schrift nicht, wird sie etwas enger gesetzt.
-        let widths = |s: f32| -> Vec<f32> { names.iter().map(|n| ui.painter().layout_no_wrap((*n).into(), semibold(s), k.text).size().x).collect() };
-        let mut size = 11.5;
-        let mut pad = 8.0;
-        let mut w = widths(size);
-        while w.iter().sum::<f32>() + names.len() as f32 * 2.0 * pad > r.width() - 8.0 && size > 9.5 {
-            size -= 0.5;
-            pad = (pad - 1.0f32).max(4.0);
-            w = widths(size);
-        }
-        for (i, n) in names.iter().enumerate() {
-            let tr = Rect::from_min_size(pos2(x, r.min.y), vec2(w[i] + 2.0 * pad, h));
-            x = tr.max.x;
-            let on = self.ui.tabs[gi] == i;
-            let s = ui.interact(tr, ui.scope_id().with(("tab", i)), Sense::click());
-            s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, *n));
-            ui.painter().text(tr.center(), Align2::CENTER_CENTER, *n, semibold(size), if on { k.text } else if s.hovered() { k.accent2 } else { k.muted });
-            if on {
-                ui.painter().hline(tr.shrink2(vec2(pad, 0.0)).x_range(), tr.max.y - 1.0, Stroke::new(2.0, k.accent));
-            }
-            if s.clicked() {
-                self.ui.tabs[gi] = i;
-            }
-        }
-        if k.lines {
-            ui.painter().hline(r.x_range(), r.max.y, Stroke::new(1.0, k.border));
-        }
-        ui.add_space(8.0);
-    }
-
-    fn panel(&mut self, ui: &mut Ui, gi: usize) {
-        let tab = self.ui.tabs[gi];
-        if (gi, tab) == (2, 0) {
+    /// Inhalt eines Paneels.
+    pub fn pane_ui(&mut self, ui: &mut Ui, x: Pane) {
+        if x == Pane::Layers {
             self.layers_panel(ui);
             return;
         }
-        ScrollArea::vertical().id_salt(("scroll", gi, tab)).auto_shrink(false).show(ui, |ui| {
-            match (gi, tab) {
-                (0, 0) => {
+        ScrollArea::vertical().id_salt(("scroll", x)).auto_shrink(false).show(ui, |ui| {
+            match x {
+                Pane::Color => {
                     let rows = if color::cmyk() { 100.0 } else { 74.0 };
                     let h = (ui.available_height() - rows).clamp(60.0, 200.0);
                     color::picker(ui, &mut self.fg, h, false);
                 }
-                (0, 1) => self.swatches_panel(ui),
-                (0, 2) => self.navigator(ui),
-                (0, 3) => self.histogram_panel(ui),
-                (1, 0) => self.properties(ui),
-                (1, 1) => self.adjust_catalog(ui),
-                (1, 2) => {
+                Pane::Swatches => self.swatches_panel(ui),
+                Pane::Gradients => self.gradients_panel(ui),
+                Pane::Patterns => self.patterns_panel(ui),
+                Pane::Navigator => self.navigator(ui),
+                Pane::Histogram => self.histogram_panel(ui),
+                Pane::Info => self.info_panel(ui),
+                Pane::Properties => self.properties(ui),
+                Pane::Adjustments => self.adjust_catalog(ui),
+                Pane::Brushes => {
                     let x = if self.tool.has_brush() { self.tool } else { Tool::Brush };
                     self.brush_picker(ui, x);
                 }
-                (1, 3) => self.figures_panel(ui),
-                (2, 1) => self.channels_panel(ui),
-                (2, 2) => self.paths_panel(ui),
-                (2, 4) => self.actions_panel(ui),
-                _ => self.history_panel(ui),
+                Pane::ToolPresets => self.tool_presets_panel(ui),
+                Pane::CloneSource => self.clone_panel(ui),
+                Pane::Shapes => self.figures_panel(ui),
+                Pane::Styles => self.styles_panel(ui),
+                Pane::Layers => {}
+                Pane::Channels => self.channels_panel(ui),
+                Pane::Paths => self.paths_panel(ui),
+                Pane::History => self.history_panel(ui),
+                Pane::Actions => self.actions_panel(ui),
             }
             ui.add_space(6.0);
         });
-    }
-
-    fn swatches_panel(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        let mut del = None;
-        ui.horizontal_wrapped(|ui| {
-            for (i, c) in self.set.swatches.iter().enumerate() {
-                let r = swatch(ui, rgb(*c), Vec2::splat(21.0), &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
-                if r.clicked() {
-                    let v = [c[0], c[1], c[2], 255];
-                    if ui.input(|i| i.modifiers.alt) { self.bg = v } else { self.fg = v }
-                }
-                if r.secondary_clicked() {
-                    del = Some(i);
-                }
-                r.on_hover_text(format!("#{:02x}{:02x}{:02x}\n{}", c[0], c[1], c[2], t("Alt: Hintergrund, Rechtsklick: entfernen", "Alt: background, right-click: remove")));
-            }
-            if icon_button(ui, Icon::Plus, 21.0, false, t("Vordergrundfarbe hinzufügen", "Add foreground color")).clicked() {
-                let c = [self.fg[0], self.fg[1], self.fg[2]];
-                if !self.set.swatches.contains(&c) {
-                    self.set.swatches.push(c);
-                }
-            }
-        });
-        if let Some(i) = del {
-            self.set.swatches.remove(i);
-        }
     }
 
     fn navigator(&mut self, ui: &mut Ui) {
@@ -283,41 +178,10 @@ impl App {
 
     pub fn brush_picker(&mut self, ui: &mut Ui, x: Tool) {
         let k = tk();
-        let mut pick = None;
-        let mut del = None;
-        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-        ui.horizontal_wrapped(|ui| {
-            let own = self.set.brushes.clone();
-            let base = pixelflop_core::paint::presets().into_iter().map(|(d, e, b)| (t(d, e).to_string(), b));
-            let nb = pixelflop_core::paint::presets().len();
-            for (i, (n, b)) in base.chain(own).enumerate() {
-                let (r, s) = ui.allocate_exact_size(vec2(56.0, 42.0), Sense::click());
-                s.widget_info(|| WidgetInfo::labeled(Role::Button, true, &n));
-                ui.painter().rect(r, k.rad(0.6), k.panel2, Stroke::new(1.0, if s.hovered() { k.accent } else { k.border }), StrokeKind::Inside);
-                // Ein echter Probestrich zeigt den Charakter des Pinsels.
-                let tex = self.brush_sample(ui.ctx(), &format!("{i} {n} {}", b.size), &b);
-                ui.painter().image(tex, Rect::from_min_size(r.min, vec2(r.width(), 30.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), k.text);
-                ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(r.center_bottom() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, &n, FontId::proportional(9.0), k.muted);
-                if s.clicked() {
-                    pick = Some(b);
-                }
-                if i >= nb && s.secondary_clicked() {
-                    del = Some(i - nb);
-                }
-                s.on_hover_text(if i >= nb { format!("{n}\n{}", t("Rechtsklick entfernt", "Right-click removes")) } else { n });
-            }
-        });
-        if let Some(i) = del {
-            self.set.brushes.remove(i);
-        }
-        if let Some(b) = pick {
-            let keep = self.opt.brush(x);
-            // Beim Radierer und Co. bleibt die eingestellte Deckkraft erhalten.
-            *self.opt.brush_mut(x) = pixelflop_core::paint::Brush { opacity: keep.opacity, ..b };
-        }
+        self.brush_shelf(ui, x);
         // Alle bekannten Spitzen: aus Vorlagen und eigenen Pinseln.
         let mut tips: Vec<Tile> = vec![];
-        for b in pixelflop_core::paint::presets().into_iter().map(|p| p.2).chain(self.set.brushes.iter().map(|b| b.1.clone())) {
+        for b in pixelflop_core::paint::presets().into_iter().map(|p| p.2).chain(self.lib.brushes.iter().map(|b| b.1.clone())) {
             if let Some(t) = b.tip.filter(|t| !tips.contains(t)) {
                 tips.push(t);
             }
@@ -393,8 +257,8 @@ impl App {
             self.define_tip();
         }
         if ui.button(t("Als eigenen Pinsel sichern", "Save as Custom Brush")).clicked() {
-            let n = format!("{} {}", t("Eigener", "Custom"), self.set.brushes.len() + 1);
-            self.set.brushes.push((n, b));
+            let n = format!("{} {}", t("Eigener", "Custom"), self.lib.brushes.len() + 1);
+            self.lib.add_brush(&n, b);
         }
     }
 

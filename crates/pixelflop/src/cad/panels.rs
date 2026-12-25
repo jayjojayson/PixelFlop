@@ -65,6 +65,8 @@ fn kind_cmd(k: &Kind) -> CadCmd {
         },
         Kind::Coil { .. } => CadCmd::Coil,
         Kind::Hole { .. } => CadCmd::Hole,
+        Kind::Rib { .. } => CadCmd::Rib,
+        Kind::Part { .. } => CadCmd::Part,
         Kind::Thread { .. } => CadCmd::Thread,
         Kind::Fillet { .. } => CadCmd::Fillet,
         Kind::Chamfer { .. } => CadCmd::Chamfer,
@@ -662,10 +664,10 @@ impl App {
         }
         // Naheliegende nächste Schritte zur Auswahl
         let next: &[CadCmd] = match d.sel.first().map(|s| &s.0) {
-            Some(Pick::Face(..)) => &[CadCmd::Sketch, CadCmd::PushPull, CadCmd::Hole, CadCmd::Shell, CadCmd::LayFlat],
+            Some(Pick::Face(..)) => &[CadCmd::Sketch, CadCmd::PushPull, CadCmd::Hole, CadCmd::Part, CadCmd::Shell, CadCmd::LayFlat],
             Some(Pick::Edge(..)) => &[CadCmd::Fillet, CadCmd::Chamfer],
             Some(Pick::Region(..) | Pick::Sketch(_)) => &[CadCmd::Extrude, CadCmd::Revolve, CadCmd::EditSketch],
-            Some(Pick::Body(_)) => &[CadCmd::Move, CadCmd::Combine, CadCmd::ExportStl],
+            Some(Pick::Body(_)) => &[CadCmd::Move, CadCmd::Combine, CadCmd::Orient, CadCmd::ExportStl, CadCmd::Send],
             Some(Pick::Plane(_)) => &[CadCmd::Sketch],
             _ => &[],
         };
@@ -716,7 +718,17 @@ impl App {
                 line(ui, false, t("{} getrennte Teile", "{} separate parts").replace("{}", &r.parts.to_string()));
             }
         }
+        let (big, hang) = (c.1.list.iter().any(|x| !x.1.fits), c.1.list.iter().any(|x| x.1.overhang >= 1.0));
+        let mut go = None;
+        ui.horizontal_wrapped(|ui| {
+            for (on, c) in [(hang, CadCmd::Orient), (big, CadCmd::SplitFit), (true, CadCmd::Send)] {
+                if on && toggle(ui, c.icon(), c.name(), false) {
+                    go = Some(c);
+                }
+            }
+        });
         section(ui, t("Drucker", "Printer"));
+        self.slicer_ui(ui);
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("Bauraum", "Build volume")).color(k.muted));
             for v in &mut p.room {
@@ -733,6 +745,9 @@ impl App {
             self.set.print3d = p;
             self.cad_check();
         }
+        if let Some(c) = go {
+            self.cad_run(c);
+        }
     }
 
     fn cad_params(&mut self, ui: &mut Ui) {
@@ -748,13 +763,11 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if let Some(n) = commit(ui, id.with(0), &p.name, 78.0, t("Name", "Name"), false) {
-                    fail |= !d.design.rename_param(t("Parameter umbenennen", "Rename parameter"), i, n.trim());
-                    d.touch();
+                    fail |= !d.rename_param(i, n.trim());
                 }
                 ui.label("=");
                 if let Some(n) = commit(ui, id.with(1), &p.expr.0, 74.0, &p.name, bad.is_some()) {
-                    d.design.edit(t("Parameter ändern", "Change parameter"), |m| m.params[i].expr = Num(n));
-                    d.touch();
+                    d.edit_params(t("Parameter ändern", "Change parameter"), |m| m.params[i].expr = Num(n.clone()));
                 }
                 let v = d.design.vars.0.get(&p.name).map_or("?".into(), |v| num(*v));
                 let x = ui.add_sized(vec2(48.0, 18.0), Label::new(RichText::new(v).size(11.5).color(if bad.is_some() { k.danger } else { k.muted })).truncate());
@@ -767,14 +780,12 @@ impl App {
             });
         }
         if let Some(i) = remove {
-            d.design.edit(t("Parameter löschen", "Delete parameter"), |m| m.params.remove(i));
-            d.touch();
+            d.edit_params(t("Parameter löschen", "Delete parameter"), |m| _ = m.params.remove(i));
         }
         ui.add_space(4.0);
         if toggle(ui, Icon::Plus, t("Parameter hinzufügen", "Add parameter"), false) {
             let n = (1..).map(|i| format!("{}{i}", t("mass", "size"))).find(|n| !d.design.model.params.iter().any(|p| p.name == *n)).unwrap_or_default();
-            d.design.edit(t("Parameter hinzufügen", "Add parameter"), |m| m.params.push(Param { name: n, expr: 10.0.into(), note: String::new() }));
-            d.touch();
+            d.edit_params(t("Parameter hinzufügen", "Add parameter"), |m| m.params.push(Param { name: n.clone(), expr: 10.0.into(), note: String::new() }));
         }
         let bad = d.design.errors.iter().filter(|e| e.is_some()).count();
         if bad > 0 {
@@ -834,20 +845,21 @@ impl App {
         let low = r.max.y - GAP;
         self.card(ui, r, Side::Left, r.min.y + GAP, low, t("Browser", "Browser"), busy || sketching, |a, ui| a.cad_browser(ui));
         let top = r.min.y + 128.0;
-        if task {
-            self.card(ui, r, Side::Right, top, low, "", busy, |a, ui| inset(ui, |ui| a.cad_task(ui)));
-            return;
-        }
         let params = self.cad_shows(CadCmd::Params);
-        // Die Kopfzeile der Parameter bleibt immer erreichbar.
-        let end = self.card(ui, r, Side::Right, top, low - if params { 46.0 } else { 0.0 }, t("Eigenschaften", "Properties"), busy, |a, ui| {
-            inset(ui, |ui| {
-                ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    a.cad_props(ui);
+        // Die Kopfzeile der Parameter bleibt immer erreichbar, auch während eine Skizze oder ein Schritt offen ist.
+        let rest = low - if params { 46.0 } else { 0.0 };
+        let end = if task {
+            self.card(ui, r, Side::Right, top, rest, "", busy, |a, ui| inset(ui, |ui| a.cad_task(ui)))
+        } else {
+            self.card(ui, r, Side::Right, top, rest, t("Eigenschaften", "Properties"), busy, |a, ui| {
+                inset(ui, |ui| {
+                    ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        a.cad_props(ui);
+                    });
                 });
-            });
-        });
+            })
+        };
         if params {
             self.card(ui, r, Side::Right, end + GAP, low, t("Parameter", "Parameters"), busy, |a, ui| {
                 inset(ui, |ui| {

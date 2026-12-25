@@ -4,8 +4,9 @@ use crate::app::App;
 use crate::commands::Cmd;
 use crate::icons::{self, Icon};
 use crate::lang::{de, t};
+use crate::more::Extra;
 use crate::theme::{semibold, tk};
-use crate::tools::{MarqueeStyle, ShapeMode, Tool, gradient_presets};
+use crate::tools::{MarqueeStyle, ShapeMode, Tool};
 use crate::widgets::*;
 use eframe::egui::*;
 use pixelflop_core::document::{GradientKind, LayerKind, StrokePos};
@@ -102,6 +103,16 @@ impl App {
                 vline(ui);
                 if ui.button(Cmd::Transform.name()).on_hover_text(Cmd::Transform.shortcut_text()).clicked() {
                     self.run(Cmd::Transform);
+                }
+            }
+            Tool::Frame => {
+                choice(ui, "frame-form", &mut self.opt.frame_round, &[(false, t("Rechteck", "Rectangle")), (true, t("Ellipse", "Ellipse"))], 110.0);
+                vline(ui);
+                let on = self.d().is_some_and(|d| d.doc.frame_of(d.doc.active).is_some());
+                for x in [Extra::FramePlace, Extra::FrameCover, Extra::FrameContain] {
+                    if ui.add_enabled(on, Button::new(x.name())).clicked() {
+                        self.run(Cmd::X(x));
+                    }
                 }
             }
             Tool::Artboard | Tool::Slice => self.area_options(ui, tool == Tool::Slice),
@@ -365,14 +376,14 @@ impl App {
                 let (r, resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
                 let name = t("Muster auswählen", "Choose pattern");
                 resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-                let id = self.pattern_tex(ui.ctx(), i, &v[i].1);
+                let id = self.pattern_tex(ui.ctx(), &v[i].0, &v[i].1);
                 let f = 0.5;
                 ui.painter().image(id, r, Rect::from_min_size(Pos2::ZERO, vec2(44.0 / f / v[i].1.w as f32, 24.0 / f / v[i].1.h as f32)), Color32::WHITE);
                 ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, if resp.hovered() { k.accent } else { k.border2 }), StrokeKind::Inside);
                 let resp = resp.on_hover_text(format!("{name}: {}", v[i].0));
                 Popup::from_toggle_button_response(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     ui.set_width(250.0);
-                    self.pattern_picker(ui);
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| self.patterns_panel(ui));
                 });
             }
             Tool::Correct => self.correct_options(ui),
@@ -563,13 +574,10 @@ impl App {
                         self.opt.gradient_live = m;
                     }
                 }
-                for (n, s) in gradient_presets() {
-                    if gradient_bar(ui, &s, vec2(44.0, 26.0), n).clicked() {
-                        self.opt.gradient = s;
-                        self.opt.gradient_live = 0;
-                    }
-                }
             });
+            if let Some(s) = crate::library::gradient_row(ui, vec2(44.0, 26.0)) {
+                (self.opt.gradient, self.opt.gradient_live) = (s, 0);
+            }
             ui.separator();
             section(ui, t("Bearbeiten", "Edit"));
             hint(ui, t("Klick auf die Leiste setzt eine Marke, Rechtsklick entfernt sie.", "Click the bar to add a stop, right-click to remove it."));

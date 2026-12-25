@@ -5,7 +5,7 @@ use crate::commands::Cmd;
 use crate::icons::{self, Icon};
 use crate::lang::{loc, t};
 use crate::theme::{BRAND, semibold, tk};
-use crate::tools::{BREAKS, GROUPS, Tool};
+use crate::tools::{BREAKS, Tool};
 use crate::widgets::{c32, icon_button, paint_icon_button, wordmark};
 use eframe::egui::*;
 
@@ -92,6 +92,24 @@ impl App {
                 }
                 self.toolbox(ui);
             });
+            if !self.panes().left.is_empty() {
+                let w = self.set.panels.left_width;
+                let s = Panel::left("side-left")
+                    .resizable(true)
+                    .show_separator_line(k.lines)
+                    .default_size(w)
+                    .size_range(200.0..=520.0)
+                    .frame(if g > 0 { Frame::new().outer_margin(Margin { left: g, right: 0, top: g, bottom: g }) } else { Frame::new().fill(k.panel) })
+                    .show(ui, |ui| {
+                        if busy {
+                            ui.disable();
+                        }
+                        ui.set_min_width(ui.available_width());
+                        self.dock_column(ui, true);
+                    });
+                self.set.panels.left_width = s.response.rect.width().clamp(200.0, 520.0);
+            }
+            if !self.panes().right.is_empty() {
             let s = Panel::right("side")
                 .resizable(true)
                 .show_separator_line(k.lines)
@@ -103,15 +121,21 @@ impl App {
                         ui.disable();
                     }
                     ui.set_min_width(ui.available_width());
-                    self.sidebar(ui);
+                    self.dock_column(ui, false);
                 });
             self.set.sidebar = s.response.rect.width().clamp(240.0, 520.0);
+            }
         }
+        let area = ui.available_rect_before_wrap();
         CentralPanel::default().frame(Frame::new().outer_margin(Margin::same(g))).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_enabled_ui(!busy, |ui| self.tabs(ui));
             self.canvas(ui);
         });
+        if !self.ui.panels_hidden {
+            let ctx = ui.ctx().clone();
+            self.docks_ui(&ctx, area, busy);
+        }
     }
 
     fn top_right(&mut self, ui: &mut Ui) {
@@ -258,17 +282,18 @@ impl App {
 
     fn toolbox(&mut self, ui: &mut Ui) {
         let k = tk();
-        let groups: Vec<(usize, Vec<Tool>)> = (0..GROUPS.len()).map(|i| (i, self.group_tools(i))).filter(|g| !g.1.is_empty()).collect();
+        let groups: Vec<(usize, Vec<Tool>)> = self.tool_groups().into_iter().enumerate().filter(|g| !g.1.is_empty()).collect();
         let n = groups.len() as f32;
         // Bei niedrigen Fenstern rücken die Werkzeuge zusammen, bevor gescrollt wird.
-        let free = ui.available_height() - 92.0 - BREAKS.len() as f32 * 7.0;
+        let breaks: &[usize] = if self.set.toolbar.is_none() { BREAKS } else { &[] };
+        let free = ui.available_height() - 92.0 - breaks.len() as f32 * 7.0;
         let size = (free / n - 2.0).clamp(24.0, 34.0 * k.density);
         ScrollArea::vertical().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.vertical_centered(|ui| {
                 ui.add_space(6.0);
                 for (gi, g) in groups {
-                    let shown = self.group.get(&gi).copied().unwrap_or(g[0]);
+                    let shown = self.group.get(&gi).copied().filter(|x| g.contains(x)).unwrap_or(g[0]);
                     let on = g.contains(&self.tool);
                     let key = if shown.key().is_empty() { String::new() } else { format!(" ({})", shown.key()) };
                     let (r, resp) = ui.allocate_exact_size(vec2(size + 4.0, size), Sense::click());
@@ -318,7 +343,7 @@ impl App {
                             }
                         }
                     });
-                    if BREAKS.contains(&gi) {
+                    if breaks.contains(&gi) {
                         let (r, _) = ui.allocate_exact_size(vec2(size - 6.0, 5.0), Sense::hover());
                         ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, k.border2.gamma_multiply(0.7)));
                     }

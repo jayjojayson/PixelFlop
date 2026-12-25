@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::canvas::{Act, Map, P, dist, drag_rect};
 use crate::files::stem;
 use crate::lang::{de, msg, t};
+use crate::library::{join, write_pattern};
 use crate::settings::dirs;
 use crate::theme::{semibold, tk};
 use crate::tools::Tool;
@@ -13,7 +14,7 @@ use eframe::egui::*;
 use pixelflop_core::buffer::{IRect, Mask, PixelBuf};
 use pixelflop_core::color::{self, Proof};
 use pixelflop_core::document::{Document, Layer, LayerId, Remark, Slice, Tally, size_ok};
-use pixelflop_core::io::{self, flat};
+use pixelflop_core::io::{self, flat, presets::split};
 use pixelflop_core::paint::{self, Brush, Stroke as Brushing};
 use pixelflop_core::selection::Combine;
 use pixelflop_core::tile::{self, Tile};
@@ -32,7 +33,9 @@ pub struct Extras {
     pub tally: usize,
     /// Eigene Muster, gelesen beim ersten Bedarf.
     own: Option<Vec<(String, Arc<PixelBuf>, PathBuf)>>,
-    tex: HashMap<String, TextureHandle>,
+    pub tex: HashMap<String, TextureHandle>,
+    pat: HashMap<String, TextureHandle>,
+    pub fresh_patterns: bool,
 }
 
 /// Rechteck im Bild, das sich an Griffen ziehen lässt.
@@ -44,6 +47,10 @@ pub enum Area {
 
 pub const TALLY_COLORS: [[u8; 3]; 6] = [[0x22, 0xd3, 0xee], [0xf0, 0x50, 0x9a], [0xfb, 0xbf, 0x24], [0x3e, 0xcf, 0x8e], [0xa8, 0x55, 0xf7], [0xff, 0x6b, 0x4a]];
 pub const NOTE_COLOR: [u8; 3] = [0xfd, 0xe0, 0x47];
+
+fn pattern_dir() -> Option<PathBuf> {
+    Some(dirs()?.data.join("patterns"))
+}
 
 /// Griffe im Uhrzeigersinn ab links oben, 8 innen, 9 außen.
 pub fn handle_at([x0, y0, x1, y1]: [f32; 4], pos: Pos2, map: Map) -> usize {
@@ -579,6 +586,27 @@ impl App {
                 }
             }
         }
+        // Rahmen: leere tragen ein Kreuz, der aktive seinen Umriss.
+        let mine = doc.frame_of(doc.active);
+        for l in doc.all_layers().into_iter().filter(|l| l.frame && l.visible) {
+            let Some(v) = l.vector.as_ref() else { continue };
+            let empty = l.children().is_none_or(Vec::is_empty);
+            let on = mine == Some(l.id) && matches!(self.tool, Tool::Frame | Tool::Move);
+            if !(empty || on || self.tool == Tool::Frame) {
+                continue;
+            }
+            let c = if on { k.accent } else { Color32::from_gray(150) };
+            if empty {
+                let r = frame(floats(l.content_bounds()));
+                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(1.0, c.gamma_multiply(0.7)));
+                p.line_segment([r.right_top(), r.left_bottom()], Stroke::new(1.0, c.gamma_multiply(0.7)));
+            }
+            for s in &v.path {
+                let pts: Vec<Pos2> = crate::canvas::flat(s).iter().map(|q| map.scr(*q)).collect();
+                p.add(Shape::line(pts.clone(), Stroke::new(2.5, Color32::from_black_alpha(70))));
+                p.add(Shape::line(pts, Stroke::new(1.0, c)));
+            }
+        }
         if self.tool == Tool::Slice {
             let c = Color32::from_rgb(0xff, 0x9f, 0x43);
             for (i, s) in doc.slices.iter().enumerate() {
@@ -658,19 +686,76 @@ impl App {
 
     // ---- Muster und Pinselspitzen ----
 
-    fn own_patterns(&mut self) -> &mut Vec<(String, Arc<PixelBuf>, PathBuf)> {
+    /// Eigene Muster; Unterordner sind Gruppen.
+    pub fn own_patterns(&mut self) -> &mut Vec<(String, Arc<PixelBuf>, PathBuf)> {
         self.x.own.get_or_insert_with(|| {
-            let Some(d) = dirs().map(|d| d.data.join("patterns")) else { return vec![] };
-            let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
-            v.sort();
+            let Some(root) = pattern_dir() else { return vec![] };
+            let list = |d: &std::path::Path| -> Vec<PathBuf> {
+                let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect();
+                v.sort();
+                v
+            };
+            let png = |p: &PathBuf| p.extension().is_some_and(|e| e == "png");
+            let top = list(&root);
+            let mut v: Vec<(String, PathBuf)> = top.iter().filter(|p| png(p)).map(|p| (String::new(), p.clone())).collect();
+            for d in top.iter().filter(|p| p.is_dir()) {
+                let g = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                v.extend(list(d).into_iter().filter(png).map(|p| (g.clone(), p)));
+            }
             v.into_iter()
-                .filter_map(|p| {
+                .filter_map(|(g, p)| {
                     let d = io::open_bytes(&std::fs::read(&p).ok()?, "png", "").ok()?.doc;
                     let l = d.layers.first()?;
-                    Some((p.file_stem()?.to_string_lossy().into_owned(), l.pixels.clone(), p))
+                    Some((join(&g, &p.file_stem()?.to_string_lossy()), l.pixels.clone(), p))
                 })
                 .collect()
         })
+    }
+    /// Legt ein Muster an und gibt seinen Platz unter den eigenen zurück.
+    pub fn add_pattern(&mut self, name: &str, p: &PixelBuf) -> Option<usize> {
+        let (g, n) = split(name);
+        let dir = if g.is_empty() { pattern_dir()? } else { pattern_dir()?.join(clean_name(g)) };
+        let mut n = clean_name(n);
+        let base = n.clone();
+        let mut i = 2;
+        while dir.join(format!("{n}.png")).exists() {
+            n = format!("{base} {i}");
+            i += 1;
+        }
+        let path = dir.join(format!("{n}.png"));
+        self.own_patterns();
+        if let Err(e) = write_pattern(&path, p) {
+            self.error(msg(e.message(de())));
+            return None;
+        }
+        let g = if g.is_empty() { String::new() } else { clean_name(g) };
+        self.own_patterns().push((join(&g, &n), Arc::new(p.clone()), path));
+        self.x.fresh_patterns = true;
+        Some(self.own_patterns().len() - 1)
+    }
+    pub fn drop_pattern(&mut self, i: usize) {
+        if i >= self.own_patterns().len() {
+            return;
+        }
+        let (n, _, path) = self.own_patterns().remove(i);
+        let _ = std::fs::remove_file(&path);
+        // Der Ordner einer leeren Gruppe geht mit; gefüllte lässt das System stehen.
+        if let Some(d) = path.parent().filter(|d| Some(d.to_path_buf()) != pattern_dir()) {
+            let _ = std::fs::remove_dir(d);
+        }
+        self.x.pat.remove(&n);
+        self.x.fresh_patterns = true;
+        self.opt.pattern = 0;
+    }
+    pub fn move_pattern(&mut self, i: usize, name: &str) {
+        let Some((old, p, _)) = self.own_patterns().get(i).cloned() else { return };
+        if old != name && self.add_pattern(name, &p).is_some() {
+            self.drop_pattern(i);
+            // An den alten Platz, damit weitere Umbenennungen die richtigen treffen.
+            if let Some(x) = self.own_patterns().pop() {
+                self.own_patterns().insert(i, x);
+            }
+        }
     }
     /// Alle Muster: erst die mitgelieferten, dann die eigenen.
     pub fn patterns(&mut self) -> Vec<(String, Arc<PixelBuf>)> {
@@ -694,61 +779,16 @@ impl App {
         }
         let mut p = img.crop(r);
         p.set_depth(8);
-        let Some(dir) = dirs().map(|d| d.data.join("patterns")) else { return };
-        let mut n = self.own_patterns().len() + 1;
-        while dir.join(format!("{} {n}.png", t("Muster", "Pattern"))).exists() {
-            n += 1;
-        }
-        let name = format!("{} {n}", t("Muster", "Pattern"));
-        let path = dir.join(format!("{name}.png"));
-        let res = std::fs::create_dir_all(&dir).map_err(io::Error::from).and_then(|()| flat::encode(&p, &Default::default(), &flat::ExportOptions::default())).and_then(|b| io::write_atomic(&path, &b));
-        if let Err(e) = res {
-            self.error(msg(e.message(de())));
-            return;
-        }
-        self.own_patterns().push((name.clone(), Arc::new(p), path));
-        self.opt.pattern = tile::patterns().len() + self.own_patterns().len() - 1;
+        let n = self.own_patterns().len() + 1;
+        let Some(i) = self.add_pattern(&format!("{} {n}", t("Muster", "Pattern")), &p) else { return };
+        self.opt.pattern = tile::patterns().len() + i;
+        let name = self.own_patterns()[i].0.clone();
         self.toast(format!("„{name}“ {}", t("ist jetzt im Musterstempel.", "is now in the pattern stamp.")));
     }
-    /// Auswahl der Muster als Kacheln.
-    pub fn pattern_picker(&mut self, ui: &mut Ui) {
-        let k = tk();
-        let (nb, v) = (tile::patterns().len(), self.patterns());
-        let mut del = None;
-        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-        ui.horizontal_wrapped(|ui| {
-            for (i, (n, p)) in v.iter().enumerate() {
-                let (r, s) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
-                s.widget_info(|| WidgetInfo::selected(Role::Button, true, i == self.opt.pattern, n));
-                let id = self.pattern_tex(ui.ctx(), i, p);
-                let f = (44.0 / p.w.max(p.h) as f32).max(0.5);
-                let uv = Rect::from_min_size(Pos2::ZERO, vec2(44.0 / f / p.w as f32, 44.0 / f / p.h as f32));
-                ui.painter().image(id, r, uv, Color32::WHITE);
-                ui.painter().rect_stroke(r, 2.0, Stroke::new(if i == self.opt.pattern { 2.0 } else { 1.0 }, if i == self.opt.pattern || s.hovered() { k.accent } else { k.border2 }), StrokeKind::Inside);
-                if s.clicked() {
-                    self.opt.pattern = i;
-                }
-                if i >= nb && s.secondary_clicked() {
-                    del = Some(i - nb);
-                }
-                s.on_hover_text(if i >= nb { format!("{n}\n{}", t("Rechtsklick entfernt", "Right-click removes")) } else { n.clone() });
-            }
-        });
-        if let Some(i) = del {
-            let (_, _, path) = self.own_patterns().remove(i);
-            let _ = std::fs::remove_file(path);
-            self.x.tex.retain(|k, _| !k.starts_with("muster"));
-            self.opt.pattern = 0;
-        }
-        ui.add_space(4.0);
-        if ui.add_enabled(!self.docs.is_empty(), Button::new(crate::commands::Cmd::DefinePattern.name())).on_hover_text(t("Nimmt die Auswahl oder das ganze Bild als Kachel", "Uses the selection or the whole image as a tile")).clicked() {
-            self.define_pattern();
-        }
-    }
-    pub fn pattern_tex(&mut self, ctx: &Context, i: usize, p: &PixelBuf) -> TextureId {
+    pub fn pattern_tex(&mut self, ctx: &Context, name: &str, p: &PixelBuf) -> TextureId {
         self.x
-            .tex
-            .entry(format!("muster {i}"))
+            .pat
+            .entry(name.to_string())
             .or_insert_with(|| {
                 let img = ColorImage::from_rgba_unmultiplied([p.w as usize, p.h as usize], &p.data);
                 ctx.load_texture("muster", img, TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::LINEAR })
@@ -759,14 +799,14 @@ impl App {
     pub fn define_tip(&mut self) {
         let Some(img) = self.sample_image(true) else { return };
         let sel = self.d().and_then(|d| d.doc.selection.clone());
-        let name = format!("{} {}", t("Spitze", "Tip"), self.set.brushes.iter().filter(|b| b.1.tip.is_some()).count() + 1);
+        let name = format!("{} {}", t("Spitze", "Tip"), self.lib.brushes.iter().filter(|b| b.1.tip.is_some()).count() + 1);
         let Some(tip) = Tile::tip(&name, &img, sel.as_deref()) else {
             self.toast(t("Hier ist nichts Dunkles, aus dem eine Spitze werden könnte.", "There is nothing dark here to make a tip from."));
             return;
         };
         let size = tip.map.w.max(tip.map.h) as f32;
         let b = Brush { size: size.min(1000.0), spacing: 0.25, hardness: 1.0, tip: Some(tip), ..Default::default() };
-        self.set.brushes.push((name.clone(), b.clone()));
+        self.lib.add_brush(&name, b.clone());
         let x = if self.tool.paints() { self.tool } else { Tool::Brush };
         *self.opt.brush_mut(x) = b;
         self.set_tool(x);

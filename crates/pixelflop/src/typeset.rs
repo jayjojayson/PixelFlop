@@ -2,7 +2,6 @@
 //! Dazu die Sammlung fertiger und eigener Formen.
 
 use crate::app::App;
-use crate::commands::Cmd;
 use crate::dialogs::Dialog;
 use crate::doc::Target;
 use crate::icons::Icon;
@@ -37,7 +36,7 @@ pub struct Typeset {
     glyphs: Glyphs,
     spell: Spell,
     /// Vorschaubilder der Formen.
-    figs: HashMap<String, TextureHandle>,
+    pub figs: HashMap<String, TextureHandle>,
 }
 #[derive(Default)]
 struct Find {
@@ -322,7 +321,7 @@ impl App {
                         let k = 100.0 / w.max(h);
                         let mut path = path;
                         map_subs(&mut path, &|p| [p[0] * k, p[1] * k]);
-                        let n = self.set.shapes.len() + 1;
+                        let n = self.lib.shapes.len() + 1;
                         let name = self.d().and_then(|d| d.doc.active_layer()).filter(|l| matches!(l.kind, LayerKind::Shape(_))).map_or_else(|| format!("{} {n}", t("Form", "Shape")), |l| l.name.clone());
                         self.dialog = Some(Dialog::Ask(Ask::KeepShape { name, path }));
                     }
@@ -904,59 +903,8 @@ impl App {
     pub fn figure(&self) -> Option<(Vec<SubPath>, f32, f32)> {
         let i = self.opt.figure;
         let n = figures::all().len();
-        figures::normal(figures::all().get(i).map(|f| &f.path).or_else(|| self.set.shapes.get(i - n).map(|s| &s.1))?)
+        figures::normal(figures::all().get(i).map(|f| &f.path).or_else(|| self.lib.shapes.get(i - n).map(|s| &s.1))?)
     }
-    /// Paneel mit allen Formen zum Anklicken.
-    pub fn figures_panel(&mut self, ui: &mut Ui) {
-        let k = tk();
-        let own = figures::all().len();
-        let list: Vec<(String, String)> = figures::all().iter().map(|f| (t(f.de, f.en).to_string(), f.en.to_string())).chain(self.set.shapes.iter().map(|s| (s.0.clone(), format!("own {}", s.0)))).collect();
-        let (mut pick, mut del) = (None, None);
-        ui.spacing_mut().item_spacing = Vec2::splat(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (i, (name, key)) in list.iter().enumerate() {
-                let (r, s) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
-                let on = self.tool == Tool::ShapeOwn && self.opt.figure == i;
-                s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
-                ui.painter().rect_filled(r, k.rad(0.6), if on { k.soft } else if s.hovered() { k.panel3 } else { Color32::TRANSPARENT });
-                let path = figures::all().get(i).map_or_else(|| &self.set.shapes[i - own].1, |f| &f.path);
-                let tex = self.typo.figs.entry(key.clone()).or_insert_with(|| ui.ctx().load_texture("figure", figure_image(path), TextureOptions::LINEAR));
-                ui.painter().image(tex.id(), r.shrink(5.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), if on { k.accent2 } else { k.text });
-                if s.clicked() {
-                    pick = Some(i);
-                }
-                if i >= own && s.secondary_clicked() {
-                    del = Some(i - own);
-                }
-                s.on_hover_text(if i >= own { format!("{name}\n{}", t("Rechtsklick entfernt", "Right-click removes")) } else { name.clone() });
-            }
-        });
-        ui.add_space(4.0);
-        if ui.add_enabled(!self.docs.is_empty(), Button::new(Extra::KeepShape.name())).clicked() {
-            self.run(Cmd::X(Extra::KeepShape));
-        }
-        if let Some(i) = pick {
-            self.opt.figure = i;
-            self.set_tool(Tool::ShapeOwn);
-        }
-        if let Some(i) = del {
-            let (n, _) = self.set.shapes.remove(i);
-            self.typo.figs.remove(&format!("own {n}"));
-            self.opt.figure = 0;
-            self.set.save();
-        }
-    }
-    pub fn keep_shape(&mut self, name: String, path: Vec<SubPath>) {
-        let mut name = name.trim().to_string();
-        while self.set.shapes.iter().any(|s| s.0 == name) {
-            name.push_str(" 2");
-        }
-        self.set.shapes.push((name.clone(), path));
-        self.set.save();
-        self.opt.figure = figures::all().len() + self.set.shapes.len() - 1;
-        self.toast(format!("„{name}“ {}", t("ist jetzt im Paneel „Formen“.", "is now in the Shapes panel.")));
-    }
-
     // ---- Fehlende Schriften ----
 
     /// Meldet nach dem Öffnen Schriften, die es hier nicht gibt.
@@ -1035,7 +983,7 @@ fn tinted(size: usize, draw: impl Fn(&mut dyn FnMut(i32, i32, u8))) -> ColorImag
     });
     img
 }
-fn figure_image(path: &[SubPath]) -> ColorImage {
+pub fn figure_image(path: &[SubPath]) -> ColorImage {
     const N: f32 = 64.0;
     tinted(N as usize, |put| {
         let Some((mut p, w, h)) = figures::normal(path) else { return };

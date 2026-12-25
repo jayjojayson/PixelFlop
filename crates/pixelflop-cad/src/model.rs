@@ -6,6 +6,7 @@ use crate::expr::{self, Num, Param, Vars};
 use crate::make::{self, Loop, Prim, Region, Wire};
 use crate::math::*;
 use crate::offset::{Shift, shell, shift_faces};
+use crate::parts::{self, Item, PinKind, Stock};
 use crate::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef};
 use crate::region::{RegionRef, merge};
 use crate::sketch::{Curve, Id, Shape, Sketch};
@@ -58,6 +59,35 @@ pub enum PlaneDef {
     Middle(PlaneRef, PlaneRef),
     Points(V3, V3, V3),
 }
+/// Dünne Wand entlang der Linien statt der gefüllten Fläche.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Thin {
+    pub t: Num,
+    /// -1 links der Linie, 0 mittig, 1 rechts.
+    #[serde(default)]
+    pub side: i8,
+    /// Ohne Angabe alle Kurven der Skizze, die keine Hilfslinien sind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<Id>,
+}
+/// Verbinder an einer Trennstelle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pins {
+    #[serde(default)]
+    pub kind: PinKind,
+    pub n: Num,
+    pub d: Num,
+    /// Tiefe je Seite.
+    pub depth: Num,
+    /// Spiel im Durchmesser.
+    #[serde(default = "zero")]
+    pub play: Num,
+}
+impl Default for Pins {
+    fn default() -> Self {
+        Pins { kind: PinKind::Loose, n: "2".into(), d: "5".into(), depth: "6".into(), play: "0.3".into() }
+    }
+}
 /// Was gemustert oder gespiegelt wird: Körper oder die Werkzeuge früherer Schritte.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Items {
@@ -72,6 +102,9 @@ fn zero() -> Num {
 }
 fn zero3() -> [Num; 3] {
     [zero(), zero(), zero()]
+}
+fn ten() -> Num {
+    "10".into()
 }
 fn yes() -> bool {
     true
@@ -94,6 +127,8 @@ pub enum Kind {
         flip: bool,
         #[serde(default = "zero")]
         taper: Num,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thin: Option<Thin>,
         #[serde(default)]
         op: Op,
         #[serde(default)]
@@ -206,7 +241,13 @@ pub enum Kind {
     Draft { faces: Vec<FaceRef>, plane: PlaneRef, angle: Num },
     PushPull { faces: Vec<FaceRef>, d: Num },
     Combine { target: BodyId, tools: Vec<BodyId>, op: Op, #[serde(default)] keep: bool },
-    Split { #[serde(default)] bodies: Vec<BodyId>, by: PlaneRef },
+    Split {
+        #[serde(default)]
+        bodies: Vec<BodyId>,
+        by: PlaneRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pins: Option<Pins>,
+    },
     Move {
         #[serde(default)]
         bodies: Vec<BodyId>,
@@ -220,7 +261,12 @@ pub enum Kind {
         copy: bool,
     },
     /// Legt eine Fläche auf das Druckbett.
-    LayFlat { face: FaceRef },
+    LayFlat {
+        face: FaceRef,
+        /// Richtung im Körper, die nach unten soll, statt einer Fläche.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        down: Option<V3>,
+    },
     Scale { #[serde(default)] bodies: Vec<BodyId>, k: [Num; 3] },
     Mirror { items: Items, plane: PlaneRef, #[serde(default = "yes")] join: bool },
     PatternRect {
@@ -241,10 +287,49 @@ pub enum Kind {
     Relief { blob: u32, #[serde(default)] on: PlaneRef, width: Num, base: Num, height: Num, #[serde(default)] invert: bool },
     /// Bild als Vorlage auf einer Ebene, ohne Einfluss auf Körper.
     Canvas { blob: u32, #[serde(default)] on: PlaneRef, at: [Num; 2], width: Num, #[serde(default)] opacity: u8 },
+    /// Rippe in der Skizzenebene oder Steg quer dazu.
+    Rib {
+        sketch: u32,
+        #[serde(default)]
+        curves: Vec<Id>,
+        t: Num,
+        #[serde(default)]
+        side: i8,
+        #[serde(default)]
+        flip: bool,
+        #[serde(default)]
+        web: bool,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Normteil mit passender Bohrung.
+    Part {
+        spots: Spots,
+        #[serde(default)]
+        kind: Stock,
+        size: String,
+        #[serde(default = "ten")]
+        len: Num,
+        #[serde(default = "yes")]
+        sunk: bool,
+        #[serde(default)]
+        thread: bool,
+        #[serde(default = "yes")]
+        bore: bool,
+        /// Das Teil als eigenen Körper zeigen.
+        #[serde(default = "yes")]
+        show: bool,
+        #[serde(default = "zero")]
+        play: Num,
+        #[serde(default)]
+        flip: bool,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
 }
 impl Kind {
     /// Kennung, deutscher und englischer Name.
-    pub const NAMES: [(&'static str, &'static str, &'static str); 28] = [
+    pub const NAMES: [(&'static str, &'static str, &'static str); 30] = [
         ("sketch", "Skizze", "Sketch"),
         ("extrude", "Extrusion", "Extrusion"),
         ("revolve", "Drehkörper", "Revolved body"),
@@ -273,6 +358,8 @@ impl Kind {
         ("mesh", "Eingelesenes Netz", "Imported mesh"),
         ("relief", "Relief", "Relief"),
         ("canvas", "Bildvorlage", "Reference image"),
+        ("rib", "Rippe", "Rib"),
+        ("part", "Normteil", "Standard part"),
     ];
     pub fn index(&self) -> usize {
         match self {
@@ -304,6 +391,8 @@ impl Kind {
             Kind::Mesh { .. } => 25,
             Kind::Relief { .. } => 26,
             Kind::Canvas { .. } => 27,
+            Kind::Rib { .. } => 28,
+            Kind::Part { .. } => 29,
         }
     }
 }
@@ -713,9 +802,12 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             st.sketches.insert(id, Arc::new(Placed { sketch: s, frame, regions }));
             r
         }
-        Kind::Extrude { sketch: s, profiles: p, extent, start, flip, taper, op, targets } => {
+        Kind::Extrude { sketch: s, profiles: p, extent, start, flip, taper, thin, op, targets } => {
             let s = sketch(st, *s)?;
-            let regions = profiles(&s, p)?;
+            let regions = match thin {
+                Some(w) => s.sketch.bands(&lines(&s.sketch, &w.curves), w.t.get(v)?, f64::from(w.side.signum()))?,
+                None => profiles(&s, p)?,
+            };
             let n = mul(s.frame.n(), if *flip { -1.0 } else { 1.0 });
             let (from, taper) = (start.get(v)?, taper.get(v)?);
             if taper.abs() >= 89.0 {
@@ -837,16 +929,7 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             tool(st, vec![s], *op, targets)
         }
         Kind::Hole { spots, d, depth, flat, kind, thread, play, flip, targets } => {
-            let (frame, at): (Frame, Vec<V2>) = match spots {
-                Spots::On { plane, at } => (st.plane(plane)?, at.iter().map(|p| Ok([p[0].get(v)?, p[1].get(v)?])).collect::<Result<_, Error>>()?),
-                Spots::Sketch { sketch: s, points } => {
-                    let s = sketch(st, *s)?;
-                    (s.frame, if points.is_empty() { hole_spots(&s.sketch) } else { points.iter().map(|p| s.sketch.pt(*p)).collect() })
-                }
-            };
-            if at.is_empty() {
-                return Err(Error::Empty);
-            }
+            let (frame, at) = places(st, spots, v)?;
             let play = play.get(v)?;
             let (d, kind) = (
                 d.get(v)? + play,
@@ -947,17 +1030,28 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }
             Ok(())
         }
-        Kind::Split { bodies, by } => {
+        Kind::Split { bodies, by, pins } => {
             let f = st.plane(by)?;
             let mut hit = false;
+            let mut loose = vec![];
             for i in st.pick(bodies)? {
                 let s = st.bodies[i].solid.clone();
-                let [a, b] = s.cut_plane(&f, Name { feat: id, part: 1, copy: 0 })?;
+                let cut = Name { feat: id, part: 1, copy: 0 };
+                let [mut a, mut b] = s.cut_plane(&f, cut)?;
                 if a.mass().volume > 1e-6 && b.mass().volume > 1e-6 {
+                    if let Some(p) = pins {
+                        let n = p.n.get(v)?.round().clamp(0.0, 1000.0) as usize;
+                        let r = parts::pin(&a, &b, &f, cut, n, [p.d.get(v)?, p.depth.get(v)?, p.play.get(v)?], p.kind)?;
+                        [a, b] = r.0;
+                        loose.extend(r.1);
+                    }
                     st.bodies[i].solid = Arc::new(a);
                     st.put(None, b, id, &mut count)?;
                     hit = true;
                 }
+            }
+            for s in loose {
+                st.put(None, s, id, &mut count)?;
             }
             if hit { Ok(()) } else { Err(Error::Nothing) }
         }
@@ -976,15 +1070,20 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }
             Ok(())
         }
-        Kind::LayFlat { face } => {
-            let (b, f) = st.face(face)?;
-            let s = st.bodies[b].solid.clone();
-            let (p, n) = s.face_point(f).ok_or(Error::NoFace)?;
-            let down = [0.0, 0.0, -1.0];
-            let c = dot(n, down).clamp(-1.0, 1.0);
-            let k = if c < -0.999_999 { [1.0, 0.0, 0.0] } else { cross(n, down) };
-            let m = if c > 0.999_999 { Map::ONE } else { Map::turn(p, k, c.acos()) };
-            let t = s.mapped(&m, |n| n);
+        Kind::LayFlat { face, down } => {
+            let (b, p, n) = match down {
+                Some(d) if len(*d) > 1e-9 => {
+                    let b = st.pick(&[face.body])?[0];
+                    (b, st.bodies[b].solid.bounds().center(), *d)
+                }
+                Some(_) => return Err(Error::Angle),
+                None => {
+                    let (b, f) = st.face(face)?;
+                    let (p, n) = st.bodies[b].solid.face_point(f).ok_or(Error::NoFace)?;
+                    (b, p, n)
+                }
+            };
+            let t = st.bodies[b].solid.mapped(&parts::lay(n, p), |n| n);
             st.bodies[b].solid = Arc::new(t.mapped(&Map::shift([0.0, 0.0, -t.bounds().min[2]]), |n| n));
             Ok(())
         }
@@ -1099,7 +1198,55 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             st.planes.insert(id, Frame { o: f.at([at[0].get(v)?, at[1].get(v)?]), ..f });
             Ok(())
         }
+        Kind::Rib { sketch: s, curves, t, side, flip, web, targets } => {
+            let s = sketch(st, *s)?;
+            let list: Vec<Arc<Solid>> = st.pick(targets)?.into_iter().map(|i| st.bodies[i].solid.clone()).collect();
+            let host = if list.len() == 1 { list[0].clone() } else { Arc::new(unite(&list)?) };
+            let r = parts::rib(&host, &s.sketch, &s.frame, &lines(&s.sketch, curves), t.get(v)?, f64::from(side.signum()), *flip, *web, id)?;
+            tool(st, vec![r], Op::Join, targets)
+        }
+        Kind::Part { spots, kind, size, len, sunk, thread, bore, show, play, flip, targets } => {
+            let (frame, at) = places(st, spots, v)?;
+            let item = Item { kind: *kind, size, len: len.get(v)?, sunk: *sunk, thread: *thread, play: play.get(v)? };
+            let n = mul(frame.n(), if *flip { 1.0 } else { -1.0 });
+            let through = st.reach(frame.o, n)[1] + 1.0;
+            let seats: Vec<Frame> = at.iter().map(|p| Frame { o: frame.at(*p), x: frame.x, y: cross(n, frame.x) }).collect();
+            if *bore && !st.bodies.is_empty() {
+                let list = seats.iter().map(|f| item.bore(f, through, id)).collect::<Result<_, _>>()?;
+                match tool(st, list, Op::Cut, targets) {
+                    // Ein Teil darf auch neben dem Körper stehen.
+                    Err(Error::Nothing) if *show => {}
+                    r => r?,
+                }
+            } else if !show {
+                return Err(Error::Nothing);
+            }
+            if *show {
+                // Nummern jenseits der Reststücke, damit ein Teil seine auch behält, wenn sich die Bohrung ändert.
+                for (i, f) in seats.iter().enumerate() {
+                    let mut s = item.solid(f, id)?;
+                    s.faces.iter_mut().for_each(|f| f.name.part += 1 << 20);
+                    st.bodies.push(Body { id: BodyId(id, 1000 + i as u32), solid: Arc::new(s) });
+                }
+            }
+            Ok(())
+        }
     }
+}
+/// Gewählte Kurven, ohne Angabe alle außer Hilfslinien.
+fn lines(s: &Sketch, ids: &[Id]) -> Vec<Id> {
+    if ids.is_empty() { s.curves.iter().filter(|c| !c.1.aux).map(|c| *c.0).collect() } else { ids.to_vec() }
+}
+/// Ebene und Stellen für Bohrungen und Normteile.
+fn places(st: &State, spots: &Spots, v: &Vars) -> Result<(Frame, Vec<V2>), Error> {
+    let (f, at) = match spots {
+        Spots::On { plane, at } => (st.plane(plane)?, at.iter().map(|p| Ok([p[0].get(v)?, p[1].get(v)?])).collect::<Result<Vec<_>, Error>>()?),
+        Spots::Sketch { sketch, points } => {
+            let s = st.sketches.get(sketch).ok_or(Error::NoSketch)?;
+            (s.frame, if points.is_empty() { hole_spots(&s.sketch) } else { points.iter().map(|p| s.sketch.pt(*p)).collect() })
+        }
+    };
+    if at.is_empty() { Err(Error::Empty) } else { Ok((f, at)) }
 }
 fn on_edges(st: &mut State, edges: &[EdgeRef], cut: Cut, id: u32) -> Result<(), Error> {
     let mut by: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -1421,14 +1568,18 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             plane(on, &mut v);
             ids(targets, &mut v);
         }
-        Kind::Hole { spots, targets, .. } => {
+        Kind::Hole { spots, targets, .. } | Kind::Part { spots, targets, .. } => {
             match spots {
                 Spots::Sketch { sketch, .. } => v.push(*sketch),
                 Spots::On { plane: p, .. } => plane(p, &mut v),
             }
             ids(targets, &mut v);
         }
-        Kind::Thread { face, .. } | Kind::LayFlat { face } => v.push(face.body.0),
+        Kind::Rib { sketch, targets, .. } => {
+            v.push(*sketch);
+            ids(targets, &mut v);
+        }
+        Kind::Thread { face, .. } | Kind::LayFlat { face, .. } => v.push(face.body.0),
         Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. } => v.extend(edges.iter().map(|e| e.body.0)),
         Kind::Shell { body, open, .. } => {
             v.push(body.0);
@@ -1443,7 +1594,7 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             v.push(target.0);
             ids(tools, &mut v);
         }
-        Kind::Split { bodies, by } => {
+        Kind::Split { bodies, by, .. } => {
             ids(bodies, &mut v);
             plane(by, &mut v);
         }
@@ -1576,6 +1727,25 @@ mod tests {
         assert_eq!(d.add("", miss), Err(Error::Nothing));
         assert_eq!(d.model.steps.len(), n);
         assert!(d.state().bodies.iter().all(|b| b.solid.check().is_ok()));
+    }
+    #[test]
+    fn walls_pins_and_stock_parts() {
+        let mut d = Design::default();
+        let s = json(&mut d, r#"{"type":"sketch","sketch":{"on":"xy","points":{"10":[0,0],"11":[40,0],"12":[40,30]},"curves":{"13":{"line":{"a":10,"b":11},"aux":false},"14":{"line":{"a":11,"b":12},"aux":false}},"next":20}}"#);
+        json(&mut d, &format!(r#"{{"type":"extrude","sketch":{s},"extent":{{"dist":10}},"thin":{{"t":2}}}}"#));
+        near(vol(&d), 70.0 * 2.0 * 10.0, 1e-6);
+        let mut d = Design::default();
+        json(&mut d, r#"{"type":"primitive","shape":"box","size":[100,30,20]}"#);
+        json(&mut d, r#"{"type":"split","by":"yz","pins":{"n":2,"d":5,"depth":6,"play":0.3}}"#);
+        assert_eq!(d.state().bodies.len(), 4);
+        json(&mut d, r#"{"type":"lay_flat","face":{"body":[1,0],"at":[0,0,0]},"down":[1,0,0]}"#);
+        near(d.state().bodies[0].solid.bounds().size()[2], 50.0, 1e-6);
+        let mut d = Design::default();
+        json(&mut d, r#"{"type":"primitive","shape":"box","size":[40,40,10]}"#);
+        let p = json(&mut d, r#"{"type":"part","spots":{"on":{"plane":{"free":{"o":[0,0,10],"x":[1,0,0],"y":[0,1,0]}},"at":[[-10,0],[10,0]]}},"kind":"nut","size":"M3"}"#);
+        let st = d.state();
+        assert_eq!(st.bodies.iter().map(|b| b.id).collect::<Vec<_>>(), [BodyId(1, 0), BodyId(p, 1000), BodyId(p, 1001)]);
+        assert!(d.errors.iter().all(Option::is_none));
     }
     #[test]
     fn sweeps_threads_planes() {

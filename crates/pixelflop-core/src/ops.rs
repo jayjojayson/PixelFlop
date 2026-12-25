@@ -384,7 +384,14 @@ impl Document {
         (l.mask, l.vector) = (None, None);
         true
     }
+    /// Mehrere markierte Ebenen kommen gemeinsam in ein Smartobjekt und bleiben darin bearbeitbar.
     pub fn to_smart(&mut self, c: &Compositor) -> bool {
+        if self.selected_roots().len() > 1 {
+            let name = self.active_layer().map(|l| l.name.clone()).unwrap_or_default();
+            if self.group_selected(&name).is_none() {
+                return false;
+            }
+        }
         let Some(l) = self.active_layer().cloned() else { return false };
         if matches!(l.kind, LayerKind::Smart(_) | LayerKind::Adjustment(_)) {
             return false;
@@ -398,22 +405,32 @@ impl Document {
             src.vector = None;
             src.style = None;
         }
-        let b = self.bake(c, &[src], "");
+        let b = self.bake(c, std::slice::from_ref(&src), "");
         if b.pixels.w == 0 {
             return false;
         }
+        let inner = (!l.is_raster()).then(|| {
+            src.translate(-b.x, -b.y);
+            let plain = src.is_group() && src.mask.is_none() && src.vector.is_none() && src.style.is_none() && src.board.is_none();
+            let kids = if plain { src.children_mut().map(std::mem::take).unwrap_or_default() } else { vec![src] };
+            let mut d = Document::from_layers(b.pixels.w, b.pixels.h, self.dpi, kids);
+            d.color = self.color.clone();
+            d.depth = self.depth;
+            Arc::new(d)
+        });
         let quad = crate::transform::rect_quad(b.rect());
         let Some(t) = self.active_mut() else { return false };
         if t.is_group() {
             t.mask = None;
             t.vector = None;
             t.board = None;
+            t.frame = false;
             t.style = None;
         }
         if t.blend == BlendMode::PassThrough {
             t.blend = BlendMode::Normal;
         }
-        t.kind = LayerKind::Smart(SmartObject { source: b.pixels.clone(), quad, warp: None, filters: vec![] });
+        t.kind = LayerKind::Smart(SmartObject { inner, ..SmartObject::new(b.pixels.clone(), quad) });
         t.rerender();
         true
     }

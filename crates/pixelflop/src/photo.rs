@@ -628,7 +628,7 @@ impl App {
                 return false;
             }
             self.corr = self.d().map(|d| (uid, d.doc.active, i));
-            self.ui.tabs[1] = 0;
+            self.show_pane(crate::dock::Pane::Properties);
         }
         if let Some(d) = self.dm() {
             d.target = Target::Mask;

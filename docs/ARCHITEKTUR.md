@@ -32,6 +32,8 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `paint` | Pinsel, Radierer, Stempel, Reparatur, Abwedeln, Wischen, Verlauf, Füllen |
 | `text` / `shape` | Bearbeitbare Text- und Formebenen, die bei Bedarf gerastert werden, Text auf Pfaden und in Formen |
 | `figures` / `web` | Mitgelieferte Formen, Ebenen als CSS und SVG |
+| `smart` | Smartobjekte mit eigenen Ebenen, Verknüpfungen, Stapelmodi und Rahmen |
+| `io::presets` | Vorgabedateien anderer Programme und eigene Sammlungen |
 | `photo` / `io::raw` | RAW-Dateien lesen und entwickeln, Objektiv- und Weitwinkelkorrektur |
 | `stitch` | Aufnahmen ausrichten und überblenden, Panorama, HDR |
 | `segment` / `scans` | Motiv, Himmel, Schärfe und Haare finden, Fotos auf einem Scan erkennen |
@@ -86,6 +88,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | Modul | Aufgabe |
 |---|---|
 | `sketch` / `solve` / `region` | Skizzen mit Maßen und Bedingungen lösen, geschlossene Flächen finden |
+| `draw` / `parts` | Weitere Kurven und Bearbeitungen in Skizzen, Normteile |
 | `make` | Extrudieren, Drehen, Führen, Übergang, Grundkörper, Gewinde, Relief aus Bild |
 | `blend` / `offset` | Verrunden und Fasen, Aushöhlen, Flächen verschieben, Formschräge |
 | `solid` | Körper als geschlossenes Dreiecksnetz, jedes Dreieck kennt seine Fläche |
@@ -110,6 +113,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 - Vier Sprachen: Deutsch und Englisch stehen im Code nebeneinander (`t("Datei", "File")`), Französisch und Spanisch in
   `crates/pixelflop/i18n/*.json` mit dem englischen Text als Schlüssel. Ein Test meldet jeden fehlenden oder überzähligen Eintrag.
 - Der 3D-Bereich (`cad`) teilt sich Fenster, Themes, Einstellungen und Assistent mit der Bildbearbeitung. Text und Formen haben ihr eigenes Fenster (`typeset`).
+- Paneele liegen in Gruppen (`dock`), ihre Anordnung steht in den Einstellungen. Vorgaben verwaltet `library`, eigene Kürzel, Menüs und Werkzeugleiste `custom`.
 - Eigene Farben und Maße (`design`) legen sich über das Theme. Schrift und Akzent werden so abgestimmt, dass sie lesbar bleiben.
 
 ### Themes

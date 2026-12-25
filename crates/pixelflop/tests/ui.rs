@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pixelflop::app::App;
 use pixelflop::commands::Cmd;
+use pixelflop::dock::Pane;
 use pixelflop::settings::Settings;
 use pixelflop::theme::Theme;
 use pixelflop::tools::Tool;
@@ -170,11 +171,12 @@ fn screenshots_in_all_themes() {
 
 #[test]
 fn dialogs_open_and_close() {
+    use pixelflop::more::Extra;
     let mut h = app(Theme::Dark);
     blank(&mut h, 200, 150);
     h.state_mut().run(Cmd::SelAll);
     for c in Cmd::all() {
-        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(pixelflop::more::Extra::SaveCopy | pixelflop::more::Extra::ExportLayer)) {
+        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(Extra::SaveCopy | Extra::ExportLayer | Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartReplace | Extra::SmartRelink | Extra::SmartExport | Extra::FramePlace | Extra::LoadPresets)) {
             continue;
         }
         h.state_mut().run(c);
@@ -376,8 +378,8 @@ fn dialogs_look() {
 fn panels_and_menus() {
     let mut h = app(Theme::Light);
     h.state_mut().add_doc(scene(), "Blaue Stunde".into(), None, "Öffnen");
-    for (i, tabs) in [[1, 1, 1], [2, 2, 2], [3, 0, 3]].into_iter().enumerate() {
-        h.state_mut().ui.tabs = tabs;
+    for (i, tabs) in [[Pane::Swatches, Pane::Adjustments, Pane::Channels], [Pane::Navigator, Pane::Brushes, Pane::Paths], [Pane::Histogram, Pane::Properties, Pane::History]].into_iter().enumerate() {
+        tabs.into_iter().for_each(|x| h.state_mut().show_pane(x));
         settle(&mut h);
         shot(&mut h, &format!("paneele-{i}"));
     }
@@ -626,7 +628,7 @@ fn color_dialogs_and_proof() {
     h.state_mut().run(Cmd::ProofColors);
     h.state_mut().run(Cmd::ModeCmyk);
     settle(&mut h);
-    h.state_mut().ui.tabs[2] = 1;
+    h.state_mut().show_pane(Pane::Channels);
     shot(&mut h, "cmyk");
     h.state_mut().run(Cmd::New);
     shot(&mut h, "neu");
@@ -748,7 +750,7 @@ fn every_color_mode_keeps_the_look() {
         let s = seen(&h, p.0, p.1);
         assert!(b.iter().zip(s).all(|(a, b)| a.abs_diff(b) <= 3), "{b:?} {s:?}");
     }
-    h.state_mut().ui.tabs[2] = 1;
+    h.state_mut().show_pane(Pane::Channels);
     settle(&mut h);
     shot(&mut h, "mode-lab");
     // In Lab gemalt sieht die Farbe aus wie gewählt, auch durch die Pipette.
@@ -806,7 +808,7 @@ fn multichannel_and_spot_colors_are_painted() {
     h.state_mut().fg = [255; 4];
     drag(&mut h, &[[50.0, 50.0], [70.0, 50.0]], Modifiers::NONE);
     assert_eq!(seen(&h, 60, 50), [255; 4]);
-    h.state_mut().ui.tabs[2] = 1;
+    h.state_mut().show_pane(Pane::Channels);
     settle(&mut h);
     shot(&mut h, "spot-channel");
     h.state_mut().run(Cmd::ModeMulti);
@@ -896,13 +898,13 @@ fn new_brush_tools_paint() {
     h.state_mut().run(Cmd::DefineTip);
     h.state_mut().run(Cmd::Deselect);
     assert!(h.state().opt.brush(Tool::Brush).tip.is_some());
-    h.state_mut().ui.tabs[1] = 2;
+    h.state_mut().show_pane(Pane::Brushes);
     tool(&mut h, Tool::Brush);
     let b = h.state_mut().opt.brush_mut(Tool::Brush);
     b.dual = Some(Default::default());
     b.wet = true;
     drag(&mut h, &[[250.0, 200.0], [340.0, 240.0]], Modifiers::NONE);
-    h.state_mut().set.split = [0.1, 0.6];
+    h.state_mut().set.panels.right[1].share = 0.9;
     shot(&mut h, "tools-pinsel");
 }
 
@@ -1065,12 +1067,12 @@ fn vector_masks_paths_and_combined_shapes() {
     tool(&mut h, Tool::PathSelect);
     drag(&mut h, &[[300.0, 250.0], [340.0, 260.0], [390.0, 290.0]], Modifiers::NONE);
     assert_eq!(px(&h, 340, 260)[3], 255);
-    h.state_mut().ui.tabs[2] = 2;
+    h.state_mut().show_pane(Pane::Paths);
     h.state_mut().save_path();
     h.run_steps(3);
     assert_eq!(h.state().d().unwrap().doc.paths.len(), 1);
     shot(&mut h, "tools-pfade");
-    h.state_mut().ui.tabs[2] = 0;
+    h.state_mut().show_pane(Pane::Layers);
     shot(&mut h, "tools-vektormaske");
 }
 
@@ -1891,7 +1893,7 @@ fn own_shapes_and_missing_fonts() {
     use pixelflop::more::Extra;
     let mut h = app(Theme::Light);
     blank(&mut h, 600, 400);
-    h.state_mut().ui.tabs[1] = 3;
+    h.state_mut().show_pane(Pane::Shapes);
     h.run_steps(3);
     h.get_by_label("Zahnrad").scroll_to_me();
     h.run_steps(10);
@@ -1901,12 +1903,12 @@ fn own_shapes_and_missing_fonts() {
     drag(&mut h, &[[50.0, 50.0], [200.0, 150.0], [250.0, 210.0]], Modifiers::SHIFT);
     let r = h.state().d().unwrap().doc.active_layer().unwrap().rect();
     assert!((r.w() - r.h()).abs() < 5 && r.w() > 150, "{r:?}");
-    let n = h.state().set.shapes.len();
+    let n = h.state().lib.shapes.len();
     h.state_mut().run(Cmd::X(Extra::KeepShape));
     h.run_steps(3);
     h.get_by_label("OK").click();
     h.run_steps(3);
-    assert_eq!(h.state().set.shapes.len(), n + 1);
+    assert_eq!(h.state().lib.shapes.len(), n + 1);
     // Auswahl wird Form
     h.state_mut().set_tool(Tool::MarqueeRect);
     drag(&mut h, &[[300.0, 100.0], [420.0, 200.0]], Modifiers::NONE);
@@ -1955,4 +1957,330 @@ fn spelling_finds_and_corrects_words() {
     h.run_steps(4);
     assert!(h.state().set.words.contains("Pixelo"));
     h.get_by_label("Keine Fehler gefunden.");
+}
+
+// ---- Smartobjekte, Rahmen, Paneele, Vorgaben und Anpassung ----
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("pixelflop-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+fn png(p: &std::path::Path, w: u32, h: u32, c: [u8; 4]) {
+    std::fs::write(p, pixelflop_core::io::flat::encode(&PixelBuf::filled(w, h, c), &Default::default(), &Default::default()).unwrap()).unwrap();
+}
+fn active(h: &H) -> Layer {
+    h.state().d().unwrap().doc.active_layer().unwrap().clone()
+}
+
+#[test]
+fn smart_objects_open_follow_files_and_are_packaged() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    let dir = temp("smart");
+    blank(&mut h, 400, 300);
+    let file = dir.join("rot.png");
+    png(&file, 100, 80, [255, 0, 0, 255]);
+    h.state_mut().place_file(file.clone(), true);
+    settle(&mut h);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    settle(&mut h);
+    let id = active(&h).id;
+    assert_eq!(px(&h, 200, 150), [255, 0, 0, 255]);
+    h.state_mut().show_pane(Pane::Properties);
+    shot(&mut h, "smart-verknuepft");
+    // Die Datei ändert sich, das Bild folgt.
+    png(&file, 100, 80, [0, 0, 255, 255]);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+    x(&mut h, Extra::LinksUpdate);
+    settle(&mut h);
+    assert_eq!(px(&h, 200, 150), [0, 0, 255, 255]);
+    // Paket mit allen Dateien
+    let out = dir.join("paket");
+    std::fs::create_dir_all(&out).unwrap();
+    h.state_mut().package_to(out.clone());
+    settle(&mut h);
+    let mut found = vec![];
+    let mut todo = vec![out];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.path().is_dir() { todo.push(e.path()) } else { found.push(e.file_name().into_string().unwrap()) }
+        }
+    }
+    assert!(found.contains(&"rot.png".to_string()) && found.iter().any(|f| f.ends_with(".pixelflop")), "{found:?}");
+    // Eingebettet lässt sich der Inhalt als eigenes Bild bearbeiten.
+    x(&mut h, Extra::SmartEmbed);
+    let n = h.state().docs.len();
+    h.state_mut().smart_edit(id);
+    settle(&mut h);
+    assert_eq!(h.state().docs.len(), n + 1);
+    h.state_mut().fg = [0, 255, 0, 255];
+    h.state_mut().run(Cmd::SelAll);
+    h.state_mut().run(Cmd::FillFg);
+    settle(&mut h);
+    let i = h.state().cur;
+    assert_eq!(h.state_mut().smart_store(i), Some(true));
+    h.state_mut().cur = h.state().docs.iter().position(|d| d.doc.layer(id).is_some()).unwrap();
+    h.run_steps(3);
+    assert_eq!(px(&h, 200, 150), [0, 255, 0, 255]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stacks_remove_what_is_on_one_picture_only() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    let dir = temp("stapel");
+    let files: Vec<_> = [40u8, 90, 100].iter().map(|v| { let p = dir.join(format!("{v}.png")); png(&p, 60, 40, [*v, *v, *v, 255]); p }).collect();
+    h.state_mut().load_layers(files);
+    settle(&mut h);
+    assert_eq!(h.state().d().unwrap().doc.selected.len(), 3);
+    let i = pixelflop_core::smart::StackMode::ALL.iter().position(|m| m.name(false) == "Median").unwrap();
+    x(&mut h, Extra::Stack(i + 1));
+    settle(&mut h);
+    assert_eq!(px(&h, 30, 20), [90, 90, 90, 255]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn frames_take_pictures() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Light);
+    let dir = temp("rahmen");
+    let file = dir.join("bild.png");
+    png(&file, 300, 100, [255, 0, 0, 255]);
+    blank(&mut h, 400, 300);
+    tool(&mut h, Tool::Frame);
+    drag(&mut h, &[[100.0, 100.0], [150.0, 150.0], [200.0, 200.0]], Modifiers::NONE);
+    assert!(active(&h).frame);
+    shot(&mut h, "rahmen-leer");
+    h.state_mut().place_file(file, false);
+    settle(&mut h);
+    // Füllend: der ganze Rahmen ist rot, außerhalb bleibt es weiß.
+    assert_eq!((px(&h, 105, 105), px(&h, 195, 195), px(&h, 90, 150), px(&h, 210, 150)), ([255, 0, 0, 255], [255, 0, 0, 255], [255; 4], [255; 4]));
+    x(&mut h, Extra::FrameContain);
+    settle(&mut h);
+    assert_eq!((px(&h, 150, 150), px(&h, 150, 105)), ([255, 0, 0, 255], [255; 4]));
+    shot(&mut h, "rahmen-bild");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn layers_are_searched() {
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    let all = h.state().d().unwrap().doc.all_layers().len();
+    let eyes = |h: &H| h.query_all_by_label_contains("Sichtbarkeit:").count();
+    let before = eyes(&h);
+    h.get_by_label("Ebenen suchen und filtern").click();
+    h.run_steps(3);
+    h.state_mut().ui.find.as_mut().unwrap().kind = 4;
+    h.run_steps(3);
+    let n = h.state().d().unwrap().doc.all_layers().iter().filter(|l| matches!(l.kind, LayerKind::Text(_))).count();
+    assert!(n > 0 && n < all && before >= n);
+    assert_eq!(eyes(&h), n);
+    shot(&mut h, "ebenen-suche");
+    h.state_mut().ui.find.as_mut().unwrap().text = "gibt es nicht".into();
+    h.run_steps(3);
+    h.get_by_label("Keine passenden Ebenen.");
+    h.get_by_label("Suche beenden").click();
+    h.run_steps(3);
+    assert!(h.state().ui.find.is_none());
+    assert_eq!(eyes(&h), before);
+}
+
+fn point(h: &mut H, v: &[Pos2]) {
+    for (i, p) in v.iter().enumerate() {
+        h.event(Event::PointerMoved(*p));
+        h.step();
+        if i == 0 {
+            h.event(Event::PointerButton { pos: *p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            h.step();
+        }
+    }
+    h.event(Event::PointerButton { pos: v[v.len() - 1], button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+}
+
+#[test]
+fn panels_are_dragged_and_workspaces_kept() {
+    use pixelflop::dock::Place;
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    // Reiter „Felder“ in die Bildmitte ziehen: Das Paneel schwebt.
+    let at = h.get_by_label("Felder").rect().center();
+    point(&mut h, &[at, at - vec2(40.0, 0.0), pos2(500.0, 300.0), pos2(480.0, 300.0)]);
+    assert!(matches!(h.state().set.panels.find(Pane::Swatches), Some((Place::Float(0), 0))), "{:?}", h.state().set.panels);
+    shot(&mut h, "paneel-schwebt");
+    // Von dort an den linken Rand
+    let at = h.get_by_label("Felder").rect().center();
+    let edge = h.state().ui.canvas.unwrap().min.x;
+    point(&mut h, &[at, at - vec2(40.0, 0.0), pos2(edge + 30.0, 400.0), pos2(edge + 4.0, 400.0)]);
+    assert!(matches!(h.state().set.panels.find(Pane::Swatches), Some((Place::Left(0), 0))), "{:?}", h.state().set.panels);
+    shot(&mut h, "paneel-links");
+    h.state_mut().save_workspace("Meiner");
+    let mine = h.state().set.panels.clone();
+    for i in 0..4 {
+        x(&mut h, Extra::Workspace(i));
+        h.run_steps(3);
+        shot(&mut h, &format!("arbeitsbereich-{i}"));
+    }
+    assert!(h.state().set.panels.left.is_empty());
+    x(&mut h, Extra::Workspace(4));
+    assert_eq!(h.state().set.panels.find(Pane::Swatches), mine.find(Pane::Swatches));
+    // Jedes Paneel lässt sich zeigen und schließen.
+    for (i, p) in Pane::ALL.iter().enumerate() {
+        h.state_mut().show_pane(*p);
+        settle(&mut h);
+        assert!(h.state().pane_shown(*p));
+        if matches!(p, Pane::Info | Pane::CloneSource | Pane::Styles | Pane::Gradients | Pane::Patterns | Pane::ToolPresets) {
+            shot(&mut h, &format!("paneel-{p:?}"));
+        }
+        x(&mut h, Extra::Pane(i));
+        assert!(h.state().set.panels.find(*p).is_none());
+    }
+    x(&mut h, Extra::Workspace(0));
+    assert!(h.state().pane_shown(Pane::Layers));
+}
+
+#[test]
+fn presets_are_grouped_saved_and_loaded() {
+    use pixelflop::library::Kind;
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    let dir = temp("vorgaben");
+    blank(&mut h, 300, 200);
+    // Werkzeugvorgabe merkt sich Größe und Deckkraft.
+    tool(&mut h, Tool::Brush);
+    h.state_mut().opt.brush_mut(Tool::Brush).size = 77.0;
+    let p = h.state_mut().tool_preset();
+    h.state_mut().opt.brush_mut(Tool::Brush).size = 5.0;
+    tool(&mut h, Tool::Move);
+    h.state_mut().use_tool_preset(&p);
+    assert_eq!((h.state().tool, h.state().opt.brush(Tool::Brush).size), (Tool::Brush, 77.0));
+    h.state_mut().lib.tools.push(("Meine/Dick".into(), p));
+    // Farbfelder als ASE hinaus und wieder herein
+    h.state_mut().lib.swatches.push(("Marke/Blau".into(), [10, 20, 200]));
+    let ase = dir.join("farben.ase");
+    h.state_mut().export_presets(Kind::Swatches, Some("Marke"), ase.clone());
+    let tools = dir.join("werkzeuge.pfset");
+    h.state_mut().export_presets(Kind::Tools, None, tools.clone());
+    h.state_mut().lib.swatches.clear();
+    h.state_mut().lib.tools.clear();
+    h.state_mut().open_path(ase);
+    settle(&mut h);
+    h.state_mut().open_path(tools);
+    settle(&mut h);
+    assert_eq!(h.state().lib.swatches.len(), 1);
+    assert_eq!((h.state().lib.swatches[0].0.as_str(), h.state().lib.swatches[0].1), ("Marke/Blau", [10, 20, 200]));
+    assert_eq!(h.state().lib.tools[0].0, "Meine/Dick");
+    assert!(h.state().pane_shown(Pane::ToolPresets));
+    // Gruppe umbenennen
+    h.state_mut().preset_rename(Kind::Swatches, None, "", "Haus", "Marke");
+    assert_eq!(h.state().lib.swatches[0].0, "Haus/Blau");
+    // Ein Muster in eine Gruppe legen, es überlebt den Neustart als Datei.
+    h.state_mut().run(Cmd::DefinePattern);
+    settle(&mut h);
+    let i = h.state_mut().own_patterns().len() - 1;
+    h.state_mut().preset_rename(Kind::Patterns, Some(i), "Kachel", "Stoffe", "");
+    assert_eq!(h.state_mut().own_patterns()[i].0, "Stoffe/Kachel");
+    assert!(h.state_mut().own_patterns()[i].2.exists());
+    h.state_mut().show_pane(Pane::Patterns);
+    h.run_steps(4);
+    h.get_by_label("Kachel").click();
+    h.run_steps(3);
+    // Stil auf eine Ebene
+    h.state_mut().run(Cmd::DupLayer);
+    h.state_mut().show_pane(Pane::Styles);
+    h.run_steps(4);
+    h.get_by_label("Neon").click();
+    h.run_steps(3);
+    assert!(active(&h).style.is_some_and(|s| s.outer_glow.on));
+    // Eigener Verlauf steht auch bei den Einstellungen des Werkzeugs.
+    h.state_mut().show_pane(Pane::Gradients);
+    h.run_steps(3);
+    h.get_by_label("Verlauf des Werkzeugs aufnehmen").click();
+    h.run_steps(3);
+    assert_eq!(h.state().lib.gradients.len(), 1);
+    // Gesichert und wieder gelesen
+    h.run_steps(3);
+    let again = pixelflop::library::Library::load(&mut Settings::default());
+    assert!(again.gradients.len() == 1 && again.tools[0].0 == "Meine/Dick");
+    x(&mut h, Extra::Pane(0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn info_and_clone_source_help_the_stamp() {
+    let mut h = app(Theme::Dark);
+    let mut p = PixelBuf::filled(400, 300, [255; 4]);
+    for (x, y) in (40..60).flat_map(|y| (40..100).map(move |x| (x, y))) {
+        p.set(x, y, [200, 0, 0, 255]);
+    }
+    h.state_mut().add_doc(Document::from_layers(400, 300, 72.0, vec![Layer::raster("Bild", p, 0, 0)]), "Test".into(), None, "Neu");
+    h.run_steps(3);
+    h.state_mut().show_pane(Pane::Info);
+    h.event(Event::PointerMoved(scr(&h, [50.0, 50.0])));
+    h.run_steps(3);
+    h.get_by_label("RGB: 200  0  0");
+    h.state_mut().show_pane(Pane::CloneSource);
+    tool(&mut h, Tool::Stamp);
+    let b = h.state_mut().opt.brush_mut(Tool::Stamp);
+    (b.size, b.hardness, b.opacity) = (90.0, 1.0, 1.0);
+    // Quelle ist die Mitte des liegenden Balkens, die Kopie steht hochkant.
+    drag(&mut h, &[[70.0, 50.0]], Modifiers::ALT);
+    h.state_mut().opt.clone_turn = 90.0;
+    h.run_steps(2);
+    click(&mut h, [250.0, 180.0]);
+    settle(&mut h);
+    let red = |h: &H, x, y| { let c = px(h, x, y); c[0] > 150 && c[1] < 60 };
+    assert!(red(&h, 250, 180) && red(&h, 250, 205) && red(&h, 250, 155) && !red(&h, 275, 180), "{:?}", px(&h, 250, 205));
+    shot(&mut h, "kopierquelle");
+    // Jeder Platz merkt sich seine eigene Quelle.
+    h.state_mut().clone_slot(1);
+    assert!(h.state().clone_from.is_none() && h.state().opt.clone_turn == 0.0);
+    h.state_mut().clone_slot(0);
+    assert!(h.state().clone_from.is_some() && h.state().opt.clone_turn == 90.0);
+}
+
+#[test]
+fn shortcuts_menus_and_toolbar_are_customized() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    x(&mut h, Extra::Customize);
+    h.run_steps(3);
+    shot(&mut h, "anpassen-kuerzel");
+    // Strg/Cmd+J gehört „Ebene durch Kopie“ und zieht zum Umkehren um.
+    let inv = Cmd::Inverse.key();
+    h.state_mut().cust.rec = Some(inv);
+    h.run_steps(2);
+    key(&mut h, Key::J, Modifiers::COMMAND);
+    assert_eq!(Cmd::Inverse.shortcut().map(|k| k.1), Some(Key::J));
+    assert_eq!(Cmd::ViaCopy.shortcut(), None);
+    h.state_mut().assign("Tool.Brush", Some((Modifiers::NONE, Key::Y)));
+    assert_eq!(Tool::Brush.key(), "Y");
+    h.state_mut().cust.tab = 1;
+    shot(&mut h, "anpassen-menues");
+    h.state_mut().hide_command(Cmd::DupLayer, true);
+    h.state_mut().cust.tab = 2;
+    shot(&mut h, "anpassen-leiste");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    tool(&mut h, Tool::Move);
+    key(&mut h, Key::Y, Modifiers::NONE);
+    assert_eq!(h.state().tool, Tool::Brush);
+    h.get_by_label("Ebene").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Ebene duplizieren").is_none());
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.state_mut().set_toolbar(Some(vec![vec![Tool::Move, Tool::Hand], vec![Tool::Brush]]));
+    h.run_steps(3);
+    shot(&mut h, "eigene-leiste");
+    // Werkzeuge außerhalb der Leiste bleiben über ihre Taste erreichbar.
+    key(&mut h, Key::T, Modifiers::NONE);
+    assert_eq!(h.state().tool, Tool::Text);
 }

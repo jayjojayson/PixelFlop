@@ -328,14 +328,10 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
             ch |= ui.checkbox(absolute, t("Absolut", "Absolute")).changed();
         }
         Adjustment::GradientMap { stops, reverse } => {
-            ui.horizontal_wrapped(|ui| {
-                for (n, g) in crate::tools::gradient_presets() {
-                    if gradient_bar(ui, &g, vec2(36.0, 18.0), n).clicked() {
-                        *stops = g;
-                        ch = true;
-                    }
-                }
-            });
+            if let Some(g) = crate::library::gradient_row(ui, vec2(36.0, 18.0)) {
+                *stops = g;
+                ch = true;
+            }
             ch |= gradient_editor(ui, stops);
             ch |= ui.checkbox(reverse, t("Umkehren", "Reverse")).changed();
         }

@@ -55,6 +55,11 @@ fn css_fill(f: &FillSpec) -> String {
             if line { format!("linear-gradient({}deg, {stops})", n((90.0 - angle).rem_euclid(360.0))) } else { format!("radial-gradient(closest-side, {stops})") }
         }
         FillSpec::Pattern { a, b, size, .. } => format!("repeating-conic-gradient({} 0% 25%, {} 0% 50%) 0 0 / {}px {2}px", css_color(*a), css_color(*b), n(*size)),
+        FillSpec::Tile { image, scale } => {
+            let o = crate::io::flat::ExportOptions { format: crate::io::flat::Format::Png, ..Default::default() };
+            let png = crate::io::flat::encode(&image.to_pixels(), &Default::default(), &o).unwrap_or_default();
+            format!("url(data:image/png;base64,{}) 0 0 / {}px", crate::tile::to_base64(&png), n(image.w as f32 * scale / 100.0))
+        }
     }
 }
 /// Klassenname aus dem Namen der Ebene.
@@ -242,7 +247,7 @@ pub fn svg(doc: &Document, l: &Layer) -> crate::io::Result<String> {
                 }
             }
         }
-        LayerKind::Shape(s) if plain && !matches!(s.fill, Some(FillSpec::Pattern { .. })) && (s.stroke.is_none() || s.stroke_pos == StrokePos::Center) => {
+        LayerKind::Shape(s) if plain && !matches!(s.fill, Some(FillSpec::Pattern { .. } | FillSpec::Tile { .. })) && (s.stroke.is_none() || s.stroke_pos == StrokePos::Center) => {
             let Some(p) = s.doc_path() else { return Err(crate::io::Error::Unsupported("SVG".into())) };
             let fill = match &s.fill {
                 Some(FillSpec::Solid(c)) if !s.is_line() => paint("fill", *c),

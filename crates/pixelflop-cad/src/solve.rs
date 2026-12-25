@@ -266,7 +266,18 @@ impl System {
                 let (c, d) = line(*l)?;
                 vec![Eq::MidOn(p(*a), p(*b), c, d), Eq::Dot(p(*a), p(*b), c, d)]
             }
+            Rule::Straight(q, a, b) => vec![Eq::Line(p(*q), p(*a), p(*b), 0.0)],
             Rule::Fix(a, q) => vec![Eq::Diff(p(*a)[0], V::Is(q[0])), Eq::Diff(p(*a)[1], V::Is(q[1]))],
+            Rule::Tangent(a, b) if s.joint(*a, *b).is_some_and(|q| s.tip(*a, q).or(s.tip(*b, q)).is_some()) => {
+                let q = s.joint(*a, *b).ok_or(bad)?;
+                let way = |i: Id| s.tip(i, q).map(|h| (p(q), p(h))).or(line(i).ok());
+                match (way(*a), way(*b)) {
+                    (Some(u), Some(w)) => vec![Eq::Cross(u.0, u.1, w.0, w.1)],
+                    (Some(u), None) => vec![Eq::Dot(u.0, u.1, round(*b)?.0, p(q))],
+                    (None, Some(u)) => vec![Eq::Dot(u.0, u.1, round(*a)?.0, p(q))],
+                    _ => return Err(Error::Pick),
+                }
+            }
             Rule::Tangent(a, b) => {
                 let (l, c) = if line(*a).is_ok() { (*a, *b) } else { (*b, *a) };
                 // Am gemeinsamen Endpunkt steht der Radius senkrecht; das ist genauer als ein Abstand.
@@ -486,6 +497,11 @@ impl Sketch {
         }
         ok
     }
+    /// Ist eine einzelne Regel gerade erfüllt?
+    pub(crate) fn holds(&self, r: &Rule, vars: &Vars) -> bool {
+        let one = Sketch { rules: [(1, r.clone())].into(), ..self.clone() };
+        System::of(&one, vars).is_ok_and(|y| y.worst(&y.x) < 1e-6)
+    }
     pub(crate) fn rank(&self, vars: &Vars) -> usize {
         System::of(self, vars).map_or(0, |mut y| y.rank().0)
     }
@@ -545,7 +561,7 @@ mod tests {
         s.solve(&v).unwrap();
         assert_eq!(s.freedom(&v).dof, 5, "Lage zweier Mitten und Breite");
         let r = s.add_polygon(&[At::Old(ORIGIN), At::New([10.0, 1.0]), At::New([4.0, 9.0])]);
-        s.constrain(Rule::Dim { gauge: Gauge::Angle(r[0], r[2], true), value: "60".into(), driven: false, at: [0.0; 2] }, &v).unwrap();
+        s.constrain(Rule::dim(Gauge::Angle(r[0], r[2], true), "60", [0.0; 2]), &v).unwrap();
         near(s.measure(&Gauge::Angle(r[0], r[2], true)), 60.0);
         s.constrain(Rule::Horizontal(r[0]), &v).unwrap();
         let c = s.add_circle([30.0, 30.0], 5.0);
@@ -554,7 +570,7 @@ mod tests {
         near(s.measure(&Gauge::ToLine(s.curve_points(c)[0], r[1])), q);
         let _ = m;
         s.constrain(Rule::Tangent(c, slot[1]), &v).unwrap();
-        s.constrain(Rule::Dim { gauge: Gauge::Diameter(c), value: "12".into(), driven: false, at: [0.0; 2] }, &v).unwrap();
+        s.constrain(Rule::dim(Gauge::Diameter(c), "12", [0.0; 2]), &v).unwrap();
         let p = s.ends(r[0]).unwrap()[1];
         assert!(s.drag(&[(p, [17.0, 5.0])], &v));
         near(s.pt(p)[1], 0.0);

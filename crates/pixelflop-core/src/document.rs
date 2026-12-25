@@ -6,6 +6,7 @@ use crate::buffer::{IRect, Mask, PixelBuf, Rgba};
 use crate::color::{self, ColorSetup, Intent, Mode, Profile};
 use crate::shape::{ShapeSpec, SubPath, VectorMask};
 use crate::text::TextSpec;
+use crate::tile::Texture;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,6 +63,8 @@ pub enum FillSpec {
     Gradient { gradient: GradientSpec, angle: f32, scale: f32 },
     /// Muster: 0 Schachbrett, 1 Linien, 2 Punkte, 3 Raster.
     Pattern { kind: u8, a: Rgba, b: Rgba, size: f32 },
+    /// Kachelbares Bild mit Maßstab in Prozent.
+    Tile { image: Arc<Texture>, scale: f32 },
 }
 impl FillSpec {
     pub fn map_colors(&mut self, f: &dyn Fn(Rgba) -> Rgba) {
@@ -69,6 +72,16 @@ impl FillSpec {
             FillSpec::Solid(c) => *c = f(*c),
             FillSpec::Gradient { gradient, .. } => gradient.stops.iter_mut().for_each(|s| s.color = f(s.color)),
             FillSpec::Pattern { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            FillSpec::Tile { image, .. } => {
+                let mut last = ([0; 4], f([0; 4]));
+                for p in Arc::make_mut(image).data.chunks_exact_mut(4) {
+                    let c = [p[0], p[1], p[2], p[3]];
+                    if c != last.0 {
+                        last = (c, f(c));
+                    }
+                    p.copy_from_slice(&last.1);
+                }
+            }
         }
     }
 }
@@ -93,6 +106,15 @@ pub struct SmartObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warp: Option<Box<crate::warp::Warp>>,
     pub filters: Vec<SmartFilter>,
+    /// Der Inhalt mit allen Ebenen. Fehlt er, ist `source` selbst der Inhalt.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::smart::shell")]
+    pub inner: Option<Arc<Document>>,
+    /// Datei, der das Bild folgt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::smart::FileLink>,
+    /// Verrechnet die Ebenen des Inhalts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<crate::smart::StackMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -328,6 +350,9 @@ pub struct Layer {
     /// Macht eine Gruppe zur Zeichenfläche.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<Board>,
+    /// Macht eine Gruppe mit Vektormaske zum Rahmen für Bilder.
+    #[serde(default, skip_serializing_if = "off")]
+    pub frame: bool,
     pub style: Option<Box<LayerStyle>>,
     /// Pixel der Rasterebene; bei Text, Form und Smartobjekt das gerenderte Ergebnis.
     #[serde(skip)]
@@ -336,6 +361,9 @@ pub struct Layer {
 
 fn none(v: &u32) -> bool {
     *v == 0
+}
+fn off(v: &bool) -> bool {
+    !*v
 }
 
 /// Zeichenfläche: ein Blatt mit eigenem Rand, auf dem nur seine Ebenen erscheinen.
@@ -387,6 +415,7 @@ impl Layer {
             vector: None,
             link: 0,
             board: None,
+            frame: false,
             style: None,
             pixels: Arc::default(),
         }
@@ -470,6 +499,9 @@ impl Layer {
     pub fn content_bounds(&self) -> IRect {
         if let Some(b) = &self.board {
             return b.rect;
+        }
+        if let (true, Some(c)) = (self.frame, self.vector.as_ref().and_then(|v| v.cover.as_ref())) {
+            return c.data.bounds().translate(c.x, c.y);
         }
         match &self.kind {
             LayerKind::Group { children, .. } => children.iter().fold(IRect::EMPTY, |r, c| r.union(&c.content_bounds())),

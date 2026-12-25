@@ -63,6 +63,8 @@ errors! {
     Count = "Diese Anzahl ist nicht möglich.", "This count is not possible.";
     Damaged = "Die Datei ist beschädigt oder unvollständig.", "The file is damaged or incomplete.";
     Newer = "Die Datei stammt aus einer neueren Version von PixelFlop.", "This file was made with a newer version of PixelFlop.";
+    NoRoom = "An der Schnittfläche ist kein Platz für die Verbinder. Durchmesser oder Tiefe verkleinern.", "There is no room for the connectors on the cut face. Reduce the diameter or the depth.";
+    OpenRib = "Die Linie führt nicht bis an den Körper. Andere Seite wählen oder die Linie anders legen.", "The line does not lead to the body. Choose the other side or draw the line differently.";
     Format = "Dieses 3D-Format wird nicht unterstützt.", "This 3D format is not supported.";
 }
 impl std::fmt::Display for Error {

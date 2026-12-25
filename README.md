@@ -11,10 +11,11 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 
 - Ebenen, Masken, 16 Einstellungsebenen, Ebenenstile, Smartobjekte, Formen und Text
 - Text auf Pfaden und in Formen, Zeichen- und Absatzformate, Glyphen, Suchen und Ersetzen, Rechtschreibprüfung
-- 60 Werkzeuge und 123 Filter mit Vorschau im Bild
+- 61 Werkzeuge und 123 Filter mit Vorschau im Bild
 - RAW-Entwicklung, Panorama, HDR, Korrekturpinsel und Auswahl von Motiv, Himmel und Schärfe
 - Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
 - RGB, CMYK, Lab und Graustufen, bis 32 Bit je Kanal, Farbprofile und Farbproof
+- Vorgaben für Pinsel, Verläufe, Muster, Stile und Formen in Gruppen, auch aus Dateien anderer Programme
 - Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden
 
 ## 3D-Zeichnen
@@ -23,7 +24,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 
 - Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
-- Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht
+- Teilebibliothek mit Schrauben, Muttern und Lagern samt passender Bohrung
+- Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht, Vorschlag für die Ausrichtung
 - Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker, liest STL, 3MF, OBJ, SVG und DXF
 - Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
 
@@ -33,7 +35,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 - Skripte, Kommandozeile und MCP-Server, auf Wunsch auch für eine KI im eigenen Netzwerk
 - Anzeige „Einfach“ oder „Experte“
 - Fünf Themes: Dark, Light, Lite, Lite Dark und Modern
-- Eigene Farben, Schrift und Maße für die Oberfläche
+- Eigene Farben, Schrift und Maße für die Oberfläche, frei anordenbare Paneele, Tastenkürzel und Werkzeugleiste
 - Deutsch, Englisch, Französisch und Spanisch
 - Aktualisiert sich nach Rückfrage selbst
 

@@ -1,5 +1,7 @@
 //! Skizzieren: Werkzeuge, Fangen, Maße und Bedingungen direkt in der Ansicht.
 
+mod plan;
+
 use super::cmd::{CadCmd, Group};
 use super::form::{Want, adapt};
 use super::view::{Eye, fill_region, hits, nice, tag};
@@ -16,9 +18,10 @@ use pixelflop_cad::make::Region;
 use pixelflop_cad::math::{self, Frame, V2, add2, angle2, cross2, dist2, dot2, len2, lerp2, mul2, perp, polar, sub2, unit2};
 use pixelflop_cad::model::{Kind, Model, project};
 use pixelflop_cad::refs::{EdgeRef, PlaneRef};
-use pixelflop_cad::sketch::{AXIS_X, AXIS_Y, At, Gauge, Id, ORIGIN, Rule, Shape as Sk, Sketch, line_line, seg_dist};
+use pixelflop_cad::sketch::{AXIS_X, AXIS_Y, At, Flow, Gauge, Id, ORIGIN, Rule, Shape as Sk, Sketch, line_line, seg_dist};
 use pixelflop_cad::solve::Freedom;
 use pixelflop_cad::view::Camera;
+use plan::{Plan, plans, tol_text};
 
 /// Farbe für Fangpunkte und übernommene Kanten.
 const WARM: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
@@ -31,6 +34,8 @@ pub enum To {
     Point(Id),
     Mid(Id),
     Curve(Id),
+    /// Kreuzung zweier Kurven.
+    Cross(Id, Id),
 }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Snap {
@@ -38,6 +43,10 @@ pub struct Snap {
     pub to: To,
     /// Waagerecht oder senkrecht zum vorigen Punkt.
     flat: Option<bool>,
+    /// Punkte, an denen x oder y ausgerichtet ist.
+    guide: [Option<V2>; 2],
+    /// In Verlängerung (`true`) oder rechtwinklig zu dieser Kurve.
+    dir: Option<(Id, bool)>,
 }
 enum Drag {
     Points(Vec<(Id, V2)>, V2),
@@ -46,6 +55,8 @@ enum Drag {
     Box(Pos2),
     /// Mit gedrückter Taste zeichnen.
     Draw(Pos2),
+    /// Stutzen entlang des Zeigers; merkt sich die letzte Stelle.
+    Cut(V2),
 }
 /// Einstellungen der Werkzeuge.
 pub struct Opts {
@@ -58,6 +69,8 @@ pub struct Opts {
     pub bold: bool,
     pub italic: bool,
     pub grid: bool,
+    /// Ausrichtungslinien zu vorhandenen Punkten.
+    pub guides: bool,
 }
 
 pub struct SketchEdit {
@@ -70,6 +83,9 @@ pub struct SketchEdit {
     pub opt: Opts,
     pub sel: Vec<Id>,
     pub free: Freedom,
+    pub plan: Plan,
+    /// Der Linienzug geht als Bogen ohne Knick weiter.
+    bend: bool,
     first: Sketch,
     back: Camera,
     pts: Vec<Snap>,
@@ -96,7 +112,7 @@ type Made = (Vec<Id>, Vec<(Gauge, usize)>);
 impl SketchEdit {
     fn new(id: Option<u32>, frame: Frame, sk: Sketch, old: Model, back: Camera, vars: Vars) -> Self {
         let tool = if sk.is_empty() { CadCmd::DrawLine } else { CadCmd::DrawSelect };
-        let opt = Opts { sides: 6, flat: true, size: "3".into(), text: "PixelFlop".into(), font: "Noto Sans".into(), high: 10.0, bold: true, italic: false, grid: true };
+        let opt = Opts { sides: 6, flat: true, size: "3".into(), text: "PixelFlop".into(), font: "Noto Sans".into(), high: 10.0, bold: true, italic: false, grid: true, guides: true };
         let mut s = Self {
             id,
             frame,
@@ -107,6 +123,8 @@ impl SketchEdit {
             opt,
             sel: vec![],
             free: Freedom::default(),
+            plan: Plan::default(),
+            bend: false,
             back,
             pts: vec![],
             cur: None,
@@ -201,6 +219,8 @@ impl SketchEdit {
         self.kept.clear();
         self.edit = None;
         self.drag = None;
+        self.bend = false;
+        self.plan.o = None;
     }
     pub fn set_tool(&mut self, c: CadCmd) {
         self.reset();
@@ -208,12 +228,14 @@ impl SketchEdit {
     }
     pub fn enter(&mut self, ok: bool) {
         if ok {
-            if self.tool == CadCmd::DrawSpline && self.pts.len() > 1 {
+            if plans(self.tool) {
+                self.plan_apply();
+            } else if self.soft() && self.pts.len() > 1 {
                 self.finish_spline(false);
             } else if let Some(c) = self.cur.filter(|_| !self.pts.is_empty() || matches!(self.tool, CadCmd::Offset)) {
                 self.click(c, None);
             }
-        } else if self.tool == CadCmd::DrawSpline && self.pts.len() > 1 {
+        } else if self.soft() && self.pts.len() > 1 {
             self.finish_spline(false);
         } else if !self.pts.is_empty() || self.typed.iter().any(|t| !t.is_empty()) {
             self.reset();
@@ -225,14 +247,35 @@ impl SketchEdit {
         }
     }
 
+    /// Zeichnet das Werkzeug eine Kurve mit beliebig vielen Punkten?
+    fn soft(&self) -> bool {
+        matches!(self.tool, CadCmd::DrawSpline | CadCmd::DrawHandles | CadCmd::DrawControl)
+    }
+    /// Übernimmt geänderte Parameter.
+    pub fn renew(&mut self, vars: Vars) {
+        self.vars = vars;
+        let v = self.vars.clone();
+        if let Err(e) = self.sk.solve(&v) {
+            self.fail = Some(e);
+        }
+        self.fresh();
+    }
+    pub fn rename(&mut self, from: &str, to: &str) {
+        for s in [&mut self.sk, &mut self.first].into_iter().chain(&mut self.undo).chain(&mut self.redo) {
+            if let Some(n) = pixelflop_cad::expr::renamed(&*s, from, to) {
+                *s = n;
+            }
+        }
+    }
     /// So viele Klicks braucht ein Werkzeug.
     fn needs(&self) -> usize {
         use CadCmd::*;
         match self.tool {
             DrawPoint | DrawText => 1,
-            DrawLine | DrawRect | DrawRectMid | DrawCircle | DrawCircle2 | DrawPolygon => 2,
-            DrawRect3 | DrawCircle3 | DrawArc | DrawArcMid | DrawSlot | DrawEllipse => 3,
-            DrawSpline => usize::MAX,
+            DrawLine | DrawRect | DrawRectMid | DrawCircle | DrawCircle2 | DrawPolygon | DrawArcOn | PolygonSide | DrawBlend => 2,
+            DrawRect3 | DrawCircle3 | DrawArc | DrawArcMid | DrawSlot | DrawEllipse | CircleTan2 | CircleTan3 => 3,
+            SlotArc | DrawConic => 4,
+            DrawSpline | DrawHandles | DrawControl => usize::MAX,
             _ => 0,
         }
     }
@@ -245,7 +288,11 @@ impl SketchEdit {
             (Bevel, _) => vec![t("Breite", "Width")],
             (Offset, _) => vec![t("Abstand", "Offset")],
             (_, 0) => vec![],
-            (DrawLine, _) | (DrawRect3 | DrawArc | DrawArcMid | DrawSlot | DrawEllipse, 1) => vec![len, w],
+            (DrawLine, _) if self.bend => vec![],
+            (DrawLine | PolygonSide, _) | (DrawRect3 | DrawArc | DrawArcMid | DrawSlot | DrawEllipse | SlotArc | DrawConic, 1) => vec![len, w],
+            (CircleTan2, 2) => vec![t("Durchmesser", "Diameter")],
+            (SlotArc, 3) => vec![t("Breite", "Width")],
+            (DrawConic, 3) => vec![t("Fülle", "Fullness")],
             (DrawRect | DrawRectMid, _) => vec![t("Breite", "Width"), t("Höhe", "Height")],
             (DrawCircle | DrawCircle2 | DrawPolygon, _) => vec![t("Durchmesser", "Diameter")],
             (DrawRect3, _) => vec![t("Höhe", "Height")],
@@ -277,9 +324,15 @@ impl SketchEdit {
                 let k = if self.tool == DrawRect3 { 1.0 } else { 0.5 };
                 add2(if self.tool == DrawEllipse { o } else { lerp2(o, p, 0.5) }, mul2(n, a.unwrap_or(0.0).abs() * k * sg(dot2(n, sub2(s.p, o)))))
             }
+            // Diese Werte wertet erst das Bauen aus.
+            CircleTan2 | DrawConic if self.pts.len() > 1 => s.p,
+            SlotArc if self.pts.len() == 3 => {
+                let c = self.pts[0].p;
+                polar(c, dist2(c, self.pts[1].p) + a.unwrap_or(0.0).abs() / 2.0, angle2(sub2(s.p, c)))
+            }
             _ => polar(p, a.unwrap_or(len2(d)), b.map_or(dir, f64::to_radians)),
         };
-        Snap { p: q, to: To::Free, flat: s.flat.filter(|_| b.is_none() && self.tool == DrawLine) }
+        Snap { p: q, to: To::Free, flat: s.flat.filter(|_| b.is_none() && self.tool == DrawLine), dir: s.dir.filter(|_| b.is_none()), ..Default::default() }
     }
 
     fn place(sk: &mut Sketch, s: &Snap) -> Id {
@@ -289,6 +342,15 @@ impl SketchEdit {
             To::Mid(l) => {
                 let i = sk.point(s.p);
                 sk.rule(Rule::Middle(i, l));
+                i
+            }
+            To::Cross(a, b) => {
+                let i = sk.point(s.p);
+                for c in [a, b] {
+                    if sk.line(c).is_some() || matches!(sk.curves.get(&c).map(|c| &c.shape), Some(Sk::Circle { .. } | Sk::Arc { .. })) {
+                        sk.rule(Rule::On(i, c));
+                    }
+                }
                 i
             }
             To::Curve(c) => {
@@ -304,14 +366,21 @@ impl SketchEdit {
     fn build(&self, sk: &mut Sketch, pts: &[Snap]) -> Result<Made, Error> {
         use CadCmd::*;
         // Die Vorschau fragt schon, bevor alle Klicks da sind.
-        if self.tool != DrawSpline && pts.len() < self.needs().max(1) {
+        if !self.soft() && pts.len() < self.needs().max(1) {
             return Err(Error::Pick);
         }
         let p = |i: usize| pts[i].p;
-        if pts.len() > 1 && dist2(p(0), p(1)) < 1e-6 {
+        if pts.len() > 1 && dist2(p(0), p(1)) < 1e-6 && !matches!(self.tool, DrawBlend) {
             return Err(Error::Size);
         }
         // Randpunkt eines Kreises, der an einem vorhandenen Punkt hängt.
+        let on = |s: &Snap| if let To::Curve(c) = s.to { Ok(c) } else { Err(Error::Pick) };
+        let bend = |sk: &mut pixelflop_cad::sketch::Sketch| -> Result<Made, Error> {
+            let To::Point(q) = pts[0].to else { return Err(Error::Pick) };
+            let i = sk.ending(q).ok_or(Error::Pick)?;
+            let e = Self::place(sk, &pts[1]);
+            Ok((vec![sk.add_arc_on(i, q, At::Old(e))?], vec![]))
+        };
         let rim = |sk: &mut pixelflop_cad::sketch::Sketch, s: &Snap, c: Id| {
             if let To::Point(i) = s.to {
                 sk.rule(Rule::On(i, c));
@@ -326,6 +395,33 @@ impl SketchEdit {
                 let at = Self::place(sk, &pts[0]);
                 let o = &self.opt;
                 (vec![sk.add(Sk::Text { at, text: o.text.clone(), font: o.font.clone(), size: o.high, bold: o.bold, italic: o.italic, angle: 0.0 })], vec![])
+            }
+            DrawArcOn => bend(sk)?,
+            DrawLine if self.bend => bend(sk)?,
+            CircleTan2 => {
+                let k = sk.add_circle_on2(on(&pts[0])?, on(&pts[1])?, p(2), self.val(0).map(|d| d.abs() / 2.0))?;
+                (vec![k], vec![(Gauge::Diameter(k), 0)])
+            }
+            CircleTan3 => (vec![sk.add_circle_on3([on(&pts[0])?, on(&pts[1])?, on(&pts[2])?], [p(0), p(1), p(2)])?], vec![]),
+            DrawBlend => (vec![sk.add_blend(on(&pts[0])?, p(0), on(&pts[1])?, p(1))?], vec![]),
+            PolygonSide => {
+                let (a, b) = (Self::place(sk, &pts[0]), Self::place(sk, &pts[1]));
+                let v = sk.add_ngon_side(At::Old(a), At::Old(b), self.opt.sides)?;
+                let l = v[0];
+                (v, vec![(Gauge::Dist(a, b), 0), (Gauge::Angle(l, AXIS_X, false), 1)])
+            }
+            SlotArc => {
+                let (c, a) = (Self::place(sk, &pts[0]), Self::place(sk, &pts[1]));
+                let ccw = cross2(sub2(p(1), p(0)), sub2(p(2), p(0))) >= 0.0;
+                let v = sk.add_slot_arc(At::Old(c), At::Old(a), p(2), ccw, (dist2(p(3), p(0)) - dist2(p(1), p(0))).abs() * 2.0)?;
+                (v.to_vec(), vec![(Gauge::Diameter(v[2]), 0), (Gauge::Dist(c, a), 2)])
+            }
+            DrawConic => {
+                let (a, b, k) = (Self::place(sk, &pts[0]), Self::place(sk, &pts[1]), Self::place(sk, &pts[2]));
+                let m = lerp2(p(0), p(1), 0.5);
+                let d = sub2(p(2), m);
+                let rho = self.val(0).unwrap_or(dot2(sub2(p(3), m), d) / dot2(d, d).max(1e-12)).clamp(0.05, 0.95);
+                (vec![sk.add_conic(At::Old(a), At::Old(b), At::Old(k), (rho * 1e3).round() / 1e3)?], vec![])
             }
             DrawLine => {
                 let (a, b) = (Self::place(sk, &pts[0]), Self::place(sk, &pts[1]));
@@ -405,11 +501,13 @@ impl SketchEdit {
                 }
                 (vec![sk.add(Sk::Ellipse { c, a, r })], vec![(Gauge::Dist(c, a), 2)])
             }
-            DrawSpline => {
+            DrawSpline | DrawHandles | DrawControl => {
                 let v: Vec<Id> = pts.iter().map(|s| Self::place(sk, s)).collect();
                 let closed = v.len() > 3 && v.first() == v.last();
                 let v = if closed { v[..v.len() - 1].to_vec() } else { v };
-                (vec![sk.add(Sk::Spline { p: v, closed })], vec![])
+                let flow = if self.tool == DrawControl { Flow::Control } else { Flow::Through };
+                let i = if self.tool == DrawHandles { sk.add_handles(&v.iter().map(|i| At::Old(*i)).collect::<Vec<_>>(), closed)? } else { sk.add(Sk::Spline { p: v, closed, flow }) };
+                (vec![i], vec![])
             }
             _ => return Err(Error::Pick),
         })
@@ -418,8 +516,8 @@ impl SketchEdit {
         let mut sk = self.sk.clone();
         let made = self.build(&mut sk, pts);
         let (typed, kept) = (self.typed.clone(), self.kept.clone());
-        let line = self.tool == CadCmd::DrawLine;
-        let flat = pts.last().and_then(|p| p.flat);
+        let line = self.tool == CadCmd::DrawLine && !self.bend;
+        let (flat, dir) = pts.last().map_or((None, None), |p| (p.flat, p.dir));
         let r = self.change(|s, v| {
             let (ids, dims) = made?;
             *s = sk;
@@ -427,6 +525,13 @@ impl SketchEdit {
             if let (true, Some(h)) = (line, flat) {
                 // Schon festgelegte Richtungen brauchen keine zweite Regel.
                 let _ = s.constrain(if h { Rule::Horizontal(ids[0]) } else { Rule::Vertical(ids[0]) }, v);
+            }
+            if let (true, Some((i, on))) = (line, dir) {
+                // Hinter einem Bogen heißt Verlängern: ohne Knick anschließen.
+                let r = if !on { Rule::Perpendicular(i, ids[0]) } else if s.line(i).is_some() { Rule::Parallel(i, ids[0]) } else { Rule::Tangent(i, ids[0]) };
+                if s.fits(&r) {
+                    let _ = s.constrain(r, v);
+                }
             }
             for (g, i) in dims {
                 let e = [&typed[0], &typed[1], &kept][i];
@@ -448,7 +553,7 @@ impl SketchEdit {
                     value = x.abs().into();
                 }
                 let at = s.label_spot(&g);
-                match s.constrain(Rule::Dim { gauge: g, value, driven: false, at }, v) {
+                match s.constrain(Rule::dim(g, value, at), v) {
                     Ok(_) | Err(Error::Redundant) => {}
                     Err(e) => return Err(e),
                 }
@@ -459,6 +564,10 @@ impl SketchEdit {
         self.field = 0;
         self.kept.clear();
         r
+    }
+    /// Kann der Linienzug gerade als Bogen weitergehen?
+    fn can_bend(&self) -> bool {
+        self.tool == CadCmd::DrawLine && matches!(self.pts.last(), Some(Snap { to: To::Point(q), .. }) if self.sk.ending(*q).is_some())
     }
     fn finish_spline(&mut self, closed: bool) {
         let mut p = std::mem::take(&mut self.pts);
@@ -480,7 +589,7 @@ impl SketchEdit {
             if self.pts.last().is_some_and(|p| dist2(p.p, s.p) < 1e-9) {
                 return;
             }
-            if self.tool == DrawSpline {
+            if self.soft() {
                 // Zurück am Anfang schließt sich die Kurve.
                 if self.pts.len() > 2 && dist2(self.pts[0].p, s.p) < 1e-6 {
                     self.finish_spline(true);
@@ -491,7 +600,7 @@ impl SketchEdit {
             }
             self.pts.push(s);
             if self.pts.len() < n {
-                if self.pts.len() == 2 {
+                if self.pts.len() == 2 && !matches!(self.tool, DrawConic | CircleTan2) {
                     self.kept = std::mem::take(&mut self.typed[0]);
                     self.typed = Default::default();
                     self.field = 0;
@@ -503,15 +612,19 @@ impl SketchEdit {
             let r = self.finish(&pts);
             match (r, self.tool) {
                 // Der Linienzug geht am Ende der letzten Linie weiter, bis er an etwas anschließt.
-                (Some(ids), DrawLine) if !ended => {
-                    if let Some([_, b]) = self.sk.ends(ids[0]) {
-                        self.pts = vec![Snap { p: self.sk.pt(b), to: To::Point(b), flat: None }];
+                (Some(ids), DrawLine | DrawArcOn) if !ended => {
+                    self.bend = false;
+                    let start = if let To::Point(q) = pts[0].to { q } else { 0 };
+                    if let Some([a, b]) = self.sk.ends(ids[0]) {
+                        let b = if b == start { a } else { b };
+                        self.pts = vec![Snap { p: self.sk.pt(b), to: To::Point(b), ..Default::default() }];
                     }
                 }
                 (Some(ids), DrawText) => {
                     self.tool = DrawSelect;
                     self.sel = ids;
                 }
+                (Some(_), DrawLine) => self.bend = false,
                 (None, _) => {
                     self.pts = pts;
                     self.pts.pop();
@@ -532,6 +645,7 @@ impl SketchEdit {
                 }
             }
             Round | Bevel => self.corner(hit),
+            Shift | GridCopy | RingCopy => self.plan_click(s, hit),
             Offset => {
                 if self.sel.is_empty() {
                     if let Some(c) = hit.filter(|c| self.sk.curves.contains_key(c)) {
@@ -768,11 +882,11 @@ impl SketchEdit {
         let value: Num = ((x * 1e4).round() / 1e4).into();
         let mut twice = false;
         let id = self.change(|s, v| {
-            let r = Rule::Dim { gauge: g, value: Num::from(x), driven: false, at };
+            let r = Rule::dim(g, x, at);
             match s.constrain(r, v) {
                 Err(Error::Redundant) => {
                     twice = true;
-                    s.constrain(Rule::Dim { gauge: g, value, driven: true, at }, v)
+                    s.constrain(Rule::Dim { gauge: g, value, driven: true, at, tol: None }, v)
                 }
                 x => x,
             }
@@ -826,23 +940,33 @@ impl SketchEdit {
     }
     fn snap(&self, eye: &Eye, at: Pos2, skip: &[Id], from: Option<V2>, free: bool) -> Option<Snap> {
         let p = eye.on(at, &self.frame)?;
+        if let Some(s) = self.snap_curve(eye, at, p) {
+            return Some(s);
+        }
         if free {
             return Some(Snap { p, ..Default::default() });
         }
         if let Some(i) = self.hit(eye, at, skip, false) {
             if self.sk.points.contains_key(&i) {
-                return Some(Snap { p: self.sk.pt(i), to: To::Point(i), flat: None });
+                return Some(Snap { p: self.sk.pt(i), to: To::Point(i), ..Default::default() });
+            }
+            if let Some(s) = self.crossing(eye, at, i, skip) {
+                return Some(s);
             }
             if let Some((a, b)) = self.sk.line(i) {
                 let m = lerp2(a, b, 0.5);
                 if eye.to(self.frame.at(m)).is_some_and(|q| q.distance(at) < 8.0) {
-                    return Some(Snap { p: m, to: To::Mid(i), flat: None });
+                    return Some(Snap { p: m, to: To::Mid(i), ..Default::default() });
                 }
                 let d = unit2(sub2(b, a));
-                return Some(Snap { p: add2(a, mul2(d, dot2(sub2(p, a), d))), to: To::Curve(i), flat: None });
+                return Some(Snap { p: add2(a, mul2(d, dot2(sub2(p, a), d))), to: To::Curve(i), ..Default::default() });
             }
             if let Some((c, r)) = self.sk.round(i) {
-                return Some(Snap { p: polar(c, r, angle2(sub2(p, c))), to: To::Curve(i), flat: None });
+                let w = angle2(sub2(p, c));
+                // Oben, unten, links und rechts rastet der Rand ein.
+                let q = polar(c, r, (w / math::PI * 2.0).round() * math::PI / 2.0);
+                let near = eye.to(self.frame.at(q)).is_some_and(|q| q.distance(at) < 7.0);
+                return Some(Snap { p: if near { q } else { polar(c, r, w) }, to: To::Curve(i), ..Default::default() });
             }
         }
         let px = eye.px();
@@ -859,7 +983,7 @@ impl SketchEdit {
                 (q[0], flat) = (f[0], Some(false));
             }
         }
-        Some(Snap { p: q, to: To::Free, flat })
+        Some(self.guide(px, p, Snap { p: q, flat, ..Default::default() }, skip, from))
     }
 
     pub fn hint(&self) -> String {
@@ -868,9 +992,25 @@ impl SketchEdit {
         let s = match (self.tool, n) {
             (DrawSelect, _) if self.sk.is_empty() => t("Ein Werkzeug wählen und losziehen", "Choose a tool and start drawing"),
             (DrawSelect, _) => t("Klicken wählt, Ziehen bewegt, Doppelklick auf ein Maß ändert es", "Click selects, drag moves, double-click a dimension to change it"),
-            (DrawLine | DrawSpline | DrawSlot | DrawArc | DrawRect3 | DrawCircle2 | DrawCircle3, 0) => t("Ersten Punkt klicken", "Click the first point"),
+            (DrawLine | DrawSpline | DrawHandles | DrawControl | PolygonSide | DrawConic | DrawSlot | DrawArc | DrawRect3 | DrawCircle2 | DrawCircle3, 0) => t("Ersten Punkt klicken", "Click the first point"),
+            (DrawLine, _) if self.bend => t("Ende des Bogens klicken, A wechselt zurück zur Linie", "Click the end of the arc, A switches back to a line"),
+            (DrawLine, _) if self.can_bend() => t("Nächsten Punkt klicken oder Länge tippen, A oder Ziehen vom Endpunkt macht einen Bogen", "Click the next point or type a length, A or dragging from the end point makes an arc"),
             (DrawLine, _) => t("Nächsten Punkt klicken oder Länge tippen, Esc beendet", "Click the next point or type a length, Esc ends"),
-            (DrawSpline, _) => t("Weitere Punkte klicken, Eingabetaste beendet", "Click more points, Enter ends the curve"),
+            (DrawArcOn, 0) => t("Ende einer Linie oder eines Bogens anklicken", "Click the end of a line or arc"),
+            (DrawArcOn, _) => t("Ende des Bogens klicken", "Click the end of the arc"),
+            (CircleTan2 | CircleTan3, 0) => t("Erste Linie anklicken", "Click the first line"),
+            (CircleTan2, 2) => t("Größe klicken oder Durchmesser tippen", "Click the size or type the diameter"),
+            (CircleTan2 | CircleTan3, _) => t("Nächste Linie anklicken", "Click the next line"),
+            (DrawBlend, 0) => t("Erste Kurve nahe an ihrem Ende anklicken", "Click the first curve near its end"),
+            (DrawBlend, _) => t("Zweite Kurve nahe an ihrem Ende anklicken", "Click the second curve near its end"),
+            (SlotArc, 0) => t("Mitte klicken", "Click the center"),
+            (SlotArc, 2) => t("Ende des Bogens klicken", "Click the end of the arc"),
+            (SlotArc, 3) => t("Breite klicken oder tippen", "Click or type the width"),
+            (DrawConic, 2) => t("Ecke klicken, auf die beide Enden zulaufen", "Click the corner both ends head for"),
+            (DrawConic, 3) => t("Fülle klicken oder zwischen 0 und 1 tippen", "Click the fullness or type a value from 0 to 1"),
+            (Trim, _) => t("Stück anklicken oder mit gedrückter Taste über mehrere Linien ziehen", "Click a piece or drag across several lines"),
+            (c, _) if plans(c) && self.sel.is_empty() => t("Kurven anklicken, danach die Werte einstellen.", "Click curves, then set the values."),
+            (DrawSpline | DrawHandles | DrawControl, _) if n > 0 => t("Weitere Punkte klicken, Eingabetaste beendet", "Click more points, Enter ends the curve"),
             (DrawRect, 0) => t("Erste Ecke klicken", "Click the first corner"),
             (DrawRect | DrawRectMid, 1) => t("Ecke klicken oder Breite tippen, Tab wechselt zur Höhe", "Click a corner or type the width, Tab switches to height"),
             (DrawRectMid | DrawCircle | DrawPolygon | DrawEllipse | DrawArcMid, 0) => t("Mitte klicken", "Click the center"),
@@ -879,7 +1019,7 @@ impl SketchEdit {
             (DrawRect3, 2) => t("Höhe klicken oder tippen", "Click or type the height"),
             (DrawArc, 2) => t("Punkt auf dem Bogen klicken", "Click a point on the arc"),
             (DrawArcMid, 2) => t("Ende des Bogens klicken", "Click the end of the arc"),
-            (DrawSlot | DrawArc | DrawRect3 | DrawEllipse | DrawArcMid | DrawCircle3, _) => t("Nächsten Punkt klicken oder Länge tippen", "Click the next point or type a length"),
+            (DrawSlot | DrawArc | DrawRect3 | DrawEllipse | DrawArcMid | DrawCircle3 | SlotArc | DrawConic | PolygonSide, _) => t("Nächsten Punkt klicken oder Länge tippen", "Click the next point or type a length"),
             (Dim, _) if self.sel.is_empty() => t("Linie, Kreis oder zwei Punkte anklicken", "Click a line, a circle or two points"),
             (Dim, _) => t("Platz für die Maßzahl klicken oder zweites Element wählen", "Click a spot for the dimension or pick a second element"),
             (Offset, _) if !self.sel.is_empty() => t("Seite klicken oder Abstand tippen", "Click a side or type the distance"),
@@ -911,6 +1051,8 @@ fn glyph(r: &Rule) -> Option<Icon> {
         Rule::Tangent(..) => Icon::CadTangent,
         Rule::Equal(..) => Icon::CadEqual,
         Rule::Middle(..) => Icon::CadMiddle,
+        // Gehört zur Kurve und braucht kein Zeichen.
+        Rule::Straight(..) => return None,
         Rule::Concentric(..) => Icon::CadRings,
         Rule::Collinear(..) => Icon::CadCollinear,
         Rule::Symmetric(..) => Icon::CadMirror,
@@ -1015,6 +1157,12 @@ impl App {
             }
             return true;
         }
+        if let (Event::Key { key: Key::A, pressed, modifiers, .. }, true) = (e, s.typed.iter().all(String::is_empty) && (s.bend || s.can_bend())) {
+            if !modifiers.command {
+                s.bend ^= *pressed;
+                return true;
+            }
+        }
         let n = s.fields().len();
         if n == 0 {
             return false;
@@ -1070,7 +1218,15 @@ impl App {
             if let Some(from) = ui.input(|i| i.pointer.press_origin()).filter(|p| !cube.contains(*p)) {
                 let at = eye.on(from, &s.frame).unwrap_or_default();
                 let over = s.labels.iter().rev().find(|l| l.1.contains(from)).map(|l| l.0);
-                s.drag = if s.needs() > 0 && s.tool != CadCmd::DrawSpline {
+                s.drag = if s.tool == CadCmd::Trim {
+                    s.mark(s.sk.clone());
+                    Some(Drag::Cut(at))
+                } else if s.needs() > 0 && !s.soft() {
+                    // Vom Ende der letzten Linie weggezogen entsteht ein Bogen.
+                    let end = s.pts.last().and_then(|p| eye.to(s.frame.at(p.p)));
+                    if s.can_bend() && end.is_some_and(|q| q.distance(from) < 10.0) {
+                        s.bend = true;
+                    }
                     if s.pts.is_empty() {
                         if let Some(p) = s.snap(eye, from, &[], None, free) {
                             s.click(p, None);
@@ -1126,6 +1282,15 @@ impl App {
                         s.regions = s.sk.regions();
                     }
                 }
+                Drag::Cut(last) => {
+                    let last = *last;
+                    if let Some(p) = at.filter(|p| dist2(*p, last) > eye.px() * 2.0) {
+                        if s.sk.trim_path(&[last, p]) > 0 {
+                            s.fresh();
+                        }
+                        s.drag = Some(Drag::Cut(p));
+                    }
+                }
                 Drag::Label(i, off) => {
                     if let (Some(p), Some(Rule::Dim { at, .. })) = (at, s.sk.rules.get_mut(i)) {
                         *at = add2(p, *off);
@@ -1146,6 +1311,15 @@ impl App {
                     s.fresh();
                 }
                 Some(Drag::Radius(_) | Drag::Label(..)) => s.fresh(),
+                Some(Drag::Cut(_)) => {
+                    // Nichts getroffen, nichts rückgängig zu machen.
+                    if s.undo.last() == Some(&s.sk) {
+                        s.undo.pop();
+                    }
+                    let vars = s.vars.clone();
+                    let _ = s.sk.solve(&vars);
+                    s.fresh();
+                }
                 Some(Drag::Box(a)) => {
                     if let Some(m) = mouse {
                         let r = Rect::from_two_pos(a, m);
@@ -1183,6 +1357,11 @@ impl App {
         let from = s.pts.last().map(|p| p.p);
         s.cur = mouse.filter(|_| live).and_then(|m| if picks { eye.on(m, &s.frame).map(|p| Snap { p, ..Default::default() }) } else { s.snap(eye, m, &[], from, free) });
         s.hover = mouse.filter(|_| live && s.drag.is_none() && label.is_none() && (select || picks)).and_then(|m| s.hit(eye, m, &[], axes));
+        if plans(s.tool) {
+            // Die Drehmitte darf an Punkten einrasten.
+            s.cur = mouse.filter(|_| live).and_then(|m| s.snap(eye, m, &[], None, free));
+            s.hover = s.hover.filter(|i| s.sel.is_empty() || s.sk.curves.contains_key(i));
+        }
         if matches!(s.tool, CadCmd::Trim | CadCmd::Extend | CadCmd::Break | CadCmd::Aux) {
             // Diese Werkzeuge meinen immer die Kurve, nicht ihren Endpunkt.
             let pts: Vec<Id> = s.sk.points.keys().copied().collect();
@@ -1200,7 +1379,7 @@ impl App {
                     }
                 }
                 (_, CadCmd::DrawLine) => s.reset(),
-                (_, CadCmd::DrawSpline) => s.finish_spline(false),
+                (_, CadCmd::DrawSpline | CadCmd::DrawHandles | CadCmd::DrawControl) => s.finish_spline(false),
                 (_, CadCmd::DrawSelect) => {
                     if let Some(c) = s.hit(eye, m, &[], false).filter(|c| s.sk.curves.contains_key(c)) {
                         s.sel = s.sk.chain(c);
@@ -1265,6 +1444,7 @@ impl App {
                 }
             }
         }
+        s.frames(&p, eye);
         for (i, q) in &s.sk.points {
             let Some(q) = eye.to(s.frame.at(*q)) else { continue };
             let hot = s.sel.contains(i) || s.hover == Some(*i);
@@ -1329,6 +1509,7 @@ impl App {
         ui.label(RichText::new(text).size(12.0).color(col));
         hint(ui, t("Blau ist noch beweglich. Ein Profil entsteht, wo Linien eine Fläche umschließen.", "Blue can still move. A profile appears where lines enclose an area."));
         ui.checkbox(&mut s.opt.grid, t("Am Raster fangen", "Snap to grid"));
+        ui.checkbox(&mut s.opt.guides, t("Ausrichtungslinien", "Alignment lines"));
         section(ui, s.tool.name());
         match s.tool {
             CadCmd::DrawPolygon => {
@@ -1338,6 +1519,14 @@ impl App {
                 });
                 ui.checkbox(&mut s.opt.flat, t("Maß über die Seiten statt über die Ecken", "Measure across sides instead of corners"));
             }
+            CadCmd::PolygonSide => {
+                ui.horizontal(|ui| {
+                    ui.label(t("Ecken", "Sides"));
+                    ui.add(DragValue::new(&mut s.opt.sides).range(3..=64));
+                });
+                hint(ui, s.tool.tip());
+            }
+            c if plans(c) => s.plan_ui(ui),
             CadCmd::Round | CadCmd::Bevel => {
                 super::form::num_field(ui, if s.tool == CadCmd::Round { t("Radius", "Radius") } else { t("Breite", "Width") }, &mut s.opt.size, &s.vars, "mm", &mut false);
             }
@@ -1347,7 +1536,8 @@ impl App {
             }
             _ => hint(ui, s.tool.tip()),
         }
-        if let [i] = s.sel[..] {
+        if let (&[i], false) = (&s.sel[..], plans(s.tool)) {
+            s.dim_ui(ui, i);
             if let Some(Sk::Text { text, font, size, bold, italic, angle, .. }) = s.sk.curves.get(&i).map(|c| c.shape.clone()) {
                 section(ui, t("Gewählter Text", "Selected Text"));
                 let (mut a, mut b, mut c, mut d, mut e, mut w) = (text, font, size, bold, italic, angle);
@@ -1380,6 +1570,7 @@ impl App {
                 if ui.checkbox(&mut aux, t("Hilfslinie", "Construction Line")).changed() {
                     s.toggle_aux(&[i]);
                 }
+                s.soft_ui(ui, i);
             }
         }
     }
@@ -1425,7 +1616,7 @@ impl SketchEdit {
         let mut many: std::collections::HashMap<Id, usize> = Default::default();
         for (i, r) in &self.sk.rules {
             let hot = self.sel.contains(i);
-            if let Rule::Dim { gauge, value, driven, at } = r {
+            if let Rule::Dim { gauge, value, driven, at, tol } = r {
                 let c = if hot { k.accent2 } else { k.muted };
                 let st = Stroke::new(1.0, c);
                 let line = |a: V2, b: V2| {
@@ -1444,7 +1635,7 @@ impl SketchEdit {
                 };
                 // Maße aus Formeln sind mit einem Gleichheitszeichen erkennbar.
                 let eq = if value.plain().is_none() { "= " } else { "" };
-                let mut s = format!("{eq}{sign}{}{unit}", num(v));
+                let mut s = format!("{eq}{sign}{}{unit}{}", num(v), tol_text(tol));
                 if *driven {
                     s = format!("({s})");
                 }
@@ -1501,6 +1692,11 @@ impl SketchEdit {
         if n > 0 {
             if let (Some(q), true) = (to(raw.p), raw.to != To::Free) {
                 match raw.to {
+                    To::Cross(..) => {
+                        p.circle_stroke(q, 7.0, Stroke::new(1.6, WARM));
+                        p.line_segment([q - vec2(5.0, 5.0), q + vec2(5.0, 5.0)], Stroke::new(1.6, WARM));
+                        p.line_segment([q + vec2(-5.0, 5.0), q + vec2(5.0, -5.0)], Stroke::new(1.6, WARM));
+                    }
                     To::Mid(_) => _ = p.add(Shape::closed_line(vec![q + vec2(0.0, -7.0), q + vec2(7.0, 5.0), q + vec2(-7.0, 5.0)], Stroke::new(1.6, WARM))),
                     To::Curve(_) => {
                         p.line_segment([q - vec2(5.0, 5.0), q + vec2(5.0, 5.0)], Stroke::new(1.6, WARM));
@@ -1509,12 +1705,15 @@ impl SketchEdit {
                     _ => _ = p.rect_stroke(Rect::from_center_size(q, Vec2::splat(13.0)), 0.0, Stroke::new(1.6, WARM), StrokeKind::Middle),
                 }
             }
+            if self.val(0).or(self.val(1)).is_none() {
+                self.guide_lines(p, eye, &raw);
+            }
             let mut pts = self.pts.clone();
             pts.push(c);
             if !self.pts.is_empty() || n == 1 {
                 let mut sk = self.sk.clone();
                 match self.build(&mut sk, &pts) {
-                    Ok((ids, _)) if pts.len() == n || self.tool == CadCmd::DrawSpline => show(&sk, &ids),
+                    Ok((ids, _)) if pts.len() == n || self.soft() => show(&sk, &ids),
                     _ => {
                         let l: Vec<Pos2> = pts.iter().filter_map(|s| to(s.p)).collect();
                         p.add(Shape::line(l, Stroke::new(1.2, k.accent2)));
@@ -1528,6 +1727,16 @@ impl SketchEdit {
             }
             if let (Some(h), Some(a), Some(b)) = (c.flat, self.pts.last().and_then(|a| to(a.p)), to(c.p)) {
                 icons::paint(p, Rect::from_center_size(a.lerp(b, 0.5) + vec2(12.0, 12.0), Vec2::splat(13.0)), if h { Icon::Minus } else { Icon::CadVert }, WARM);
+            }
+        }
+        if plans(self.tool) && !self.sel.is_empty() {
+            if let Ok((sk, ids)) = self.plan_try() {
+                show(&sk, &ids);
+            }
+            let o = self.plan.o.unwrap_or(if self.tool == CadCmd::RingCopy { [0.0; 2] } else { self.sk.middle(&self.sel) });
+            if let (Some(q), true) = (to(o), self.tool != CadCmd::GridCopy) {
+                p.circle_stroke(q, 6.0, Stroke::new(1.6, WARM));
+                p.circle_filled(q, 1.8, WARM);
             }
         }
         if self.tool == CadCmd::Offset && !self.sel.is_empty() {
@@ -1564,6 +1773,16 @@ impl SketchEdit {
                 (DrawRect3 | DrawSlot | DrawEllipse, _) if self.pts.len() == 2 => {
                     let h = cross2(unit2(sub2(last, self.pts[0].p)), sub2(c.p, self.pts[0].p)).abs();
                     if self.tool == DrawRect3 { h } else { h * 2.0 }
+                }
+                (CircleTan2, _) => {
+                    let l = |i: usize| if let To::Curve(c) = self.pts[i].to { self.sk.line(c) } else { None };
+                    l(0).zip(l(1)).and_then(|(a, b)| pixelflop_cad::draw::circle_lines2(a, b, c.p, None)).map_or(0.0, |x| x.1 * 2.0)
+                }
+                (SlotArc, _) if self.pts.len() == 3 => (dist2(c.p, self.pts[0].p) - dist2(self.pts[1].p, self.pts[0].p)).abs() * 2.0,
+                (DrawConic, _) if self.pts.len() == 3 => {
+                    let m = lerp2(self.pts[0].p, self.pts[1].p, 0.5);
+                    let e = sub2(self.pts[2].p, m);
+                    (dot2(sub2(c.p, m), e) / dot2(e, e).max(1e-12)).clamp(0.05, 0.95)
                 }
                 (_, 1) => angle2(d).to_degrees(),
                 _ => len2(d),

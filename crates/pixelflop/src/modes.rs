@@ -217,7 +217,7 @@ impl App {
                 a.replace_doc(uid, id, doc, name);
                 if let Some(d) = a.by_uid(uid).filter(|d| d.doc.color.mode == Mode::Multichannel) {
                     (d.target, d.show) = (Target::Channel(0), Show::Image);
-                    a.ui.tabs[2] = 1;
+                    a.show_pane(crate::dock::Pane::Channels);
                 }
             })
         });
@@ -274,7 +274,7 @@ impl App {
         });
         if let (true, None, Some(d)) = (ok, index, self.dm()) {
             (d.target, d.show) = (Target::Channel(d.doc.channels.len() - 1), Show::Image);
-            self.ui.tabs[2] = 1;
+            self.show_pane(crate::dock::Pane::Channels);
         }
     }
 }

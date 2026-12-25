@@ -555,7 +555,10 @@ impl App {
                 self.clone_off = Some(off);
                 let d = self.d()?;
                 let source = if self.opt.all_layers { Arc::new(d.comp.render(&d.doc, l.rect())) } else { l.pixels.clone() };
-                let (dx, dy) = (off[0].round() as i32, off[1].round() as i32);
+                let (source, dx, dy) = match self.clone_map(from, off) {
+                    Some(to) => (Arc::new(crate::panels::info::turned(&source, &to, l.x as f32, l.y as f32)), 0, 0),
+                    None => (source, off[0].round() as i32, off[1].round() as i32),
+                };
                 if tool == Tool::Stamp { PaintKind::Clone { source, dx, dy } } else { PaintKind::Heal { source, dx, dy } }
             }
             _ => return None,
@@ -1151,6 +1154,8 @@ impl App {
         let o = &self.opt;
         let kind = match self.tool {
             Tool::ShapeRect => ShapeKind::Rect { radius: o.radius },
+            Tool::Frame if o.frame_round => ShapeKind::Ellipse,
+            Tool::Frame => ShapeKind::Rect { radius: 0.0 },
             Tool::ShapeEllipse => ShapeKind::Ellipse,
             Tool::ShapeTriangle => ShapeKind::Triangle,
             Tool::ShapePolygon => ShapeKind::Polygon { sides: o.sides, inner: 1.0 },
@@ -1198,6 +1203,13 @@ impl App {
     fn finish_shape(&mut self, a: P, b: P, m: Modifiers) {
         let Some(s) = self.shape_spec(a, b, m) else { return };
         let name = self.tool.name();
+        if self.tool == Tool::Frame {
+            self.edit(name, |d, _| {
+                let n = d.next_name(name);
+                d.add_frame(&n, s.doc_subs()).is_some()
+            });
+            return;
+        }
         match self.opt.shape_mode {
             ShapeMode::Layer => {
                 actions::note(Step::Add { name: name.into(), kind: LayerKind::Shape(s.clone()) });
@@ -1647,7 +1659,7 @@ impl App {
             Tool::PenFree => self.act = Act::PenFree(vec![p]),
             Tool::PathSelect => self.path_press(p, map),
             Tool::Text => self.act = Act::TextBox { from: p, to: p },
-            x if x.is_shape() => self.act = Act::Shape { from: p, to: p },
+            x if x.is_shape() || x == Tool::Frame => self.act = Act::Shape { from: p, to: p },
             Tool::Zoom => self.act = Act::ZoomDrag { from: pos, at: p, zoom: self.d().and_then(|d| d.view).map_or(1.0, |v| v.zoom), moved: false },
             _ => {}
         }
@@ -2133,6 +2145,7 @@ impl App {
                 p.hline(vis.x_range(), map.scr([0.0, i as f32 * g]).y, Stroke::new(1.0, c));
             }
         }
+        let paths = self.pane_shown(crate::dock::Pane::Paths);
         let Some(d) = self.docs.get_mut(self.cur) else { return };
         let quick = d.quick;
         if self.set.guides {
@@ -2179,7 +2192,7 @@ impl App {
         }
 
         // Pfad
-        let show_path = matches!(self.tool, Tool::Pen | Tool::PenFree | Tool::PathSelect) || self.tool.is_shape() || self.ui.tabs[2] == 2;
+        let show_path = matches!(self.tool, Tool::Pen | Tool::PenFree | Tool::PathSelect) || self.tool.is_shape() || paths;
         if show_path {
             let edit = matches!(self.tool, Tool::Pen | Tool::PathSelect);
             for (si, s) in d.path_work.iter().enumerate() {
@@ -2240,7 +2253,7 @@ impl App {
                 if let Some(path) = self.shape_spec(*from, *to, m).and_then(|s| s.doc_path()) {
                     for s in subpaths(&path) {
                         let v = flat(&s);
-                        poly(&v, s.closed);
+                        poly(&v, false);
                     }
                 }
                 let r = drag_rect(*from, *to, m.shift.then_some(1.0), m.alt);
@@ -2350,6 +2363,11 @@ impl App {
                 (Act::Paint(pt), Some(o), _) => [pt.last[0] + o[0], pt.last[1] + o[1]],
                 (_, Some(o), Some(c)) if self.opt.aligned => [c[0] + o[0], c[1] + o[1]],
                 _ => src,
+            };
+            // Bei gedrehter Quelle wandert das Kreuz entsprechend.
+            let at = match self.clone_off.and_then(|o| Some((o, self.clone_map(src, o)?))) {
+                Some((o, to)) if at != src => pixelflop_core::transform::map(&to, [at[0] - o[0], at[1] - o[1]]),
+                _ => at,
             };
             let c = map.scr(at);
             for (a, b) in [(vec2(-7.0, 0.0), vec2(7.0, 0.0)), (vec2(0.0, -7.0), vec2(0.0, 7.0))] {
@@ -2491,7 +2509,7 @@ fn smooth_path(pts: &[P], tol: f32, closed: bool) -> SubPath {
     SubPath { anchors, closed, op: None }
 }
 
-/// Linienzug eines Teilpfads für die Vorschau.
+/// Linienzug eines Teilpfads für die Vorschau; geschlossene enden wieder am Anfang.
 pub fn flat(s: &SubPath) -> Vec<P> {
     let n = s.anchors.len();
     let mut v = vec![];
@@ -2505,7 +2523,7 @@ pub fn flat(s: &SubPath) -> Vec<P> {
             v.push([0, 1].map(|c| w[0] * a.p[c] + w[1] * a.hout[c] + w[2] * b.hin[c] + w[3] * b.p[c]));
         }
     }
-    if let (false, Some(l)) = (s.closed, s.anchors.last()) {
+    if let Some(l) = if s.closed { s.anchors.first() } else { s.anchors.last() } {
         v.push(l.p);
     }
     v

@@ -12,40 +12,40 @@ use crate::compose::Compositor;
 use crate::document::*;
 use std::sync::Arc;
 
-struct Rd<'a> {
-    d: &'a [u8],
-    p: usize,
+pub(super) struct Rd<'a> {
+    pub(super) d: &'a [u8],
+    pub(super) p: usize,
     /// In TIFF-Dateien kann derselbe Aufbau in umgekehrter Bytefolge vorliegen, samt Kennungen.
-    le: bool,
+    pub(super) le: bool,
 }
 impl<'a> Rd<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+    pub(super) fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let e = self.p.checked_add(n).filter(|e| *e <= self.d.len()).ok_or(Error::Damaged("PSD"))?;
         let s = &self.d[self.p..e];
         self.p = e;
         Ok(s)
     }
-    fn u8(&mut self) -> Result<u8> {
+    pub(super) fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
-    fn u16(&mut self) -> Result<u16> {
+    pub(super) fn u16(&mut self) -> Result<u16> {
         let b = self.take(2)?;
         let b = [b[0], b[1]];
         Ok(if self.le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
     }
-    fn i16(&mut self) -> Result<i16> {
+    pub(super) fn i16(&mut self) -> Result<i16> {
         Ok(self.u16()? as i16)
     }
-    fn u32(&mut self) -> Result<u32> {
+    pub(super) fn u32(&mut self) -> Result<u32> {
         let b = self.take(4)?;
         let b = [b[0], b[1], b[2], b[3]];
         Ok(if self.le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
     }
     /// Kennung aus vier Zeichen.
-    fn key(&mut self) -> Result<[u8; 4]> {
+    pub(super) fn key(&mut self) -> Result<[u8; 4]> {
         Ok(self.u32()?.to_be_bytes())
     }
-    fn i32(&mut self) -> Result<i32> {
+    pub(super) fn i32(&mut self) -> Result<i32> {
         Ok(self.u32()? as i32)
     }
     /// Längenfeld: 4 Byte in PSD, 8 Byte in PSB.
@@ -57,15 +57,15 @@ impl<'a> Rd<'a> {
             Ok(self.u32()? as usize)
         }
     }
-    fn sub(&mut self, n: usize) -> Result<Rd<'a>> {
+    pub(super) fn sub(&mut self, n: usize) -> Result<Rd<'a>> {
         Ok(Rd { d: self.take(n)?, p: 0, le: self.le })
     }
-    fn left(&self) -> usize {
+    pub(super) fn left(&self) -> usize {
         self.d.len() - self.p
     }
 }
 
-fn unpack(src: &[u8], out: &mut Vec<u8>, want: usize) {
+pub(super) fn unpack(src: &[u8], out: &mut Vec<u8>, want: usize) {
     let end = out.len() + want;
     let mut i = 0;
     while i < src.len() && out.len() < end {

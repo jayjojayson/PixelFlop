@@ -7,6 +7,7 @@
 use crate::adjust::GradientStop;
 use crate::buffer::{PixelBuf, Rgba, Tint};
 use crate::document::FillSpec;
+use crate::tile::Texture;
 use moxcms::{ColorProfile, DataColorSpace, Layout, ProfileText, RenderingIntent, Transform16BitExecutor, TransformOptions};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -379,6 +380,9 @@ pub struct Convert {
 }
 
 type Key = (u64, u64, Intent);
+/// Muster in Buntfarben und, bei CMYK, sein Schwarzanteil.
+type Split = (Arc<Texture>, Option<Arc<Texture>>);
+
 static CACHE: LazyLock<Mutex<HashMap<Key, Arc<Convert>>>> = LazyLock::new(Default::default);
 
 /// Liefert die Umrechnung und hält sie vor. Scheitert sie, bleiben die Zahlen gleich.
@@ -645,6 +649,11 @@ impl ColorSetup {
         if !self.translates() {
             return (f.clone(), None);
         }
+        if let FillSpec::Tile { image, scale } = f {
+            let (a, b) = self.split_texture(image);
+            let full = |image| FillSpec::Tile { image, scale: *scale };
+            return (full(a), b.map(full));
+        }
         let part = |black: bool| {
             let mut n = f.clone();
             n.map_colors(&|c| {
@@ -654,6 +663,34 @@ impl ColorSetup {
             n
         };
         (part(false), self.is_cmyk().then(|| part(true)))
+    }
+    /// Muster in Dokumentwerten. Das Umrechnen dauert, deshalb bleiben die letzten im Speicher.
+    fn split_texture(&self, t: &Arc<Texture>) -> Split {
+        static SEEN: Mutex<Vec<(Arc<Texture>, u64, Split)>> = Mutex::new(Vec::new());
+        let key = self.key();
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = seen.iter().find(|s| Arc::ptr_eq(&s.0, t) && s.1 == key) {
+            return s.2.clone();
+        }
+        let part = |black: bool| {
+            let mut o = (**t).clone();
+            let mut last = ([0; 4], [0; 4]);
+            for (i, p) in o.data.chunks_exact_mut(4).enumerate() {
+                let c = [p[0], p[1], p[2], p[3]];
+                if i == 0 || c != last.0 {
+                    let t = self.tint(c);
+                    last = (c, if black { t.black() } else { t.px }.map(|v| (v + 0.5) as u8));
+                }
+                p.copy_from_slice(&last.1);
+            }
+            Arc::new(o)
+        };
+        let s = (part(false), self.is_cmyk().then(|| part(true)));
+        if seen.len() > 7 {
+            seen.remove(0);
+        }
+        seen.push((t.clone(), key, s.clone()));
+        s
     }
     /// Druckanteile einer Farbe in Prozent, für die CMYK-Regler.
     pub fn cmyk_of(&self, c: [u8; 3]) -> [f32; 4] {

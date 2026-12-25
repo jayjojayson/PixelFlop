@@ -42,6 +42,73 @@ pub struct Tile {
     pub name: String,
     pub map: Arc<Mask>,
 }
+/// Farbiges, nahtlos kachelbares Bild. Die Farben gelten wie alle Farben in Beschreibungen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Texture {
+    pub name: String,
+    pub w: u32,
+    pub h: u32,
+    /// RGBA, 8 Bit.
+    pub data: Vec<u8>,
+}
+/// Größte Kantenlänge eines Musters.
+pub const MAX_TEXTURE: u32 = 4096;
+impl Texture {
+    pub fn new(name: &str, p: &PixelBuf) -> Option<Arc<Texture>> {
+        let ok = p.w > 0 && p.h > 0 && p.w <= MAX_TEXTURE && p.h <= MAX_TEXTURE;
+        ok.then(|| Arc::new(Texture { name: name.into(), w: p.w, h: p.h, data: p.data.clone() }))
+    }
+    pub fn to_pixels(&self) -> PixelBuf {
+        PixelBuf::of(self.w, self.h, self.data.clone())
+    }
+    /// Farbe an einer Stelle der endlos gekachelten Fläche, 0 bis 1.
+    #[inline]
+    pub fn at(&self, x: i32, y: i32, scale: f32) -> [f32; 4] {
+        let px = |x: i32, y: i32| {
+            let i = (y.rem_euclid(self.h as i32) as usize * self.w as usize + x.rem_euclid(self.w as i32) as usize) * 4;
+            [0, 1, 2, 3].map(|c| self.data[i + c] as f32 / 255.0)
+        };
+        if (scale - 1.0).abs() < 1e-4 {
+            return px(x, y);
+        }
+        let (u, v) = ((x as f32 + 0.5) / scale - 0.5, (y as f32 + 0.5) / scale - 0.5);
+        let (i, j) = (u.floor(), v.floor());
+        let (a, b) = (u - i, v - j);
+        let mut o = [0.0; 4];
+        for (dx, dy, k) in [(0, 0, (1.0 - a) * (1.0 - b)), (1, 0, a * (1.0 - b)), (0, 1, (1.0 - a) * b), (1, 1, a * b)] {
+            let c = px(i as i32 + dx, j as i32 + dy);
+            (0..3).for_each(|n| o[n] += c[n] * c[3] * k);
+            o[3] += c[3] * k;
+        }
+        if o[3] > 0.0 {
+            (0..3).for_each(|n| o[n] /= o[3]);
+        }
+        o
+    }
+}
+impl Serialize for Texture {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+        let z = e.write_all(&self.data).and_then(|()| e.finish()).map_err(serde::ser::Error::custom)?;
+        Plain { name: self.name.clone(), w: self.w, h: self.h, data: to_base64(&z) }.serialize(s)
+    }
+}
+impl<'de> Deserialize<'de> for Texture {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bad = || serde::de::Error::custom("texture");
+        let p = Plain::deserialize(d)?;
+        if p.w == 0 || p.h == 0 || p.w > MAX_TEXTURE || p.h > MAX_TEXTURE {
+            return Err(bad());
+        }
+        let n = p.w as usize * p.h as usize * 4;
+        let mut data = vec![];
+        ZlibDecoder::new(&*from_base64(&p.data).ok_or_else(bad)?).take(n as u64 + 1).read_to_end(&mut data).map_err(|_| bad())?;
+        if data.len() != n {
+            return Err(bad());
+        }
+        Ok(Texture { name: p.name, w: p.w, h: p.h, data })
+    }
+}
 /// Größte Kantenlänge einer Pinselspitze.
 pub const MAX_TIP: u32 = 1024;
 
@@ -87,15 +154,19 @@ impl Tile {
                 m.set(x, y, ((255.0 - lumaf(p)).clamp(0.0, 255.0) * p[3] / 255.0 * s + 0.5) as u8);
             }
         }
+        Tile::from_mask(name, m)
+    }
+    /// Pinselspitze aus einem fertigen Graubild, auf den Inhalt beschnitten.
+    pub fn from_mask(name: &str, m: Mask) -> Option<Tile> {
         let b = m.bounds();
-        if b.is_empty() {
-            return None;
-        }
-        let mut m = m.crop(b, 0);
+        if b.is_empty() { None } else { Tile::from_grey(name, m.crop(b, 0)) }
+    }
+    /// Graubild, wie es ist, höchstens verkleinert.
+    pub fn from_grey(name: &str, mut m: Mask) -> Option<Tile> {
         while m.w > MAX_TIP || m.h > MAX_TIP {
             m = halve(&m);
         }
-        Some(Tile { name: name.into(), map: Arc::new(m) })
+        (m.w > 0 && m.h > 0).then(|| Tile { name: name.into(), map: Arc::new(m) })
     }
     /// Verkleinerungen auf je die halbe Größe, die größte zuerst.
     pub fn levels(&self) -> Vec<Arc<Mask>> {

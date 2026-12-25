@@ -24,7 +24,7 @@ use std::sync::Arc;
 macro_rules! extras {
     ($($name:ident, $records:literal, $de:literal, $en:literal;)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Extra { $($name,)* CompApply(usize), CompUpdate(usize), CompDelete(usize) }
+        pub enum Extra { $($name,)* CompApply(usize), CompUpdate(usize), CompDelete(usize), Stack(usize), Pane(usize), Workspace(usize), WorkspaceDelete(usize) }
         impl Extra {
             pub const ALL: &'static [Extra] = &[$(Extra::$name),*];
             pub fn name(self) -> &'static str {
@@ -33,10 +33,17 @@ macro_rules! extras {
                     Extra::CompApply(_) => t("Ebenenkomposition anwenden", "Apply Layer Comp"),
                     Extra::CompUpdate(_) => t("Ebenenkomposition aktualisieren", "Update Layer Comp"),
                     Extra::CompDelete(_) => t("Ebenenkomposition löschen", "Delete Layer Comp"),
+                    Extra::Pane(i) => crate::dock::Pane::ALL.get(i).map_or("", |x| x.name()),
+                    Extra::Workspace(i) => crate::dock::workspaces().get(i).copied().unwrap_or(t("Eigener Arbeitsbereich", "Custom Workspace")),
+                    Extra::WorkspaceDelete(_) => t("Arbeitsbereich löschen", "Delete Workspace"),
+                    Extra::Stack(i) => match i.checked_sub(1).and_then(|i| pixelflop_core::smart::StackMode::ALL.get(i)) {
+                        Some(m) => crate::lang::loc(m.name(de())),
+                        None => t("Nicht verrechnen", "Do Not Combine"),
+                    },
                 }
             }
             /// Wirkt sofort auf das Bild und kann in Aktionen stehen.
-            pub fn records(self) -> bool { match self { $(Extra::$name => $records,)* _ => false } }
+            pub fn records(self) -> bool { match self { $(Extra::$name => $records,)* Extra::Stack(_) => true, _ => false } }
         }
     };
 }
@@ -125,6 +132,22 @@ extras! {
     NewModel, false, "Neues 3D-Modell", "New 3D Model";
     ToRelief, false, "Als 3D-Relief", "As 3D Relief";
     ToCanvas, false, "Als Vorlage im 3D-Bereich", "As Reference in the 3D Area";
+    PlaceLinked, false, "Verknüpft platzieren …", "Place Linked…";
+    LoadStack, false, "Dateien als Ebenen laden …", "Load Files as Layers…";
+    Package, false, "Als Paket sichern …", "Save as Package…";
+    SmartEdit, false, "Inhalt bearbeiten", "Edit Contents";
+    SmartReplace, false, "Inhalt ersetzen …", "Replace Contents…";
+    SmartExport, false, "Inhalt exportieren …", "Export Contents…";
+    SmartRelink, false, "Mit Datei verknüpfen …", "Link to File…";
+    SmartEmbed, true, "Einbetten", "Embed";
+    LinksUpdate, false, "Verknüpfungen aktualisieren", "Update Links";
+    FrameFrom, true, "Rahmen aus Ebene", "Frame from Layer";
+    FramePlace, false, "Bild in Rahmen einsetzen …", "Place Image in Frame…";
+    FrameCover, true, "Rahmen ausfüllen", "Fill Frame";
+    FrameContain, true, "Ganz im Rahmen zeigen", "Fit in Frame";
+    WorkspaceSave, false, "Arbeitsbereich sichern …", "Save Workspace…";
+    Customize, false, "Oberfläche anpassen …", "Customize Interface…";
+    LoadPresets, false, "Vorgaben laden …", "Load Presets…";
     MakeImage, false, "Bild erzeugen …", "Generate Image…";
     MakeFill, false, "Auswahl mit Beschreibung füllen …", "Fill Selection from Description…";
     MakeChange, false, "Bild nach Beschreibung ändern …", "Change Image from Description…";
@@ -150,11 +173,11 @@ impl Extra {
     }
     /// Lässt laufende Modi in Ruhe.
     pub fn quiet(self) -> bool {
-        matches!(self, Extra::FitLayer | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling)
+        matches!(self, Extra::FitLayer | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::NewModel | Extra::MakeImage | Extra::Panorama | Extra::Hdr)
+        matches!(self, Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -179,6 +202,9 @@ pub enum Ask {
     /// Fehlende Schriften mit ihrem Ersatz.
     Fonts(Vec<(String, String)>),
     KeepShape { name: String, path: Vec<pixelflop_core::shape::SubPath> },
+    /// Name und Gruppe einer Vorgabe; ohne Platz geht es um die ganze Gruppe `was`.
+    Preset { kind: crate::library::Kind, index: Option<usize>, name: String, group: String, was: String },
+    Workspace { name: String },
 }
 impl Ask {
     pub fn title(&self) -> &'static str {
@@ -192,6 +218,9 @@ impl Ask {
             Ask::Photo(p) => p.title(),
             Ask::Fonts(_) => t("Fehlende Schriften", "Missing Fonts"),
             Ask::KeepShape { .. } => t("Eigene Form speichern", "Save Custom Shape"),
+            Ask::Preset { index: Some(_), .. } => t("Vorgabe umbenennen", "Rename Preset"),
+            Ask::Preset { .. } => t("Gruppe umbenennen", "Rename Group"),
+            Ask::Workspace { .. } => t("Arbeitsbereich sichern", "Save Workspace"),
         }
     }
 }
@@ -215,6 +244,22 @@ impl App {
         let ask = |a: Ask| Some(Dialog::Ask(a));
         match x {
             Extra::NewModel => self.cad_new(),
+            Extra::Pane(i) => {
+                if let Some(x) = crate::dock::Pane::ALL.get(i) {
+                    self.toggle_pane(*x);
+                }
+            }
+            Extra::Workspace(i) => self.use_workspace(i),
+            Extra::WorkspaceSave => self.dialog = Some(Dialog::Ask(Ask::Workspace { name: format!("{} {}", t("Arbeitsbereich", "Workspace"), self.set.workspaces.len() + 1) })),
+            Extra::WorkspaceDelete(i) => {
+                if i < self.set.workspaces.len() {
+                    let w = self.set.workspaces.remove(i);
+                    self.set.save();
+                    self.toast(format!("„{}“ {}", w.0, t("ist gelöscht.", "has been deleted.")));
+                }
+            }
+            Extra::Customize => self.customize(0),
+            Extra::LoadPresets => self.load_presets(),
             Extra::ToRelief | Extra::ToCanvas => {
                 let Some(d) = self.d() else { return };
                 let (b, title) = (d.comp.output(&d.doc).0, stem(&d.title));
@@ -462,7 +507,7 @@ impl App {
                     d.snap_seq += 1;
                     d.snaps.push((format!("{} {}", t("Schnappschuss", "Snapshot"), d.snap_seq), d.doc.clone()));
                 }
-                self.ui.tabs[2] = 3;
+                self.show_pane(crate::dock::Pane::History);
             }
             Extra::AllLayers => self.pick_layers(|d| d.layers.iter().map(|l| l.id).collect()),
             Extra::Linked => self.pick_layers(|d| {
@@ -550,7 +595,7 @@ impl App {
                     (Some(s), Some(d)) => {
                         d.leave_path();
                         d.path_work = s;
-                        self.ui.tabs[2] = 2;
+                        self.show_pane(crate::dock::Pane::Paths);
                         self.set_tool(crate::tools::Tool::PathSelect);
                     }
                     _ => self.toast(t("Dafür zuerst eine Textebene auswählen.", "Select a type layer first.")),
@@ -584,6 +629,8 @@ impl App {
             Extra::Develop | Extra::Gallery | Extra::Carve | Extra::Puppet | Extra::PerspWarp | Extra::Vanish | Extra::AutoAlign | Extra::AutoBlend | Extra::Panorama | Extra::Hdr | Extra::ApplyImage | Extra::Calculations | Extra::SplitScans | Extra::Sky
             | Extra::Focus | Extra::Hair => self.photo_cmd(x),
             Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::OnPath | Extra::InShape | Extra::Unflow | Extra::ToPoint | Extra::ToBox | Extra::FixFonts | Extra::SelShape | Extra::KeepShape | Extra::CopyCss | Extra::CopySvg => self.type_cmd(x),
+            Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartEdit | Extra::SmartReplace | Extra::SmartExport | Extra::SmartRelink | Extra::SmartEmbed | Extra::LinksUpdate | Extra::FrameFrom | Extra::FramePlace | Extra::FrameCover | Extra::FrameContain
+            | Extra::Stack(_) => self.smart_cmd(x),
             Extra::MakeImage => self.ask_make(crate::generate::Mode::New),
             Extra::MakeFill => self.ask_make(crate::generate::Mode::Fill),
             Extra::MakeChange => self.ask_make(crate::generate::Mode::Change),
@@ -649,6 +696,14 @@ impl App {
                 }
             }
             Ask::KeepShape { name, .. } => field(ui, t("Name", "Name"), |ui| _ = ui.add(TextEdit::singleline(name).desired_width(170.0))),
+            Ask::Preset { kind, index, name, group, .. } => {
+                let known = self.preset_groups(*kind);
+                crate::library::preset_fields(ui, name, group, index.is_none(), &known);
+            }
+            Ask::Workspace { name } => {
+                field(ui, t("Name", "Name"), |ui| _ = ui.add(TextEdit::singleline(name).desired_width(170.0)));
+                return footer(ui, "OK", !name.trim().is_empty());
+            }
             Ask::Comp { name } => {
                 field(ui, t("Name", "Name"), |ui| _ = ui.add(TextEdit::singleline(name).desired_width(170.0)));
                 hint(ui, t("Merkt sich Sichtbarkeit, Deckkraft, Mischmodus und Stil aller Ebenen.", "Remembers visibility, opacity, blend mode and style of all layers."));
@@ -664,6 +719,8 @@ impl App {
             Ask::Photo(p) => self.photo_ask_done(p),
             Ask::Fonts(list) => self.swap_fonts(&list),
             Ask::KeepShape { name, path } => self.keep_shape(name, path),
+            Ask::Preset { kind, index, name, group, was } => self.preset_rename(kind, index, &name, &group, &was),
+            Ask::Workspace { name } => self.save_workspace(&name),
             Ask::Fade { opacity, blend } => {
                 let Some(old) = self.d().and_then(|d| d.hist.pos.checked_sub(1).map(|p| d.hist.entries[p].doc.clone())) else { return };
                 self.edit_pixels(title, |d, _| d.fade(&old, opacity / 100.0, blend));

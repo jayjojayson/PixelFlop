@@ -388,12 +388,16 @@ impl TextSpec {
         self.set_look(l);
         self.spans.iter_mut().for_each(|s| f(&mut s.look));
     }
-    /// Verwendete Schriften, die auf diesem Rechner fehlen.
-    pub fn missing(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.segments().into_iter().map(|s| s.look.family).filter(|f| !installed(f)).collect();
+    /// Verwendete Schriften.
+    pub fn families(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.segments().into_iter().map(|s| s.look.family).collect();
         v.sort();
         v.dedup();
         v
+    }
+    /// Verwendete Schriften, die auf diesem Rechner fehlen.
+    pub fn missing(&self) -> Vec<String> {
+        self.families().into_iter().filter(|f| !installed(f)).collect()
     }
     pub fn swap_family(&mut self, from: &str, to: &str) {
         self.looks_mut(&mut |l| {

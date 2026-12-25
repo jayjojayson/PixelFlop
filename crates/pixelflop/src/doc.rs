@@ -263,6 +263,8 @@ pub struct Doc {
     pub doc: Document,
     pub hist: History,
     pub path: Option<PathBuf>,
+    /// Dokument und Ebene, deren Smartobjekt-Inhalt hier bearbeitet wird.
+    pub parent: Option<(u64, LayerId)>,
     pub title: String,
     /// Kennung des zuletzt gespeicherten Protokollschritts.
     pub saved: Option<u64>,
@@ -315,6 +317,7 @@ impl Doc {
             doc,
             hist,
             path,
+            parent: None,
             title,
             saved,
             autosaved: 0,

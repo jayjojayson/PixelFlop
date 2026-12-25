@@ -103,6 +103,28 @@ Die Rechtschreibprüfung nutzt Hunspell-Wörterbücher, die auf dem Rechner lieg
 | Verbindung zum Bild | Bild als Relief oder Vorlage, Ansicht als Bild |
 | Automatisierung | 15 Werkzeuge für Assistent, MCP und Skripte, Umwandeln und Auskunft auf der Kommandozeile |
 
+### Seit 0.2.5: Bildbearbeitung
+
+| Bereich | Umfang |
+|---|---|
+| Smartobjekte | Inhalt bearbeiten, ersetzen und exportieren, mit Dateien verknüpfen, Paket mit allen Dateien, elf Stapelmodi |
+| Rahmen | Rechteckig, rund oder aus Text und Formen; Bild ausfüllen oder ganz zeigen |
+| Paneele | 19, frei anzuordnen: rechts, links oder schwebend; Arbeitsbereiche sichern |
+| Vorgaben | Pinsel, Formen, Verläufe, Stile, Muster, Farbfelder und Werkzeuge in Gruppen, mit Suche, als `.pfset` sichern |
+| Fremde Vorgaben | ABR, GRD, PAT, ASL, CSH, ACO, ASE, ACT, GPL, GBR, GIH, VBR, GGR lesen; ASE, ACO und GPL schreiben |
+| Anpassen | Tastenkürzel, Menüs und Werkzeugleiste |
+| Ebenen | Suchen und filtern nach Art, Name und Farbmarkierung |
+| Kopierquelle | Fünf Plätze, Drehung und Skalierung der Kopie |
+
+### Seit 0.2.5: 3D-Zeichnen
+
+| Bereich | Umfang |
+|---|---|
+| Skizze | Weitere Bögen, Kreise und Kurven, Stutzen durch Ziehen, Ausrichtungslinien, Muster, Verschieben, Drehen, Skalieren |
+| Maße | Toleranzen, Anzeigemaße, Parameter jederzeit änderbar |
+| Körper | Dünne Wand, Rippe und Steg, Teilen mit Passstiften, Teilebibliothek |
+| Druck | Ausrichtung vorschlagen, Übergabe an ein Druckprogramm |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
@@ -126,6 +148,7 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 - 3D: STL und 3MF sind durch Zurücklesen geprüft, noch nicht mit einem echten Druck oder allen Druckprogrammen.
 
 - PDN lässt sich nur lesen, nicht schreiben.
+- Fremde Vorgabedateien sind mit selbst erzeugten Dateien nach den öffentlichen Formatbeschreibungen geprüft, noch nicht mit vielen echten Sammlungen. Sehr alte Verlaufsdateien (GRD vor Version 5) gehen nicht.
 - Einstellungsebenen stehen in PSD-Dateien nur im zusammengerechneten Bild.
 - OpenRaster, XCF, Krita und PDN sind nicht mit den Ursprungsprogrammen gegengeprüft.
 - Die RAW-Entwicklung ist mit einer selbst erzeugten DNG-Datei geprüft, noch nicht mit Dateien verschiedener Kameras.

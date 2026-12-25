@@ -12,12 +12,12 @@ use std::collections::HashMap;
 
 macro_rules! tools {
     ($($name:ident, $icon:ident, $key:literal, $de:literal, $en:literal, $tip_de:literal, $tip_en:literal;)*) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
         pub enum Tool { $($name),* }
         impl Tool {
             pub const ALL: &'static [Tool] = &[$(Tool::$name),*];
             pub fn icon(self) -> Icon { match self { $(Tool::$name => Icon::$icon),* } }
-            pub fn key(self) -> &'static str { match self { $(Tool::$name => $key),* } }
+            pub fn key(self) -> &'static str { crate::custom::own_tool_key(self).unwrap_or(match self { $(Tool::$name => $key),* }) }
             pub fn name(self) -> &'static str { match self { $(Tool::$name => t($de, $en)),* } }
             /// Kurze Bedienhilfe für die Statusleiste.
             pub fn tip(self) -> &'static str { match self { $(Tool::$name => t($tip_de, $tip_en)),* } }
@@ -28,6 +28,7 @@ macro_rules! tools {
 tools! {
     Move, Move, "V", "Verschieben", "Move", "Ziehen verschiebt, Alt kopiert, Umschalt hält die Achse, Pfeiltasten rücken pixelweise", "Drag to move, Alt copies, Shift constrains, arrow keys nudge";
     Artboard, Artboard, "V", "Zeichenfläche", "Artboard", "Ziehen legt eine Zeichenfläche an, Griffe ändern sie, Ziehen in der Mitte verschiebt sie", "Drag to create an artboard, use the handles to resize, drag inside to move";
+    Frame, Frame, "K", "Rahmen", "Frame", "Ziehen legt einen Rahmen an, in den ein Bild kommt; Umschalt: gleiche Seiten, Alt: aus der Mitte", "Drag to create a frame that holds an image; Shift: equal sides, Alt: from center";
     MarqueeRect, MarqueeRect, "M", "Auswahlrechteck", "Rectangular Marquee", "Umschalt addiert, Alt zieht ab, während des Ziehens: Quadrat und Mittelpunkt", "Shift adds, Alt subtracts; while dragging: square and center";
     MarqueeEllipse, MarqueeEllipse, "M", "Auswahlellipse", "Elliptical Marquee", "Umschalt addiert, Alt zieht ab, während des Ziehens: Kreis und Mittelpunkt", "Shift adds, Alt subtracts; while dragging: circle and center";
     MarqueeRow, MarqueeRow, "", "Einzelne Zeile", "Single Row Marquee", "Klick wählt eine Pixelzeile", "Click selects one pixel row";
@@ -91,7 +92,7 @@ tools! {
 pub const GROUPS: &[&[Tool]] = {
     use Tool::*;
     &[
-        &[Move, Artboard],
+        &[Move, Artboard, Frame],
         &[MarqueeRect, MarqueeEllipse, MarqueeRow, MarqueeCol],
         &[Lasso, LassoPoly, LassoMagnet],
         &[QuickSelect, ObjectSelect, Wand],
@@ -139,19 +140,21 @@ impl Tool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MarqueeStyle {
     Free,
     Ratio,
     Fixed,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ShapeMode {
     Layer,
     Path,
     Pixels,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ToolOpts {
     brushes: HashMap<Tool, Brush>,
     pub combine: Combine,
@@ -210,6 +213,9 @@ pub struct ToolOpts {
     /// Zielgröße beim perspektivischen Freistellen, 0 ist automatisch.
     pub persp_size: [f32; 2],
     pub board_color: Option<[u8; 4]>,
+    /// Neue Rahmen sind Ellipsen.
+    pub frame_round: bool,
+    #[serde(skip, default = "png")]
     pub area_format: Format,
     /// Verrechnung neuer Formen und Pfade mit dem Bestehenden.
     pub path_op: Option<BoolOp>,
@@ -217,6 +223,13 @@ pub struct ToolOpts {
     pub correct: usize,
     /// Stempel und Reparaturpinsel folgen der Fläche aus „Fluchtpunkt“.
     pub in_plane: bool,
+    /// Drehung in Grad und Größe der Kopie gegenüber ihrer Quelle.
+    pub clone_turn: f32,
+    pub clone_scale: f32,
+}
+
+fn png() -> Format {
+    Format::Png
 }
 
 impl Default for ToolOpts {
@@ -291,10 +304,13 @@ impl Default for ToolOpts {
             symmetry: Symmetry::Off,
             persp_size: [0.0; 2],
             board_color: Some([255; 4]),
+            frame_round: false,
             area_format: Format::Png,
             path_op: None,
             correct: 0,
             in_plane: false,
+            clone_turn: 0.0,
+            clone_scale: 1.0,
         }
     }
 }
@@ -315,6 +331,8 @@ pub struct PaintSet {
     pub liquify: Liquify,
     pub symmetry: Symmetry,
     pub correct: usize,
+    pub clone_turn: f32,
+    pub clone_scale: f32,
 }
 impl Default for PaintSet {
     fn default() -> Self {
@@ -337,12 +355,15 @@ impl ToolOpts {
             liquify: self.liquify,
             symmetry: self.symmetry,
             correct: self.correct,
+            clone_turn: self.clone_turn,
+            clone_scale: self.clone_scale,
         }
     }
     pub fn use_paint_set(&mut self, s: &PaintSet) {
         (self.tone, self.saturate, self.aligned, self.all_layers, self.pattern) = (s.tone, s.saturate, s.aligned, s.all_layers, s.pattern);
         (self.mixer, self.bg_tolerance, self.bg_sample, self.bg_contiguous, self.bg_protect) = (s.mixer, s.bg_tolerance, s.bg_sample, s.bg_contiguous, s.bg_protect);
         (self.liquify, self.symmetry, self.correct) = (s.liquify, s.symmetry, s.correct);
+        (self.clone_turn, self.clone_scale) = (s.clone_turn, s.clone_scale);
     }
     pub fn brush(&self, t: Tool) -> Brush {
         self.brushes.get(&t).cloned().unwrap_or_default()

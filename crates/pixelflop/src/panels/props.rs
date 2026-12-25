@@ -16,6 +16,7 @@ use pixelflop_core::document::{FillSpec, LayerId, LayerKind, LayerStyle};
 use pixelflop_core::filters;
 use pixelflop_core::shape::{ShapeKind, ShapeSpec};
 use pixelflop_core::text::{self, TextSpec};
+use pixelflop_core::tile;
 use std::sync::Arc;
 
 /// Füllung bearbeiten: Farbe, Verlauf oder Muster.
@@ -25,13 +26,21 @@ pub fn fill_ui(ui: &mut Ui, f: &mut FillSpec) -> bool {
         FillSpec::Solid(_) => 0,
         FillSpec::Gradient { .. } => 1,
         FillSpec::Pattern { .. } => 2,
+        FillSpec::Tile { .. } => 3,
     };
     let mut k = kind;
-    if choice(ui, "fill-kind", &mut k, &[(0, t("Farbe", "Color")), (1, t("Verlauf", "Gradient")), (2, t("Muster", "Pattern"))], 110.0) && k != kind {
+    if choice(ui, "fill-kind", &mut k, &[(0, t("Farbe", "Color")), (1, t("Verlauf", "Gradient")), (2, t("Muster", "Pattern")), (3, t("Bildmuster", "Image Pattern"))], 110.0) && k != kind {
         let c = if let FillSpec::Solid(c) = f { *c } else { [79, 140, 255, 255] };
         *f = match k {
             0 => FillSpec::Solid(c),
             1 => LayerStyle::default().gradient.fill,
+            3 => {
+                let p = &tile::patterns()[0];
+                match tile::Texture::new(t(p.0, p.1), &p.2) {
+                    Some(image) => FillSpec::Tile { image, scale: 100.0 },
+                    None => return false,
+                }
+            }
             _ => FillSpec::Pattern { kind: 0, a: c, b: [255; 4], size: 24.0 },
         };
         ch = true;
@@ -39,14 +48,10 @@ pub fn fill_ui(ui: &mut Ui, f: &mut FillSpec) -> bool {
     match f {
         FillSpec::Solid(c) => ch |= super::color::picker(ui, c, 90.0, true),
         FillSpec::Gradient { gradient: g, angle, scale } => {
-            ui.horizontal_wrapped(|ui| {
-                for (n, s) in crate::tools::gradient_presets() {
-                    if gradient_bar(ui, &s, vec2(36.0, 18.0), n).clicked() {
-                        g.stops = s;
-                        ch = true;
-                    }
-                }
-            });
+            if let Some(s) = crate::library::gradient_row(ui, vec2(36.0, 18.0)) {
+                g.stops = s;
+                ch = true;
+            }
             ch |= gradient_editor(ui, &mut g.stops);
             ch |= choice(ui, "fill-gradient", &mut g.kind, &gradient_kinds(), 110.0);
             ch |= slider(ui, t("Winkel", "Angle"), angle, -180.0..=180.0, "°").changed();
@@ -63,6 +68,13 @@ pub fn fill_ui(ui: &mut Ui, f: &mut FillSpec) -> bool {
                 ch |= color_button(ui, b, true, t("Farbe 2", "Color 2"));
             });
             ch |= slider(ui, t("Größe", "Size"), size, 2.0..=300.0, "px").changed();
+        }
+        FillSpec::Tile { image, scale } => {
+            if let Some(x) = crate::library::pattern_row(ui, Some(image)) {
+                *image = x;
+                ch = true;
+            }
+            ch |= slider_log(ui, t("Skalierung", "Scale"), scale, 5.0..=1000.0, "%").changed();
         }
     }
     ch
@@ -222,6 +234,7 @@ impl App {
             return;
         };
         let (id, name, kind) = (l.id, l.name.clone(), l.kind.clone());
+        let framed = l.frame;
         let has_mask = l.mask.is_some();
         let on_mask = d.target == Target::Mask && has_mask;
         let bounds = l.content_bounds();
@@ -281,6 +294,7 @@ impl App {
             }
             LayerKind::Smart(mut s) => {
                 hint(ui, &format!("{} {} × {} px", t("Smartobjekt, Original", "Smart object, original"), s.source.w, s.source.h));
+                self.smart_props(ui);
                 let mut ch = false;
                 let mut del = None;
                 if s.filters.is_empty() {
@@ -311,6 +325,7 @@ impl App {
                     });
                 }
             }
+            LayerKind::Group { .. } if framed => self.frame_props(ui),
             LayerKind::Raster | LayerKind::Group { .. } => {}
         }
         if on_mask {

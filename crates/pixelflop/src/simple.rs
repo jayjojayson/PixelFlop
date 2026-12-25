@@ -7,7 +7,7 @@ use crate::commands::{Cmd, menu_item};
 use crate::lang::{Lang, t};
 use crate::more::Extra;
 use crate::theme::Theme;
-use crate::tools::{GROUPS, Tool};
+use crate::tools::Tool;
 use crate::widgets::primary;
 use eframe::egui::*;
 
@@ -43,9 +43,9 @@ impl App {
     pub fn shows(&self, c: Cmd) -> bool {
         !self.set.simple || self.m().is_some() || matches!(c, Cmd::Recent(_) | Cmd::SetTheme(_) | Cmd::FollowSystem | Cmd::Language(_) | Cmd::HidePanels) || menus().iter().any(|m| m.1.contains(&Some(c)))
     }
-    /// Sichtbare Werkzeuge einer Gruppe.
-    pub fn group_tools(&self, i: usize) -> Vec<Tool> {
-        GROUPS[i].iter().copied().filter(|x| self.shows_tool(*x)).collect()
+    /// Sichtbare Werkzeuge jeder Gruppe.
+    pub fn tool_groups(&self) -> Vec<Vec<Tool>> {
+        self.toolbar().into_iter().map(|g| g.into_iter().filter(|x| self.shows_tool(*x)).collect()).collect()
     }
     pub fn shows_tool(&self, x: Tool) -> bool {
         !self.set.simple || TOOLS.contains(&x)
@@ -58,7 +58,7 @@ impl App {
             }
             // Gemerkte Werkzeuge, die es hier nicht gibt, machen Platz.
             self.group.retain(|_, x| TOOLS.contains(x));
-            self.ui.tabs = [0, 0, 0];
+            self.docks.simple = None;
         }
         self.set.save();
     }
@@ -69,7 +69,7 @@ impl App {
                 ui.set_min_width(220.0);
                 for c in list {
                     match c {
-                        None => _ = ui.separator(),
+                        None => crate::custom::line(ui),
                         Some(c) => menu_item(ui, c, self.label(c), has, mark(c, self), go),
                     }
                     if c == Some(Cmd::Open) && !self.set.recent.is_empty() {

@@ -192,6 +192,7 @@ pub fn fill_color(f: &FillSpec, x: i32, y: i32, area: IRect) -> [f32; 4] {
             };
             (if on { b } else { a }).map(|v| v as f32 / 255.0)
         }
+        FillSpec::Tile { image, scale } => image.at(x, y, (scale / 100.0).max(0.01)),
     }
 }
 

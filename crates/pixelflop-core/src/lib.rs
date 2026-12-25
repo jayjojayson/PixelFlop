@@ -21,6 +21,7 @@ pub mod scans;
 pub mod segment;
 pub mod selection;
 pub mod shape;
+pub mod smart;
 pub mod stitch;
 pub mod style;
 pub mod text;

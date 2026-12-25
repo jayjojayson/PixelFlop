@@ -218,6 +218,10 @@ impl App {
         if self.cad_open(&p) {
             return;
         }
+        if pixelflop_core::io::presets::EXT.contains(&io::extension(&p).as_str()) {
+            self.import_presets(p);
+            return;
+        }
         if let Some(i) = self.docs.iter().position(|d| d.path.as_ref() == Some(&p)) {
             self.set_space(false);
             self.finish_modes();
@@ -264,52 +268,14 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    pub fn place_dialog(&mut self) {
-        let Some(p) = self.picker().set_title(t("Bild platzieren", "Place Image")).add_filter(t("Alle Bildformate", "All image formats"), io::OPEN_EXT).pick_file() else { return };
-        let uid = self.d().map(|d| d.uid);
-        self.spawn(t("Platziere Bild", "Placing image"), move || {
-            let r = io::open(&p).map(|o| {
-                let c = pixelflop_core::compose::Compositor::default();
-                {
-                    let (p, color) = c.output(&o.doc);
-                    (p, color.profile())
-                }
-            });
-            Box::new(move |a: &mut App| {
-                let (buf, profile) = match r {
-                    Ok(b) => b,
-                    Err(e) => return a.error(msg(e.message(de()))),
-                };
-                if a.d().map(|d| d.uid) != uid {
-                    return;
-                }
-                let name = stem(&file_name(&p));
-                let ok = a.edit(t("Platzieren", "Place"), |d, c| {
-                    let buf = d.take(&buf, &profile);
-                    let (x, y) = ((d.width as i32 - buf.w as i32) / 2, (d.height as i32 - buf.h as i32) / 2);
-                    d.insert_above_active(Layer::raster(name, buf, x, y));
-                    d.to_smart(c)
-                });
-                if ok {
-                    a.start_transform();
-                    // Zu große Bilder gleich passend einsetzen.
-                    if let (Some(x), Some((w, h))) = (&mut a.xf, a.docs.get(a.cur).map(|d| (d.doc.width as f32, d.doc.height as f32))) {
-                        let k = (w / x.rect[2]).min(h / x.rect[3]).min(1.0);
-                        if k < 1.0 {
-                            let mut v = x.values();
-                            (v[2], v[3]) = (k * 100.0, k * 100.0);
-                            x.set_values(v);
-                            a.render_transform();
-                        }
-                    }
-                }
-            })
-        });
-    }
-
     /// Speichert als `.pixelflop`. Andere Formate entstehen über Export. Gibt zurück, ob gespeichert wurde.
     pub fn save(&mut self, i: usize, save_as: bool) -> bool {
         self.finish_modes();
+        if !save_as {
+            if let Some(ok) = self.smart_store(i) {
+                return ok;
+            }
+        }
         let Some(d) = self.docs.get(i) else { return false };
         let own = d.path.clone().filter(|p| !save_as && io::extension(p) == "pixelflop");
         let path = match own {
@@ -332,6 +298,7 @@ impl App {
                 d.saved = Some(d.hist.current().id);
                 d.title = file_name(&path);
                 d.path = Some(path.clone());
+                d.parent = None;
                 let uid = d.uid;
                 self.session.forget(uid);
                 self.set.add_recent(&path);

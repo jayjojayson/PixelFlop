@@ -43,8 +43,9 @@ pub struct Clip {
 /// Zustand der Paneele, der nicht gespeichert wird.
 #[derive(Default)]
 pub struct UiState {
-    pub tabs: [usize; 3],
     pub rename: Option<(LayerId, String, bool)>,
+    /// Suche im Ebenenpaneel.
+    pub find: Option<crate::panels::layers::Find>,
     pub curve_channel: usize,
     pub hue_range: usize,
     pub tone: usize,
@@ -125,6 +126,11 @@ pub struct App {
     pub keys: crate::ai::Keys,
     pub help: crate::assist::Assist,
     pub typo: crate::typeset::Typeset,
+    pub links: crate::smart::Links,
+    pub docks: crate::dock::Docks,
+    pub cust: crate::custom::Custom,
+    pub lib: crate::library::Library,
+    pub clones: crate::panels::info::Clones,
     /// Bild, das gerade erzeugt wird.
     pub making: Option<crate::bridge::Stop>,
     pub tx: Sender<(String, Done)>,
@@ -132,7 +138,9 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &Context, set: Settings) -> Self {
+    pub fn new(ctx: &Context, mut set: Settings) -> Self {
+        let lib = crate::library::Library::load(&mut set);
+        crate::custom::apply(&set);
         lang::set_lang(set.lang.unwrap_or_else(lang::Lang::system));
         theme::fonts(ctx, &set.look);
         theme::apply(ctx, set.theme, &set.look);
@@ -195,6 +203,11 @@ impl App {
             keys: crate::ai::Keys::load(),
             help: Default::default(),
             typo: Default::default(),
+            links: Default::default(),
+            docks: Default::default(),
+            cust: Default::default(),
+            lib,
+            clones: Default::default(),
             making: None,
             tx,
             rx,
@@ -319,7 +332,7 @@ impl App {
             self.act = Act::None;
         }
         self.tool = tool;
-        if let Some(g) = crate::tools::GROUPS.iter().position(|g| g.contains(&tool)) {
+        if let Some(g) = self.toolbar().iter().position(|g| g.contains(&tool)) {
             self.group.insert(g, tool);
         }
         if tool == Tool::Crop {
@@ -389,6 +402,15 @@ impl App {
 
     fn drops(&mut self) {
         let files = self.ctx.input(|i| i.raw.dropped_files.clone());
+        // Ein einzelnes Bild fällt in den ausgewählten Rahmen.
+        let frame = self.dialog.is_none() && self.m().is_none() && self.d().is_some_and(|d| d.doc.frame_of(d.doc.active).is_some());
+        if let (true, [f]) = (frame, &files[..]) {
+            let p = f.path().to_path_buf();
+            if pixelflop_core::io::OPEN_EXT.contains(&pixelflop_core::io::extension(&p).as_str()) {
+                self.place_file(p, false);
+                return;
+            }
+        }
         for f in files {
             self.open_path(f.path().to_path_buf());
         }
@@ -443,6 +465,8 @@ impl eframe::App for App {
             self.run(Cmd::Quit);
         }
         self.autosave_tick();
+        self.links_tick();
+        self.library_tick();
         crate::panels::color::begin(self.d().map(|d| &d.doc.color));
         self.shortcuts(&ctx);
         self.layout(ui);

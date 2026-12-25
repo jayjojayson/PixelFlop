@@ -3,7 +3,8 @@
 //! Aufbau: `PIXELFLOP` | Version (1 Byte) | Länge des Kopfes (4 Byte, little endian) | Kopf als JSON | Datenblöcke.
 //! Version 1 stammt aus dem HTML-Entwurf und enthält je Ebene ein PNG. Version 2 legt Pixel und Masken als
 //! komprimierte Blöcke in der Reihenfolge ab, in der `visit` den Ebenenbaum durchläuft. Version 3 ergänzt 16 Bit,
-//! CMYK und Farbprofile, Version 4 weitere Farbmodi, 32 Bit und neue Ebeneninhalte. PixelFlop schreibt immer die
+//! CMYK und Farbprofile, Version 4 weitere Farbmodi, 32 Bit und neue Ebeneninhalte, Version 5 Smartobjekte mit
+//! eigenen Ebenen (als vollständige Projektdatei im Datenblock) und Bildmuster. PixelFlop schreibt immer die
 //! niedrigste Version, die reicht, damit ältere Fassungen mitlesen.
 
 use super::{Error, Result};
@@ -19,13 +20,16 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 
 pub const MAGIC: &[u8] = b"PIXELFLOP";
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
+/// So tief dürfen Smartobjekte ineinander stecken.
+const NESTED: u32 = 24;
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
 struct Block {
     w: u32,
     h: u32,
-    /// Werte je Pixel: 4 für Farbe, 1 für Masken, 0 für das Farbprofil (`w` ist dann seine Länge).
+    /// Werte je Pixel: 4 für Farbe, 1 für Masken, 0 für das Farbprofil, 2 für eine
+    /// eingebettete Projektdatei (`w` ist dann jeweils die Länge).
     ch: u32,
     /// Auf die oberen Bytes folgt eine zweite Fläche mit den unteren.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -56,6 +60,7 @@ struct Header {
 enum Slot<'a> {
     Pixels(&'a mut Arc<PixelBuf>),
     Mask(&'a mut Arc<Mask>),
+    Doc(&'a mut Arc<Document>),
 }
 
 /// Einzige Stelle, die die Reihenfolge der Datenblöcke festlegt.
@@ -67,7 +72,12 @@ fn visit(l: &mut Layer, f: &mut dyn FnMut(Slot) -> Result<()>) -> Result<()> {
         f(Slot::Mask(&mut m.data))?;
     }
     match &mut l.kind {
-        LayerKind::Smart(s) => f(Slot::Pixels(&mut s.source))?,
+        LayerKind::Smart(s) => {
+            f(Slot::Pixels(&mut s.source))?;
+            if let Some(d) = &mut s.inner {
+                f(Slot::Doc(d))?;
+            }
+        }
         LayerKind::Group { children, .. } => {
             for c in children {
                 visit(c, f)?;
@@ -95,6 +105,7 @@ fn visit_doc(d: &mut Document, sel: bool, f: &mut dyn FnMut(Slot) -> Result<()>)
 enum Raw {
     P(Arc<PixelBuf>),
     M(Arc<Mask>),
+    D(Vec<u8>),
 }
 
 pub fn encode(doc: &Document) -> Result<Vec<u8>> {
@@ -105,14 +116,21 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>> {
         raws.push(match s {
             Slot::Pixels(p) => Raw::P(p.clone()),
             Slot::Mask(m) => Raw::M(m.clone()),
+            Slot::Doc(d) => Raw::D(encode(d)?),
         });
         Ok(())
     })?;
     let mut packed: Vec<(Block, Vec<u8>)> = raws
         .par_iter()
         .map(|r| {
-            let mut e = ZlibEncoder::new(Vec::new(), Compression::fast());
+            // Eingebettete Projektdateien sind schon gepackt.
+            let mut e = ZlibEncoder::new(Vec::new(), if matches!(r, Raw::D(_)) { Compression::none() } else { Compression::fast() });
             let mut b = match r {
+                Raw::D(d) => {
+                    e.write_all(d)?;
+                    let w = u32::try_from(d.len()).map_err(std::io::Error::other)?;
+                    Block { w, h: 1, ch: 2, deep: false, ink: false, float: false, lab: false, len: 0 }
+                }
                 Raw::P(p) if p.fl.is_some() => {
                     let f = p.fl.as_deref().unwrap_or_default();
                     for k in 0..4 {
@@ -155,6 +173,7 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>> {
     }
     let new = profile.is_some() || d.depth != 8 || d.color.is_cmyk() || packed.iter().any(|b| b.0.deep || b.0.ink);
     let newest = needs_v4(&d) || packed.iter().any(|b| b.0.float || b.0.lab);
+    let latest = d.all_layers().iter().any(|l| needs_v5(l));
     let header = Header {
         app: env!("CARGO_PKG_VERSION").into(),
         doc: d,
@@ -165,11 +184,23 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(&header).map_err(|_| Error::Damaged("JSON"))?;
     let mut out = Vec::with_capacity(json.len() + 32 + packed.iter().map(|b| b.1.len()).sum::<usize>());
     out.extend_from_slice(MAGIC);
-    out.push(if newest { 4 } else if new { 3 } else { 2 });
+    out.push(if latest { 5 } else if newest { 4 } else if new { 3 } else { 2 });
     out.extend_from_slice(&(json.len() as u32).to_le_bytes());
     out.extend_from_slice(&json);
     packed.iter().for_each(|b| out.extend_from_slice(&b.1));
     Ok(out)
+}
+
+/// Enthält die Ebene etwas, das Fassungen vor 0.2.5 nicht kennen?
+fn needs_v5(l: &Layer) -> bool {
+    let tile = |f: &FillSpec| matches!(f, FillSpec::Tile { .. });
+    l.style.as_ref().is_some_and(|s| [&s.color, &s.gradient, &s.pattern].iter().any(|o| tile(&o.fill)))
+        || match &l.kind {
+            LayerKind::Smart(s) => s.inner.is_some(),
+            LayerKind::Fill(f) => tile(f),
+            LayerKind::Shape(s) => s.fill.as_ref().is_some_and(tile),
+            _ => false,
+        }
 }
 
 /// Enthält das Dokument etwas, das Fassungen vor 0.2.1 nicht kennen?
@@ -211,6 +242,9 @@ fn unfilter(d: &mut [u8], stride: usize, ch: usize) {
 }
 
 pub fn decode(data: &[u8]) -> Result<Document> {
+    decode_at(data, 0)
+}
+fn decode_at(data: &[u8], depth: u32) -> Result<Document> {
     let n = MAGIC.len();
     if data.len() < n + 5 || !data.starts_with(MAGIC) {
         return Err(Error::Damaged("Kopf"));
@@ -222,10 +256,10 @@ pub fn decode(data: &[u8]) -> Result<Document> {
     let len = u32::from_le_bytes([data[n + 1], data[n + 2], data[n + 3], data[n + 4]]) as usize;
     let json = data.get(n + 5..n + 5 + len).ok_or(Error::Damaged("Kopf"))?;
     let rest = &data[n + 5 + len..];
-    if version == 1 { decode_v1(json, rest) } else { decode_v2(json, rest) }
+    if version == 1 { decode_v1(json, rest) } else { decode_v2(json, rest, depth) }
 }
 
-fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
+fn decode_v2(json: &[u8], rest: &[u8], depth: u32) -> Result<Document> {
     let Header { mut doc, has_selection, has_profile, blocks, .. } = serde_json::from_slice(json).map_err(|_| Error::Damaged("JSON"))?;
     if !size_ok(doc.width, doc.height) {
         return Err(Error::TooLarge);
@@ -236,6 +270,7 @@ fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
         let end = pos.checked_add(b.len as usize).filter(|e| *e <= rest.len()).ok_or(Error::Damaged("Daten"))?;
         let ok = match b.ch {
             0 => b.h == 1 && b.w <= 32 << 20,
+            2 => b.h == 1 && b.w as u64 <= b.len && depth < NESTED,
             1 | 4 => b.w == 0 || b.h == 0 || size_ok(b.w, b.h),
             _ => false,
         };
@@ -249,11 +284,14 @@ fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
         .par_iter()
         .map(|(b, d)| {
             let n = b.w as usize * b.h as usize;
-            let want = if b.float { n * 16 } else { n * (b.ch.max(1) as usize + usize::from(b.ink)) * if b.deep { 2 } else { 1 } };
+            let want = if b.ch == 2 { n } else if b.float { n * 16 } else { n * (b.ch.max(1) as usize + usize::from(b.ink)) * if b.deep { 2 } else { 1 } };
             let mut v = Vec::with_capacity(want);
             ZlibDecoder::new(*d).take(want as u64 + 1).read_to_end(&mut v).map_err(|_| Error::Damaged("Daten"))?;
             if v.len() != want {
                 return Err(Error::Damaged("Daten"));
+            }
+            if b.ch == 2 {
+                return Ok((*b, v));
             }
             if b.float {
                 v.chunks_mut((n * 4).max(1)).for_each(|p| unfilter(p, b.w as usize * 4, 4));
@@ -274,6 +312,7 @@ fn decode_v2(json: &[u8], rest: &[u8]) -> Result<Document> {
         match s {
             Slot::Pixels(p) if b.ch == 4 => *p = Arc::new(unpack(&b, data)),
             Slot::Mask(m) if b.ch == 1 => *m = Arc::new(Mask { w: b.w, h: b.h, data }),
+            Slot::Doc(d) if b.ch == 2 => *d = Arc::new(decode_at(&data, depth + 1)?),
             _ => return Err(Error::Damaged("Daten")),
         }
         Ok(())

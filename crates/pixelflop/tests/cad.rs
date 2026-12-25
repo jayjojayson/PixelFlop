@@ -187,7 +187,8 @@ fn every_command_opens_and_closes() {
     let v = volume(&h);
     assert!((v - 80.0 * 50.0 * 24.0).abs() < 1e-6);
     use CadCmd::*;
-    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportObj, ExportPly, ExportSketch, ToImage];
+    // `Send` öffnet ein echtes Programm und hat einen eigenen Test mit einem Ersatz dafür.
+    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportObj, ExportPly, ExportSketch, ToImage, Send];
     let around = |h: &mut H, c: CadCmd| {
         h.state_mut().cad_run(c);
         h.run_steps(3);
@@ -487,4 +488,239 @@ fn forced_quit_keeps_models() {
     calm(&mut other);
     let d = other.state().m().unwrap();
     assert!(d.dirty() && (volume(&other) - v).abs() < 1e-6);
+}
+
+/// Im Test steht ein kleines Skript für das Druckprogramm.
+#[cfg(unix)]
+#[test]
+fn hands_over_to_a_slicer() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let dir = std::env::temp_dir().join(format!("pixelflop-cad-slicer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (exe, out) = (dir.join("OrcaSlicer"), dir.join("got"));
+    std::fs::write(&exe, format!("#!/bin/sh\nprintf %s \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n", out.display())).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.state_mut().set.slicer = exe;
+    h.state_mut().cad_run(CadCmd::Send);
+    calm(&mut h);
+    for _ in 0..200 {
+        if out.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let got = std::path::PathBuf::from(std::fs::read_to_string(&out).unwrap());
+    let (s, _) = pixelflop_cad::io::read(&std::fs::read(&got).unwrap(), "3mf", 1).unwrap();
+    assert!((s.mass().volume - 96_000.0).abs() < 1.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn sketch(h: &H) -> &pixelflop::cad::sketch::SketchEdit {
+    let Mode::Sketch(s) = &h.state().m().unwrap().mode else { panic!("keine Skizze offen") };
+    s
+}
+fn start_sketch(h: &mut H) {
+    h.state_mut().sketch_new(pixelflop_cad::refs::PlaneRef::Xy);
+    calm(h);
+}
+fn tool(h: &mut H, c: CadCmd, pts: &[[f64; 2]]) {
+    h.state_mut().cad_run(c);
+    for p in pts {
+        click(h, [p[0], p[1], 0.0]);
+    }
+}
+
+#[test]
+fn new_sketch_tools_draw_what_they_promise() {
+    use pixelflop_cad::math::{cross2, len2, sub2};
+    use pixelflop_cad::sketch::{Rule, Shape};
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+
+    // Linie, dann Bogen ohne Knick mit der Taste A
+    tool(&mut h, CadCmd::DrawLine, &[[-20.0, -10.0], [0.0, -10.0]]);
+    h.key_down(Key::A);
+    h.run_steps(2);
+    h.key_up(Key::A);
+    h.run_steps(2);
+    h.event(Event::PointerMoved(at(&h, [8.0, -2.0, 0.0])));
+    h.run_steps(2);
+    shot(&mut h, "cad-bend");
+    click(&mut h, [8.0, -2.0, 0.0]);
+    key(&mut h, Key::Escape);
+    let s = &sketch(&h).sk;
+    assert!(s.curves.values().any(|c| matches!(c.shape, Shape::Arc { .. })), "{:?}", s.curves);
+    assert!(s.rules.values().any(|r| matches!(r, Rule::Tangent(..))));
+
+    // Kreis an drei Linien
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawLine, &[[-20.0, -12.0], [21.0, -12.0], [-20.0, 14.0], [-20.0, -12.0]]);
+    key(&mut h, Key::Escape);
+    tool(&mut h, CadCmd::CircleTan3, &[[2.0, -12.0], [-20.0, 1.5], [3.0, 0.0]]);
+    let s = &sketch(&h).sk;
+    let (c, r) = s.curves.values().find_map(|k| if let Shape::Circle { c, r } = k.shape { Some((s.pt(c), r)) } else { None }).expect("kein Kreis");
+    for i in s.curves.keys() {
+        if let Some((a, b)) = s.line(*i) {
+            let d = sub2(b, a);
+            assert!((cross2(d, sub2(c, a)).abs() / len2(d) - r).abs() < 1e-6);
+        }
+    }
+    shot(&mut h, "cad-tangent");
+
+    // Ziehen mit der Schere trennt alles, was auf dem Weg liegt
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    for x in [-15.0, -5.0, 5.0, 15.0] {
+        tool(&mut h, CadCmd::DrawLine, &[[x, -15.0], [x, 15.0]]);
+        key(&mut h, Key::Escape);
+    }
+    h.state_mut().cad_run(CadCmd::Trim);
+    let (a, b) = (at(&h, [-19.0, 6.0, 0.0]), at(&h, [9.0, 6.0, 0.0]));
+    press(&mut h, a, b);
+    assert_eq!(sketch(&h).sk.curves.len(), 1, "nur die rechte Linie bleibt");
+    h.state_mut().run(Cmd::Undo);
+    h.run_steps(3);
+    assert_eq!(sketch(&h).sk.curves.len(), 4);
+
+    // Ausrichtungslinie: Der neue Punkt übernimmt die Höhe eines alten
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawPoint, &[[-13.0, 7.0]]);
+    let y = sketch(&h).sk.points.values().find(|p| p[0] < -5.0).unwrap()[1];
+    h.state_mut().cad_run(CadCmd::DrawLine);
+    let q = at(&h, [12.0, y, 0.0]) + vec2(0.0, 3.0);
+    h.event(Event::PointerMoved(q));
+    h.run_steps(3);
+    shot(&mut h, "cad-guides");
+    press(&mut h, q, q);
+    let end = at(&h, [16.0, -12.0, 0.0]);
+    press(&mut h, end, end);
+    key(&mut h, Key::Escape);
+    let s = &sketch(&h).sk;
+    assert!(s.points.values().any(|p| p[0] > 10.0 && (p[1] - y).abs() < 1e-9), "{:?}", s.points);
+}
+
+#[test]
+fn patterns_tolerances_and_parameters_in_open_sketches() {
+    use pixelflop_cad::sketch::Rule;
+    let mut h = new_model(Theme::Light);
+    h.state_mut().mm().unwrap().design.edit("p", |m| m.params.push(pixelflop_cad::expr::Param { name: "loch".into(), expr: "6".into(), note: String::new() }));
+    start_sketch(&mut h);
+    key(&mut h, Key::C);
+    click(&mut h, [-20.0, 0.0, 0.0]);
+    h.event(Event::PointerMoved(at(&h, [-16.0, 0.0, 0.0])));
+    h.run_steps(2);
+    typed(&mut h, "6");
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::Escape);
+    let dim = |h: &H| sketch(h).sk.rules.iter().find_map(|(i, r)| if let Rule::Dim { .. } = r { Some(*i) } else { None }).unwrap();
+    let id = dim(&h);
+    let radius = |h: &H| sketch(h).sk.curves.values().find_map(|c| if let pixelflop_cad::sketch::Shape::Circle { r, .. } = c.shape { Some(r) } else { None }).unwrap();
+    // Maß an einen Parameter hängen und ihn bei offener Skizze ändern
+    if let Mode::Sketch(s) = &mut h.state_mut().mm().unwrap().mode {
+        s.set_dim(id, "loch");
+    }
+    h.state_mut().mm().unwrap().edit_params("x", |m| m.params[0].expr = "8".into());
+    h.run_steps(3);
+    assert!((radius(&h) - 4.0).abs() < 1e-6);
+    assert!(h.state_mut().mm().unwrap().rename_param(0, "bohrung"));
+    h.run_steps(3);
+    assert!((radius(&h) - 4.0).abs() < 1e-6);
+    // Muster im Kreis
+    h.state_mut().cad_run(CadCmd::RingCopy);
+    click(&mut h, [-16.0, 0.0, 0.0]);
+    shot(&mut h, "cad-ring");
+    key(&mut h, Key::Enter);
+    assert_eq!(sketch(&h).sk.curves.len(), 6);
+    // Toleranz am Maß und nur zur Anzeige
+    let id = dim(&h);
+    if let Mode::Sketch(s) = &mut h.state_mut().mm().unwrap().mode {
+        s.sel = vec![id];
+        if let Some(Rule::Dim { tol, .. }) = s.sk.rules.get_mut(&id) {
+            *tol = Some([0.1, -0.1]);
+        }
+    }
+    shot(&mut h, "cad-tolerance");
+    h.get_by_label("Nur anzeigen, in Klammern").click();
+    h.run_steps(3);
+    assert!(sketch(&h).sk.rules.values().any(|r| matches!(r, Rule::Dim { driven: true, tol: Some(_), .. })));
+    h.state_mut().sketch_done(true);
+    calm(&mut h);
+    assert_eq!(h.state().m().unwrap().design.model.params[0].expr.0, "8");
+    // Erst die Skizze, dann der Name, dann der Wert
+    for _ in 0..3 {
+        h.state_mut().run(Cmd::Undo);
+        h.run_steps(2);
+    }
+    let m = &h.state().m().unwrap().design.model;
+    assert!(m.steps.is_empty() && m.params[0].name == "loch" && m.params[0].expr.0 == "6");
+}
+
+#[test]
+fn parts_ribs_walls_and_print_helpers() {
+    use pixelflop_cad::parts::Stock;
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let v = volume(&h);
+    // Normteil auf der Oberseite
+    h.state_mut().cad_run(CadCmd::Part);
+    click(&mut h, [20.0, 10.0, 24.0]);
+    click(&mut h, [-20.0, -10.0, 24.0]);
+    shot(&mut h, "cad-part");
+    let d = h.state().m().unwrap();
+    assert_eq!(d.design.state().bodies.len(), 3);
+    h.get_by_label("Fertig").click();
+    calm(&mut h);
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Idle));
+    // Die Bohrung ist größer als die Schraube, also fehlt etwas.
+    assert!(volume(&h) < v);
+    if let Kind::Part { kind, .. } = &h.state().m().unwrap().design.model.steps.last().unwrap().kind {
+        assert_eq!(*kind, Stock::Socket);
+    }
+    h.state_mut().run(Cmd::Undo);
+    calm(&mut h);
+
+    // Lage für den Druck
+    h.state_mut().cad_run(CadCmd::Orient);
+    h.run_steps(3);
+    shot(&mut h, "cad-orient");
+    let Mode::Form(f) = &h.state().m().unwrap().mode else { panic!() };
+    assert!(!f.poses.is_empty() && f.poses[0].overhang < 1.0);
+    h.get_by_label("Fertig").click();
+    calm(&mut h);
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Idle));
+    h.state_mut().run(Cmd::Undo);
+    calm(&mut h);
+
+    // Zu groß für den Drucker: wird mit Stiften geteilt, ein Schritt zurück macht alles rückgängig
+    h.state_mut().set.print3d.room = [50.0, 60.0, 60.0];
+    h.state_mut().cad_run(CadCmd::SplitFit);
+    calm(&mut h);
+    let st = h.state().m().unwrap().design.state();
+    assert_eq!(st.bodies.iter().filter(|b| b.solid.mass().volume > 1000.0).count(), 2);
+    assert!(st.bodies.iter().all(|b| b.solid.bounds().size()[0] <= 50.0 + 6.5));
+    shot(&mut h, "cad-pins");
+    h.state_mut().run(Cmd::Undo);
+    calm(&mut h);
+    assert!((volume(&h) - v).abs() < 1e-6);
+
+    // Offene Linien werden zur dünnen Wand
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawLine, &[[-20.0, -10.0], [20.0, -10.0], [20.0, 12.0]]);
+    key(&mut h, Key::Escape);
+    h.state_mut().sketch_done(true);
+    h.state_mut().cad_run(CadCmd::Home);
+    calm(&mut h);
+    h.state_mut().cad_run(CadCmd::Extrude);
+    h.run_steps(3);
+    shot(&mut h, "cad-wall");
+    let Mode::Form(f) = &h.state().m().unwrap().mode else { panic!() };
+    assert!(matches!(&f.kind, Kind::Extrude { thin: Some(_), .. }));
+    h.get_by_label("Fertig").click();
+    calm(&mut h);
+    assert!((volume(&h) - 62.0 * 2.0 * 10.0).abs() < 25.0, "{}", volume(&h));
 }

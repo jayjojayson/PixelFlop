@@ -1007,3 +1007,103 @@ fn layer_comps_survive_saving() {
     assert!(e.apply_comp(0));
     assert!(e.layers[1].visible && e.comps[0].name == "Beide");
 }
+
+#[test]
+fn smart_objects_keep_their_layers() {
+    let c = Compositor::default();
+    let mut d = doc(60, 50, WHITE);
+    d.insert_above_active(Layer::raster("a", PixelBuf::filled(20, 20, RED), 10, 10));
+    let a = d.active;
+    d.insert_above_active(Layer::raster("b", PixelBuf::filled(20, 20, BLUE), 20, 15));
+    d.selected.push(a);
+    let before = flat(&d);
+    assert!(d.to_smart(&c), "mehrere Ebenen auf einmal");
+    assert_eq!((d.layers.len(), flat(&d)), (2, before.clone()));
+    let id = d.active;
+    let mut inner = d.smart_content(id).unwrap();
+    assert_eq!((inner.layers.len(), inner.width, inner.height), (2, 30, 25));
+    assert_eq!(inner.layers[1].rect(), IRect::new(10, 5, 30, 25));
+    // Speichern und Laden behält die Ebenen im Inneren.
+    let v = project::encode(&d).unwrap();
+    assert_eq!(v[9], 5);
+    let e = project::decode(&v).unwrap();
+    assert_eq!((e.smart_content(e.active).unwrap().layers.len(), flat(&e)), (2, before));
+    for n in (0..v.len()).step_by(v.len() / 60 + 1) {
+        let mut w = v.clone();
+        w[n] ^= 0x55;
+        _ = project::decode(&w);
+    }
+    // Geänderter Inhalt erscheint an derselben Stelle.
+    inner.layers.remove(0);
+    assert!(d.set_smart_content(id, inner, &c, false));
+    assert_eq!((flat(&d).get(12, 12), flat(&d).get(25, 20)), (WHITE, BLUE));
+    // Ein Austausch passt sich in den Umriss ein, die Mitte bleibt.
+    let new = pixelflop_core::smart::single(&d, "n", Arc::new(PixelBuf::filled(60, 60, RED)));
+    assert!(d.set_smart_content(id, new, &c, true));
+    assert_eq!(d.layer(id).unwrap().content_bounds(), IRect::new(12, 10, 38, 35));
+    let LayerKind::Smart(s) = &d.layer(id).unwrap().kind else { panic!() };
+    assert!(s.inner.is_none(), "ein schlichtes Bild liegt nur einmal in der Datei");
+}
+
+#[test]
+fn stacks_are_computed_across_layers() {
+    use pixelflop_core::smart::StackMode;
+    let c = Compositor::default();
+    let mut d = Document::from_layers(4, 4, 72.0, vec![]);
+    for v in [10u8, 20, 90] {
+        let l = Layer::raster("s", PixelBuf::filled(4, 4, [v, v, 200, 255]), 0, 0);
+        d.layers.push(l);
+    }
+    d.active = d.layers[2].id;
+    d.selected = d.layers.iter().map(|l| l.id).collect();
+    assert!(d.to_smart(&c));
+    let id = d.active;
+    for (m, v) in [(StackMode::Mean, 40), (StackMode::Median, 20), (StackMode::Minimum, 10), (StackMode::Maximum, 90), (StackMode::Sum, 120), (StackMode::Range, 80)] {
+        assert!(d.set_stack(id, Some(m), &c));
+        assert_eq!(flat(&d).get(1, 1)[0], v, "{m:?}");
+    }
+    for m in StackMode::ALL {
+        d.set_stack(id, Some(m), &c);
+        assert_eq!(flat(&d).get(2, 2)[3], 255);
+    }
+    assert!(d.set_stack(id, None, &c));
+    assert_eq!(flat(&d).get(1, 1), [90, 90, 200, 255]);
+}
+
+#[test]
+fn frames_hold_pictures() {
+    use pixelflop_core::shape::SubPath;
+    let mut d = doc(80, 60, WHITE);
+    let f = d.add_frame("Rahmen", vec![SubPath::rect(IRect::new(10, 10, 50, 30))]).unwrap();
+    assert_eq!(d.layer(f).unwrap().content_bounds(), IRect::new(10, 10, 50, 30));
+    assert!(d.fill_frame(f, Layer::raster("p", PixelBuf::filled(10, 10, RED), 0, 0)));
+    let p = flat(&d);
+    assert_eq!((p.get(11, 11), p.get(49, 29), p.get(30, 31), p.get(9, 20)), (RED, RED, WHITE, WHITE));
+    assert_eq!(d.frame_of(d.active), Some(f));
+    assert!(d.fit_frame(f, false));
+    let p = flat(&d);
+    assert_eq!((p.get(12, 20), p.get(30, 20)), (WHITE, RED));
+    // Alte Fassungen lesen den Rahmen als Gruppe mit Maske.
+    assert_eq!(project::encode(&d).unwrap()[9], 4);
+    d.insert_above_active(Layer::raster("q", PixelBuf::filled(8, 8, BLUE), 60, 40));
+    let before = flat(&d);
+    assert!(d.frame_from_active());
+    assert_eq!((flat(&d), d.active_layer().unwrap().frame), (before, true));
+}
+
+#[test]
+fn patterns_from_pictures() {
+    use pixelflop_core::tile::Texture;
+    let mut p = PixelBuf::filled(4, 4, RED);
+    p.set(0, 0, BLUE);
+    let mut d = doc(16, 16, WHITE);
+    d.insert_above_active(Layer::new("m", LayerKind::Fill(FillSpec::Tile { image: Texture::new("t", &p).unwrap(), scale: 100.0 })));
+    let f = flat(&d);
+    assert_eq!((f.get(8, 4), f.get(9, 4)), (BLUE, RED));
+    let v = project::encode(&d).unwrap();
+    assert_eq!((v[9], flat(&project::decode(&v).unwrap())), (5, f));
+    d.convert_profile(pixelflop_core::color::coated(), pixelflop_core::color::Intent::Perceptual);
+    let o = pixelflop_core::color::to_srgb(flat(&d), &d.color);
+    let c = o.get(9, 4);
+    assert!(c[0] > 180 && c[1] < 90 && c[2] < 90, "{c:?}");
+}

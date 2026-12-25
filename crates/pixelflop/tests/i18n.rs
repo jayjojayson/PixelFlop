@@ -79,7 +79,11 @@ fn texts() -> Texts {
         set_lang(Lang::En);
         d.into_iter().zip(f()).collect::<Vec<_>>()
     };
-    use pixelflop::{cad::cmd::CadCmd, more::Extra, tools::Tool};
+    use pixelflop::{cad::cmd::CadCmd, dock::Pane, more::Extra, tools::Tool};
+    for (d, e) in both(&|| Pane::ALL.iter().map(|x| x.name().into()).collect()) {
+        add(&d, &e);
+    }
+    pixelflop_core::smart::StackMode::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     for (d, e) in both(&|| CadCmd::ALL.iter().flat_map(|x| [x.name().into(), x.tip().into()]).collect()) {
         add(&d, &e);
     }

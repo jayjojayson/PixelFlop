@@ -4,6 +4,7 @@ pub mod cmd;
 pub mod form;
 pub mod panels;
 pub mod sketch;
+pub mod slicer;
 pub mod tools;
 pub mod view;
 
@@ -287,6 +288,60 @@ impl CadDoc {
         format!("{} {}", form::kind_name(&s.kind), n + 1)
     }
     /// Gewählte Körper, auch über ihre Flächen und Kanten.
+    /// Ändert die Parameter, auch während eine Skizze oder ein Schritt offen ist. `f` läuft dann ein zweites Mal für den Stand davor.
+    pub fn edit_params(&mut self, label: &str, f: impl Fn(&mut Model)) {
+        let old = match &mut self.mode {
+            Mode::Form(x) => &mut x.old,
+            Mode::Sketch(x) => &mut x.old,
+            _ => {
+                self.design.edit(label, |m| f(m));
+                self.touch();
+                return;
+            }
+        };
+        let was = old.clone();
+        f(old);
+        let new = *old != was;
+        f(&mut self.design.model);
+        if new {
+            self.design.record(label, was);
+        }
+        self.design.update();
+        let vars = self.design.vars.clone();
+        match &mut self.mode {
+            Mode::Form(x) => x.stale = true,
+            Mode::Sketch(x) => {
+                // Hängt die Unterlage an einem Parameter, wandert die Skizze mit.
+                if let Ok(f) = self.design.state().plane(&x.sk.on) {
+                    x.frame = f;
+                }
+                x.renew(vars);
+            }
+            _ => {}
+        }
+        self.touch();
+    }
+    /// Benennt einen Parameter um, auch in der offenen Skizze oder im offenen Schritt.
+    pub fn rename_param(&mut self, i: usize, to: &str) -> bool {
+        use pixelflop_cad::expr::{renamed, valid_name};
+        let Some(from) = self.design.model.params.get(i).map(|p| p.name.clone()) else { return false };
+        if !valid_name(to) || self.design.model.params.iter().any(|p| p.name == to) {
+            return false;
+        }
+        match &mut self.mode {
+            Mode::Form(x) => x.kind = renamed(&x.kind, &from, to).unwrap_or_else(|| x.kind.clone()),
+            Mode::Sketch(x) => x.rename(&from, to),
+            _ => {}
+        }
+        self.edit_params(t("Parameter umbenennen", "Rename parameter"), |m| {
+            if let Some(mut n) = renamed(&*m, &from, to) {
+                n.params[i].name = to.into();
+                n.blobs = m.blobs.clone();
+                *m = n;
+            }
+        });
+        true
+    }
     pub fn picked_bodies(&self) -> Vec<BodyId> {
         let mut v: Vec<BodyId> = self
             .sel
@@ -341,6 +396,8 @@ pub struct Cad {
     /// Umbenennen im Browser: was, Text, eben erst begonnen.
     pub rename: Option<(Pick, String, bool)>,
     pub search: String,
+    /// Gefundene Druckprogramme.
+    pub slicers: Option<Vec<PathBuf>>,
 }
 
 impl App {
@@ -658,6 +715,9 @@ impl App {
                     self.cad_check();
                 }
             }
+            CadCmd::Orient => self.cad_orient(),
+            CadCmd::SplitFit => self.cad_split_fit(),
+            CadCmd::Send => self.cad_send(),
             CadCmd::Clash => {
                 let v = clashes(d);
                 d.clash = v.clone();
@@ -797,7 +857,7 @@ impl App {
             Kind::Canvas { blob, on: PlaneRef::Xy, at: [0.0.into(), 0.0.into()], width: 100.0.into(), opacity: 150 }
         };
         let id = d.design.model.push(kind.clone());
-        d.open_form(form::Form { id, fresh: true, kind, part: form::Part::Plane, auto: false, old, stale: true, focus: true, grab: None });
+        d.open_form(form::Form { id, fresh: true, kind, part: form::Part::Plane, auto: false, old, stale: true, focus: true, grab: None, poses: vec![] });
         self.cad_run(CadCmd::Fit);
     }
     fn cad_export(&mut self, ext: &'static str, name: &str) {

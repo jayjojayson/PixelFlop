@@ -12,7 +12,7 @@ use pixelflop_cad::math::{Bounds, V2, V3, add2, dist, dist2, mul2};
 use pixelflop_cad::model::{Kind, MATERIALS};
 use pixelflop_cad::refs::{BodyId, PlaneRef};
 use pixelflop_cad::region::RegionRef;
-use pixelflop_cad::sketch::{At, Gauge, Id, ORIGIN, Rule, Shape, Sketch};
+use pixelflop_cad::sketch::{At, Flow, Gauge, Id, ORIGIN, Rule, Shape, Sketch};
 use pixelflop_cad::solid::Surf;
 use pixelflop_cad::view::Camera;
 use pixelflop_cad::{Error, inspect};
@@ -104,6 +104,10 @@ pub fn features() -> Value {
         {"type": "extrude", "sketch": 1, "extent": {"dist": 10}, "op": "new"},
         {"type": "extrude", "sketch": 1, "profiles": [{"at": [5, 5]}], "extent": "through", "flip": true, "op": "cut"},
         {"type": "extrude", "sketch": 1, "extent": {"symmetric": "height"}, "taper": 2, "start": 0, "op": "join"},
+        {"type": "extrude", "sketch": 1, "extent": {"dist": 10}, "thin": {"t": 2, "side": 0, "curves": []}, "op": "new"},
+        {"type": "rib", "sketch": 3, "t": 2, "side": 0, "web": false, "flip": false},
+        {"type": "part", "spots": {"on": {"plane": {"face": {"at": [0, 0, 10]}}, "at": [[0, 0]]}}, "kind": "socket", "size": "M3", "len": 12, "sunk": true, "thread": false, "bore": true, "show": true, "play": 0.2},
+        {"type": "part", "spots": {"sketch": {"sketch": 1}}, "kind": "bearing", "size": "608"},
         {"type": "revolve", "sketch": 1, "axis": "z", "angle": 360},
         {"type": "sweep", "sketch": 1, "path": 2, "twist": 0},
         {"type": "loft", "sections": [[1, null], [2, null]], "smooth": false},
@@ -120,8 +124,10 @@ pub fn features() -> Value {
         {"type": "push_pull", "faces": [{"at": [20, 0, 5]}], "d": 5},
         {"type": "combine", "target": [2, 0], "tools": [[3, 0]], "op": "join"},
         {"type": "split", "bodies": [[2, 0]], "by": "xz"},
+        {"type": "split", "bodies": [[2, 0]], "by": "yz", "pins": {"kind": "loose", "n": 2, "d": 5, "depth": 6, "play": 0.3}},
         {"type": "move", "bodies": [[2, 0]], "shift": [10, 0, 0], "axis": "z", "angle": 45, "copy": false},
         {"type": "lay_flat", "face": {"at": [20, 0, 5]}},
+        {"type": "lay_flat", "face": {"body": [2, 0], "at": [0, 0, 0]}, "down": [0, 0, 1]},
         {"type": "scale", "bodies": [[2, 0]], "k": [2, 2, 2]},
         {"type": "mirror", "items": {"bodies": [[2, 0]]}, "plane": "yz", "join": true},
         {"type": "pattern_rect", "items": {"steps": [4]}, "a": "x", "n": 3, "gap": 12, "b": ["y", 2, 15]},
@@ -142,7 +148,9 @@ pub fn shapes() -> Value {
         {"type": "ellipse", "center": [0, 0], "width": 30, "height": 12},
         {"type": "path", "points": [[0, 0], [20, 0], [20, 10]], "closed": true},
         {"type": "arc", "from": [0, 0], "through": [5, 5], "to": [10, 0]},
-        {"type": "curve", "points": [[0, 0], [10, 8], [20, 0]], "closed": false},
+        {"type": "curve", "points": [[0, 0], [10, 8], [20, 0]], "closed": false, "style": "through"},
+        {"type": "conic", "from": [0, 0], "to": [20, 0], "corner": [10, 15], "fullness": 0.5},
+        {"type": "arc_slot", "center": [0, 0], "from": [20, 0], "to": [0, 20], "width": 5},
         {"type": "text", "at": [0, 0], "text": "Hello", "size": 8, "font": "", "bold": true},
         {"type": "point", "at": [5, 5]},
     ])
@@ -158,7 +166,10 @@ enum Draw {
     Ellipse { center: [Num; 2], width: Num, height: Num },
     Path { points: Vec<[Num; 2]>, #[serde(default)] closed: bool },
     Arc { from: [Num; 2], through: [Num; 2], to: [Num; 2] },
-    Curve { points: Vec<[Num; 2]>, #[serde(default)] closed: bool },
+    Curve { points: Vec<[Num; 2]>, #[serde(default)] closed: bool, #[serde(default)] style: Flow },
+    Conic { from: [Num; 2], to: [Num; 2], corner: [Num; 2], fullness: Num },
+    /// Gegen den Uhrzeigersinn von `from` nach `to`.
+    ArcSlot { center: [Num; 2], from: [Num; 2], to: [Num; 2], width: Num },
     Text { at: [Num; 2], text: String, size: Num, #[serde(default)] font: String, #[serde(default)] bold: bool, #[serde(default)] italic: bool },
     Point { at: [Num; 2] },
 }
@@ -279,12 +290,27 @@ impl Pen<'_> {
                 let (a, b, m) = (self.put(&from)?, self.put(&to)?, self.pos(&through)?);
                 self.sk.add_arc3(At::Old(a), At::Old(b), m)?;
             }
-            Draw::Curve { points, closed } => {
+            Draw::Curve { points, closed, style } => {
                 let p = points.iter().map(|p| self.put(p)).collect::<Result<Vec<_>, _>>()?;
                 if p.len() < 2 {
                     return Err(Error::Size);
                 }
-                self.sk.add(Shape::Spline { p, closed });
+                if style == Flow::Handles {
+                    self.sk.add_handles(&p.into_iter().map(At::Old).collect::<Vec<_>>(), closed)?;
+                } else {
+                    self.sk.add(Shape::Spline { p, closed, flow: style });
+                }
+            }
+            Draw::Conic { from, to, corner, fullness } => {
+                let (a, b, k) = (self.put(&from)?, self.put(&to)?, self.put(&corner)?);
+                let rho = fullness.get(self.v)?;
+                self.sk.add_conic(At::Old(a), At::Old(b), At::Old(k), rho)?;
+            }
+            Draw::ArcSlot { center, from, to, width } => {
+                let (c, a, b) = (self.put(&center)?, self.put(&from)?, self.pos(&to)?);
+                let w = self.size(&width)?;
+                let v = self.sk.add_slot_arc(At::Old(c), At::Old(a), b, true, w)?;
+                self.sk.dim(Gauge::Diameter(v[2]), width);
             }
             Draw::Text { at, text, size, font, bold, italic } => {
                 let at = self.put(&at)?;
@@ -479,8 +505,9 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                 .iter()
                 .map(|b| {
                     let p = inspect::print_check(&b.solid, limits.angle, limits.room);
+                    let best = pixelflop_cad::parts::poses(&b.solid, limits.angle, limits.room).first().map(|p| json!({"down": r3(p.down), "overhang_area": r1(p.overhang), "bed_contact_area": r1(p.bed), "height": r1(p.height), "fits_printer": p.fits}));
                     json!({
-                        "body": b.id, "name": d.body_name(b.id), "watertight": p.closed, "separate_parts": p.parts, "fits_printer": p.fits,
+                        "best_orientation": best, "body": b.id, "name": d.body_name(b.id), "watertight": p.closed, "separate_parts": p.parts, "fits_printer": p.fits,
                         "needs_supports": p.overhang > 1.0, "overhang_area": r1(p.overhang), "bed_contact_area": r1(p.bed),
                         "thinnest_wall": p.thin.is_finite().then(|| r1(p.thin)), "thinnest_at": r3(p.thin_at), "wall_ok": p.thin >= limits.wall - 1e-6,
                     })

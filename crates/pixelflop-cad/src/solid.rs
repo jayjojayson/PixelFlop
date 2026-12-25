@@ -622,6 +622,25 @@ pub fn hull(p: &[V3]) -> Vec<V3> {
     m.get_mesh_gl64(-1).vert_properties.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
 }
 
+/// Seiten der konvexen Hülle: Normale und Fläche je Dreieck.
+pub fn hull_sides(p: &[V3]) -> Vec<(V3, f64)> {
+    let m = Manifold::hull(&p.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect::<Vec<_>>()).get_mesh_gl64(-1);
+    let k = m.num_prop as usize;
+    let at = |i: u64| {
+        let i = i as usize * k;
+        [m.vert_properties[i], m.vert_properties[i + 1], m.vert_properties[i + 2]]
+    };
+    m.tri_verts
+        .chunks_exact(3)
+        .map(|t| {
+            let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+            let n = cross(sub(b, a), sub(c, a));
+            (unit(n), len(n) / 2.0)
+        })
+        .filter(|s| s.1 > 1e-9)
+        .collect()
+}
+
 pub fn near_seg(a: V3, b: V3, p: V3) -> V3 {
     let d = sub(b, a);
     let l = dot(d, d);

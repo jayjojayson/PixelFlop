@@ -3,6 +3,41 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.2.5] – 2026-12-25
+
+### Neu: Bildbearbeitung
+- **Paneele frei anordnen:** Reiter in andere Gruppen, an den linken oder rechten Rand oder frei ins Fenster ziehen, einklappen und schließen. Das Menü „Fenster“ zeigt alle Paneele.
+- **Arbeitsbereiche:** vier fertige Anordnungen (Standard, Malen, Fotografie, Grafik und Text), eigene lassen sich sichern.
+- **Neue Paneele:** Info, Kopierquelle, Stile, Muster, Verläufe und Werkzeugvorgaben.
+- **Kopierquelle:** fünf Plätze für Kopierstempel und Reparaturpinsel, die Kopie lässt sich drehen und skalieren.
+- **Vorgaben mit Gruppen und Suche** für Pinsel, Formen, Verläufe, Stile, Muster, Farbfelder und eingestellte Werkzeuge. Sichern und Laden als `.pfset`.
+- **Vorgabedateien anderer Programme laden:** ABR, GRD, PAT, ASL, CSH, ACO, ASE, ACT, GPL, GBR, GIH, VBR und GGR. Farbfelder lassen sich als ASE, ACO und GPL sichern.
+- **Smartobjekte:** Inhalt als eigenes Bild bearbeiten, ersetzen und exportieren. Mehrere Ebenen bleiben darin erhalten.
+- **Verknüpfte Smartobjekte** folgen einer Datei und laden sie nach jeder Änderung neu. „Als Paket sichern“ legt das Bild mit allen verknüpften Dateien in einen Ordner.
+- **Stapelmodi:** elf Rechenarten über viele Ebenen, etwa Median gegen Passanten und Mittelwert gegen Rauschen. „Dateien als Ebenen laden“ bereitet das vor.
+- **Rahmen:** Werkzeug für rechteckige und runde Rahmen, die ein eingesetztes Bild ausfüllt oder ganz zeigt. Auch Text und Formen werden zum Rahmen.
+- **Ebenen suchen** und nach Art, Name oder Farbmarkierung filtern.
+- **Oberfläche anpassen:** eigene Tastenkürzel, ausgeblendete Menüpunkte und eine eigene Werkzeugleiste.
+- Bildmuster als Füllung von Ebenen und Formen und als Überlagerung.
+
+### Neu: 3D-Zeichnen
+- **Skizzen:** Bogen direkt aus dem Linienwerkzeug, Bogen tangential, Kreis an zwei oder drei Linien, Langloch als Bogen, Vieleck über die Seite, Kontrollpunktkurve, Kegelschnitt und Übergangskurve. Weiche Kurven haben Griffe.
+- **Stutzen durch Ziehen** über mehrere Linien, Ausrichtungslinien und Fangvorschläge beim Zeichnen.
+- **Muster, Verschieben, Drehen und Skalieren** in Skizzen.
+- **Maße** mit Toleranzen oder nur zur Anzeige in Klammern. Parameter lassen sich ändern, während eine Skizze oder ein Schritt offen ist.
+- **Dünne Wand** aus offenen Profilen, **Rippe und Steg**.
+- **Teilen mit Passstiften** für Teile, die größer sind als das Druckbett.
+- **Teilebibliothek:** Schrauben, Muttern, Unterlegscheiben, Einpressmuttern und Lager mit passender Bohrung.
+- **Druck:** Ausrichtung vorschlagen und das Teil an ein installiertes Druckprogramm übergeben.
+
+### Geändert
+- Eigene Pinsel und Formen liegen jetzt in der Vorgabensammlung, vorhandene übernimmt PixelFlop beim ersten Start.
+- Projekte aus 0.2.5 brauchen zum Öffnen mindestens diese Version. Ältere Projekte öffnen sich wie bisher.
+
+### Behoben
+- Bei Vektormasken und Pfaden fehlte in der Vorschau die letzte Linie geschlossener Formen.
+- Die Abläufe auf GitHub für Test und Release sind wieder die von PixelFlop.
+
 ## [0.2.4] – 2026-12-24
 
 ### Neu

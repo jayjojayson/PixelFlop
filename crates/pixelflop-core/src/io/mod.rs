@@ -6,6 +6,7 @@ pub mod ora;
 pub mod pdf;
 pub mod pdn;
 mod plain;
+pub mod presets;
 pub mod project;
 pub mod psd;
 pub mod raw;
@@ -45,6 +46,7 @@ impl Error {
 /// Welche Stelle einer Datei gemeint ist (deutsch, englisch).
 pub const PLACES: &[(&str, &str)] = &[
     ("Bilddaten", "image data"),
+    ("Vorgaben", "presets"),
     ("Kopf", "header"),
     ("Daten", "data"),
     ("Farbprofil", "color profile"),
