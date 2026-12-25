@@ -13,6 +13,7 @@
 | `SHA256SUMS` | Prüfsummen; kommt zuletzt, erst dann meldet die App das Update |
 
 Passen Tag und Version nicht zusammen, bricht der Workflow ab. Über „Run workflow“ entstehen Testpakete ohne Release.
+Fehlen einem Release die Pakete, dort seinen Tag eintragen: Der Lauf baut diese Version und hängt sie nachträglich an.
 Vorabversionen (Pre-release) bietet die App nicht als Update an.
 
 **Das Repository muss öffentlich sein**, sonst kann die App die Releases nicht abfragen.

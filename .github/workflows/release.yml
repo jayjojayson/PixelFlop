@@ -1,385 +1,178 @@
+# Baut beim Veröffentlichen eines Releases alle Pakete und hängt sie an.
+#
+# Ablauf: Version in Cargo.toml erhöhen, committen, auf GitHub ein Release mit Tag „v<Version>“ veröffentlichen.
+# Von Hand gestartet entstehen nur Testpakete als Artefakte des Laufs. Mit Tag im Feld „tag“ baut der Lauf
+# diese Version und hängt die Pakete an ihr vorhandenes Release, falls dort welche fehlen.
+#
+# Optionale Secrets (ohne sie sind die Pakete unsigniert):
+#   MACOS_CERTIFICATE (base64 der .p12), MACOS_CERTIFICATE_PASSWORD, MACOS_SIGN_IDENTITY
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
+#   MINISIGN_SECRET_KEY (ohne Passwort) mit der Variable PIXELFLOP_UPDATE_PUBKEY
 name: Release
-
-# Triggert auf Tag-Push (z.B. v0.8.0) oder manuell aus der Actions-UI.
 on:
-  push:
-    tags:
-      - 'v*.*.*'
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag (z.B. v0.8.0)'
-        required: true
+        description: 'Tag eines vorhandenen Releases, dem Pakete fehlen (leer: nur Testpakete)'
+        required: false
 
 permissions:
-  contents: write   # für gh release create
-  packages: write   # für GHCR docker push
+  contents: read
+
+env:
+  PIXELFLOP_UPDATE_PUBKEY: ${{ vars.PIXELFLOP_UPDATE_PUBKEY }}
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  # =====================================================================
-  # 1) Native Installer:
-  #    - macOS Silicon  (.dmg, arm64,   Runner: macos-15)
-  #    - Linux          (.AppImage, x86_64, Runner: ubuntu-24.04)
-  #    - Windows        (.exe Setup,        Runner: windows-latest)
-  # =====================================================================
-  binaries:
-    name: Build ${{ matrix.label }} installer
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # macos-13-Runner (Intel) sind seit Q2 2026 stark rationiert und
-          # bleiben oft Stunden in "Waiting for a runner". Intel-Macs vor 2020
-          # sind außerdem im Steady-State-Userkreis sehr selten — daher raus.
-          # Wer auf Intel-Mac will: Repo selbst klonen + PyInstaller laufen lassen.
-          - label: "macOS Apple Silicon"
-            os: macos-15
-            installer: Hermes-Portal-macOS.dmg
-            kind: dmg
-          - label: "Linux x86_64"
-            # Fest auf 24.04: auf neueren Systemen gebaute AppImages starten auf älteren nicht
-            os: ubuntu-24.04
-            installer: Hermes-Portal-Linux.AppImage
-            kind: appimage
-          - label: "Windows x64"
-            os: windows-latest
-            installer: Hermes-Portal-Setup.exe
-            kind: exe
-    runs-on: ${{ matrix.os }}
+  macos:
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
         with:
-          python-version: '3.12'
-          cache: pip
-
-      - name: Install build deps
-        shell: bash
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r _wiki_server/requirements.txt
-          # pillow → PyInstaller braucht es auf Windows für PNG → ICO
-          pip install pyinstaller pillow
-
-      - name: Install pywebview (Mac + Windows nur)
-        # pywebview wraps die App in ein natives Fenster (WKWebView auf mac,
-        # WebView2 auf Windows — beides OS-Standard, kein Extra-Install
-        # für den End-User). Linux würde GTK-/QT-WebKit-Libs brauchen, die
-        # sich in AppImage schwer bündeln lassen → Linux behält Browser-Fallback.
-        if: runner.os == 'macOS' || runner.os == 'Windows'
-        shell: bash
-        run: pip install pywebview
-
-      - name: Fetch Monaco editor (vendored offline)
-        shell: bash
-        run: python _wiki_server/scripts/fetch_monaco.py
-
-      - name: Derive version
-        id: ver
-        shell: bash
-        run: |
-          if [ -n "${{ github.event.inputs.tag }}" ]; then
-            T="${{ github.event.inputs.tag }}"
-          else
-            T="${GITHUB_REF#refs/tags/}"
-          fi
-          echo "tag=$T" >> "$GITHUB_OUTPUT"
-          echo "version=${T#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Build with PyInstaller
-        shell: bash
-        working-directory: _wiki_server
-        # HP_VERSION wird im BUNDLE-Step der Spec für CFBundleVersion +
-        # CFBundleShortVersionString gelesen — die Version, die der Finder anzeigt.
+          ref: ${{ env.TAG }}
+      - run: packaging/version.sh ${TAG:+"$TAG"}
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Zertifikat laden
         env:
-          HP_VERSION: ${{ steps.ver.outputs.version }}
-        run: pyinstaller --noconfirm hermes_portal.spec
-
-      # ==================================================================
-      # ==================================================================
-      # macOS: PyInstaller's BUNDLE-Step hat das .app schon korrekt
-      # gebaut (mit Contents/Frameworks/Python, Info.plist, .icns aus
-      # logo.png). Wir müssen nur noch:
-      #   1. xattrs strippen (quarantine)
-      #   2. Ad-hoc signieren
-      #   3. DMG bauen: App + Verknüpfung auf „Programme“ zum Hineinziehen
-      # ==================================================================
-      - name: Sign + package macOS .app → .dmg
-        if: matrix.kind == 'dmg'
-        shell: bash
+          CERT: ${{ secrets.MACOS_CERTIFICATE }}
+          CERT_PW: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
-          set -e
-          APP="_wiki_server/dist/Hermes Portal.app"
-          if [ ! -d "$APP" ]; then
-            echo "❌ BUNDLE-Step in spec hat keine .app erzeugt: $APP fehlt"
-            ls -la _wiki_server/dist/ || true
-            exit 1
-          fi
-
-          echo "→ PyInstaller-Bundle-Struktur:"
-          ls -la "$APP/Contents/"
-          echo "→ Frameworks (sollte 'Python' enthalten):"
-          ls -la "$APP/Contents/Frameworks/" || echo "(kein Frameworks/, BUNDLE-Step hat versagt)"
-
-          # Alle xattrs strippen (quarantine, finder-flags, etc.)
-          xattr -cr "$APP"
-
-          # Ad-hoc signieren via Python-Script
-          python3 _wiki_server/scripts/sign_macos_app.py "$APP"
-
-          # ditto statt cp: behält Symlinks und Signatur des Bundles
-          DMG="${{ matrix.installer }}"
-          rm -rf staging "$DMG"
-          mkdir staging
-          ditto "$APP" "staging/Hermes Portal.app"
-          ln -s /Applications staging/Applications
-
-          # hdiutil meldet auf CI-Runnern gelegentlich „Resource busy“ → neu versuchen
-          for try in 1 2 3 4 5; do
-            if hdiutil create -volname "Hermes Portal" -srcfolder staging \
-                              -fs HFS+ -ov -format UDZO "$DMG"; then
-              break
-            fi
-            [ "$try" = 5 ] && { echo "❌ DMG ließ sich nicht bauen"; exit 1; }
-            sleep $((try * 5))
-          done
-
-          # Kontrolle: Lässt sich das Image öffnen, und ist die App darin vollständig?
-          hdiutil verify "$DMG"
-          MNT="$(mktemp -d)"
-          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT"
-          test -x "$MNT/Hermes Portal.app/Contents/MacOS/hermes-portal"
-          test -L "$MNT/Applications"
-          codesign --verify --deep "$MNT/Hermes Portal.app" \
-            || echo "::warning::Signatur der App im DMG ist nicht gültig"
-          hdiutil detach "$MNT" || hdiutil detach "$MNT" -force
-
-          rm -rf staging
-          ls -lh "${{ matrix.installer }}"
-
-      # ==================================================================
-      # Windows: Inno Setup 6 (auf windows-latest vorinstalliert)
-      # ==================================================================
-      - name: Build Windows .exe installer (Inno Setup)
-        if: matrix.kind == 'exe'
-        shell: bash
-        run: |
-          set -e
-          cat > installer.iss <<'ISS'
-          [Setup]
-          AppName=Hermes Portal
-          AppVersion=__VERSION__
-          AppPublisher=Hermes Portal Contributors
-          AppPublisherURL=https://github.com/jayjojayson/Hermes-Portal
-          DefaultDirName={autopf}\Hermes Portal
-          DefaultGroupName=Hermes Portal
-          DisableProgramGroupPage=yes
-          UninstallDisplayIcon={app}\hermes-portal.exe
-          OutputDir=.
-          OutputBaseFilename=Hermes-Portal-Setup
-          Compression=lzma2
-          SolidCompression=yes
-          ArchitecturesAllowed=x64compatible
-          ArchitecturesInstallIn64BitMode=x64compatible
-          WizardStyle=modern
-
-          [Languages]
-          Name: "de"; MessagesFile: "compiler:Languages\German.isl"
-          Name: "en"; MessagesFile: "compiler:Default.isl"
-
-          [Tasks]
-          Name: "desktopicon"; Description: "Desktop-Verknüpfung anlegen"; GroupDescription: "Zusätzliche Verknüpfungen:"
-
-          [Files]
-          Source: "_wiki_server\dist\hermes-portal\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-
-          [Icons]
-          Name: "{group}\Hermes Portal"; Filename: "{app}\hermes-portal.exe"
-          Name: "{group}\Hermes Portal deinstallieren"; Filename: "{uninstallexe}"
-          Name: "{userdesktop}\Hermes Portal"; Filename: "{app}\hermes-portal.exe"; Tasks: desktopicon
-
-          [Run]
-          Filename: "{app}\hermes-portal.exe"; Description: "Hermes Portal jetzt starten"; Flags: nowait postinstall skipifsilent
-          ISS
-          sed -i 's/__VERSION__/${{ steps.ver.outputs.version }}/' installer.iss
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" installer.iss
-          mv Hermes-Portal-Setup.exe "${{ matrix.installer }}" 2>/dev/null || true
-          ls -lh "${{ matrix.installer }}"
-
-      # ==================================================================
-      # Linux AppImage
-      # ==================================================================
-      - name: Build Linux AppImage
-        if: matrix.kind == 'appimage'
-        shell: bash
-        run: |
-          set -e
-          wget -q -O appimagetool.AppImage \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool.AppImage
-          ./appimagetool.AppImage --appimage-extract >/dev/null
-          APPIMAGETOOL="$(pwd)/squashfs-root/AppRun"
-
-          APPDIR="HermesPortal.AppDir"
-          rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr/bin"
-          cp -R _wiki_server/dist/hermes-portal/. "$APPDIR/usr/bin/"
-          cp _wiki_server/static/portal/logo.png "$APPDIR/hermes-portal.png"
-          cat > "$APPDIR/hermes-portal.desktop" <<DESK
-          [Desktop Entry]
-          Type=Application
-          Name=Hermes Portal
-          Comment=Webfrontend für den Hermes-Agent
-          Exec=hermes-portal
-          Icon=hermes-portal
-          Categories=Network;WebBrowser;Utility;
-          Terminal=true
-          DESK
-          cat > "$APPDIR/AppRun" <<'RUN'
-          #!/bin/bash
-          HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/hermes-portal" "$@"
-          RUN
-          chmod +x "$APPDIR/AppRun"
-
-          ARCH=x86_64 "$APPIMAGETOOL" "$APPDIR" "${{ matrix.installer }}"
-          chmod +x "${{ matrix.installer }}"
-          ls -lh "${{ matrix.installer }}"
-
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.installer }}
-          path: ${{ matrix.installer }}
-          retention-days: 14
-
-  # =====================================================================
-  # 2) Docker-Image (multi-arch) auf GHCR
-  # =====================================================================
-  docker:
-    name: Docker image (multi-arch)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Derive tag
-        id: tag
-        shell: bash
-        run: |
-          if [ -n "${{ github.event.inputs.tag }}" ]; then
-            T="${{ github.event.inputs.tag }}"
-          else
-            T="${GITHUB_REF#refs/tags/}"
-          fi
-          echo "tag=$T" >> "$GITHUB_OUTPUT"
-          echo "version=${T#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/hermes-portal:latest
-            ghcr.io/${{ github.repository_owner }}/hermes-portal:${{ steps.tag.outputs.version }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ steps.tag.outputs.version }}
-            org.opencontainers.image.licenses=Apache-2.0
-
-  # =====================================================================
-  # 3) GitHub-Release erstellen + nur die nativen Installer anhängen
-  # =====================================================================
-  release:
-    name: Publish GitHub Release
-    needs: [binaries, docker]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Derive tag
-        id: tag
-        shell: bash
-        run: |
-          if [ -n "${{ github.event.inputs.tag }}" ]; then
-            T="${{ github.event.inputs.tag }}"
-          else
-            T="${GITHUB_REF#refs/tags/}"
-          fi
-          echo "tag=$T" >> "$GITHUB_OUTPUT"
-          echo "version=${T#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-
-      - name: Flatten artifacts
-        shell: bash
-        run: |
-          mkdir -p out
-          find release-assets -type f -exec cp {} out/ \;
-          ls -lh out/
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: ${{ steps.tag.outputs.tag }}
-          generate_release_notes: true
-          files: out/*
-          body: |
-            ## 🛰️ Hermes Portal ${{ steps.tag.outputs.tag }}
-
-            ### 📋 Changelog
-
-            - 🇬🇧 **[What's new — full changelog](https://github.com/${{ github.repository }}/blob/${{ steps.tag.outputs.tag }}/Changelog_eng.md)** (English)
-            - 🇩🇪 **[Vollständiges Changelog](https://github.com/${{ github.repository }}/blob/${{ steps.tag.outputs.tag }}/CHANGELOG.md)** (Deutsch)
-
-            ### 💾 Installation
-
-            | Platform | File | How to install |
-            |----------|------|----------------|
-            | **macOS (Apple Silicon, M1/M2/M3/M4)** | `Hermes-Portal-macOS.dmg` | Open it, drag the app into *Applications*. See note below. |
-            | **Windows (x64)**                      | `Hermes-Portal-Setup.exe` | Run the setup wizard. |
-            | **Linux (x86_64)**                     | `Hermes-Portal-Linux.AppImage` | `chmod +x` and run. |
-            | **Docker**                              | `docker pull ghcr.io/${{ github.repository_owner }}/hermes-portal:${{ steps.tag.outputs.version }}` | — |
-            | **Home Assistant Add-on**              | Add repo `https://github.com/${{ github.repository }}` as HA add-on source | — |
-
-            > **Intel Mac (pre-2020)**: not in releases since v1.0.0.
-            > GitHub Actions Intel runners are rationed (hour-long waits).
-            > Intel users: clone the repo + run `pyinstaller` yourself, or
-            > use the Docker variant.
-
-            #### 🍎 macOS: first start
-
-            The app is ad-hoc signed, not notarized by Apple (which would
-            require a paid Apple Developer account), so macOS blocks it at
-            first. Run this once in Terminal **before** opening the DMG:
-
-            ```bash
-            xattr -dr com.apple.quarantine ~/Downloads/Hermes-Portal-macOS.dmg
-            ```
-
-            Then open the DMG and drag **Hermes Portal** into *Applications*.
-            Already copied it? Use *System Settings → Privacy & Security →
-            Open Anyway* instead. If you installed an earlier version with the
-            PKG, choose *Replace*; your settings are kept.
-
-            Full installation guide in the [README](https://github.com/${{ github.repository }}#-installation) ·
-            🇩🇪 [Deutsche Anleitung](https://github.com/${{ github.repository }}/blob/${{ steps.tag.outputs.tag }}/README.de.md).
+          [ -n "$CERT" ] || { echo "Kein Zertifikat hinterlegt, es bleibt bei der Ad-hoc-Signatur."; exit 0; }
+          k="$RUNNER_TEMP/sign.keychain-db"
+          pw=$(openssl rand -hex 16)
+          printf %s "$CERT" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pw" "$k"
+          security set-keychain-settings -lut 21600 "$k"
+          security unlock-keychain -p "$pw" "$k"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PW" -k "$k" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$k" > /dev/null
+          security list-keychains -d user -s "$k" login.keychain-db
+          rm "$RUNNER_TEMP/cert.p12"
+      - name: DMG bauen
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: packaging/macos/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - run: packaging/version.sh ${TAG:+"$TAG"}
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add x86_64-pc-windows-msvc
+      - name: Programm bauen
+        env:
+          # Laufzeitbibliothek einbinden, damit nichts nachinstalliert werden muss.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked -p pixelflop --target x86_64-pc-windows-msvc
+          mkdir -p dist
+          python packaging/licenses.py dist/THIRD-PARTY-LICENSES.txt
+      - name: Installationsprogramm bauen
+        shell: pwsh
+        run: |
+          $v = bash packaging/version.sh
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$v" packaging\windows\pixelflop.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Installation und Deinstallation prüfen
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist\*-setup.exe).FullName
+          Start-Process $setup '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\PixelFlop"
+          if (-not (Test-Path "$dir\pixelflop.exe")) { throw 'pixelflop.exe fehlt nach der Installation' }
+          & "$dir\pixelflop-cli.exe" --version
+          if ($LASTEXITCODE) { throw 'pixelflop-cli.exe startet nicht' }
+          Start-Process "$dir\unins000.exe" '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          Start-Sleep 5
+          if (Test-Path "$dir\pixelflop.exe") { throw 'Deinstallation unvollständig' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/*-setup.exe
+          if-no-files-found: error
+
+  linux:
+    # Ältere Basis, damit die Pakete auch auf älteren Distributionen laufen (glibc 2.35).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - run: packaging/version.sh ${TAG:+"$TAG"}
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: packaging/linux/build.sh
+      - name: Installation und Deinstallation prüfen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/*.deb
+          pixelflop --version
+          sudo apt-get remove -y pixelflop
+          ! command -v pixelflop
+          ./dist/*.AppImage --appimage-extract-and-run --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: error
+
+  # Windows und Linux warten nicht auf den Mac: Findet GitHub keinen freien, fehlt nur das DMG.
+  # Dann reicht „Re-run failed jobs“, die übrigen Pakete bleiben unberührt.
+  publish:
+    if: github.event_name == 'release' || inputs.tag != ''
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{windows,linux}'
+          path: pakete
+          merge-multiple: true
+      - run: packaging/publish.sh pakete
+
+  # Nach publish, damit nie zwei Jobs zugleich die Prüfsummen schreiben.
+  publish-macos:
+    if: ${{ !cancelled() && (github.event_name == 'release' || inputs.tag != '') && needs.macos.result == 'success' }}
+    needs: [macos, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos
+          path: pakete
+      - run: packaging/publish.sh pakete

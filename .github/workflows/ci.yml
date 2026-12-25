@@ -1,58 +1,32 @@
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
-  smoke:
-    name: Import + Route-Smoke
-    runs-on: ubuntu-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS läuft in macos.yml auf Knopfdruck: Findet GitHub keinen freien Mac, gälte sonst jeder Lauf als gescheitert.
+        # Ubuntu fest auf 24.04: Unter 26.04 (Vulkan-Treiber Mesa 26.2.4) stürzte der Oberflächentest immer wieder ab.
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-
-      - name: Bytecode compile
-        run: python -m compileall _wiki_server
-
-      - name: Import + Route smoke
-        run: |
-          cd _wiki_server
-          mkdir -p /tmp/hp-ci-data
-          HP_DATA_DIR=/tmp/hp-ci-data \
-          HP_EXCHANGE_PATH=/tmp/hp-ci-data \
-          python -c "
-          import wiki_app
-          n = len(list(wiki_app.app.url_map.iter_rules()))
-          assert n >= 70, f'Zu wenige Routen registriert: {n}'
-          print(f'OK — {n} Routen registriert')
-          "
-
+      - uses: actions/checkout@v7
+      - name: Vulkan ohne Grafikkarte
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers fonts-dejavu-core
+      # Feste Fassung: Jede neue Rust-Version bringt strengere Stilregeln mit, die sonst fertigen Code scheitern lassen.
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy --no-self-update && rustup default 1.101.0
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Auch bei Stilfehlern testen, damit ein Lauf immer sagt, ob das Programm funktioniert.
       - name: Tests
-        run: python -m pytest -q
-
-  docker-build:
-    name: Docker build (smoke)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - name: Build (no push)
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: ./Dockerfile
-          push: false
-          load: true
-          tags: hermes-portal:ci
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: packaging/test.sh
