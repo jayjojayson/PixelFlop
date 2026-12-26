@@ -602,8 +602,10 @@ pub fn default_family() -> String {
 }
 
 fn query(name: &str, bold: bool, italic: bool) -> Option<ID> {
+    // „SansSerif“ steht für Arial, das unter Linux oft fehlt.
+    static BASE: OnceLock<String> = OnceLock::new();
     db().query(&Query {
-        families: &[Family::Name(name), Family::SansSerif],
+        families: &[Family::Name(name), Family::SansSerif, Family::Name(BASE.get_or_init(default_family))],
         weight: if bold { Weight::BOLD } else { Weight::NORMAL },
         style: if italic { Style::Italic } else { Style::Normal },
         ..Default::default()

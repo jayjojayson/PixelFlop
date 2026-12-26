@@ -300,9 +300,24 @@ impl Patch {
     pub fn near(&self, p: V3) -> V2 {
         let mut best = (f64::INFINITY, [0.0; 2]);
         find(self.tree(), 0, p, &mut best);
-        let mut q = best.1;
         let r = self.range();
-        let mut off = best.0;
+        let (mut q, mut off) = self.descend(p, best.1, best.0);
+        // Runde Flächen gehen über ihre Naht hinaus auf der anderen Seite weiter.
+        for d in 0..2 {
+            if (q[d] <= r[d][0] || q[d] >= r[d][1]) && off > 1e-9 && self.shut(d) {
+                let mut o = q;
+                o[d] = if q[d] <= r[d][0] { r[d][1] } else { r[d][0] };
+                let n = self.descend(p, o, dist(self.at(o), p));
+                if n.1 < off {
+                    (q, off) = n;
+                }
+            }
+        }
+        q
+    }
+    /// Läuft von `q` aus zur nächsten Stelle; `off` ist der Abstand dort.
+    fn descend(&self, p: V3, mut q: V2, mut off: f64) -> (V2, f64) {
+        let r = self.range();
         for _ in 0..30 {
             let [c, u, v] = self.slope(q);
             let e = sub(p, c);
@@ -338,7 +353,7 @@ impl Patch {
                 break;
             }
         }
-        q
+        (q, off)
     }
     /// Abstand mit Vorzeichen und Normale an der nächsten Stelle.
     pub fn dist(&self, p: V3) -> (f64, V3) {

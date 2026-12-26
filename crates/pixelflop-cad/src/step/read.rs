@@ -837,6 +837,19 @@ mod tests {
             assert_eq!((r.faces.len(), exact(&r)), (s.faces.len(), n), "{name} {:?}", kinds(&r));
         }
     }
+    /// Punkte knapp neben der Naht finden ihre Stelle auch dann, wenn die Suche auf der falschen Seite beginnt.
+    #[test]
+    fn the_seam_is_no_wall() {
+        let n = 24;
+        let g: Vec<V3> = (0..=n).flat_map(|i| (0..5).map(move |j| { let q = polar([0.0; 2], 10.0, TAU * f64::from(i % n) / f64::from(n)); [q[0], q[1], f64::from(j) * 3.0] })).collect();
+        let s = crate::patch::Patch::through(&g, [n as usize + 1, 5], 1e-3).unwrap();
+        assert!(s.shut(0) || s.shut(1));
+        for i in -200..=200 {
+            let q = polar([0.0; 2], 10.0, f64::from(i) * 1e-3);
+            let d = s.dist([q[0], q[1], 5.0]).0;
+            assert!(d.abs() < 2e-3, "{i}: {d}");
+        }
+    }
     /// Von Hand geschrieben: Zoll, Grad, Baugruppe mit zwei Exemplaren und eine Fläche aus Kontrollpunkten.
     #[test]
     fn assemblies_units_and_splines() {
