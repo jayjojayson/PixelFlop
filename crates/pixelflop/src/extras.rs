@@ -612,6 +612,7 @@ impl App {
                 p.rect(Rect::from_center_size(q, Vec2::splat(8.0)), 2.0, Color32::WHITE, Stroke::new(1.5, k.accent), StrokeKind::Middle);
             }
         };
+        self.page_lines(&p.with_clip_rect(rect), &|q| map.scr(q));
         // Zeichenflächen tragen immer ihren Namen.
         let own = self.active_board().map(|l| l.id);
         for l in doc.layers.iter().filter(|l| l.visible) {

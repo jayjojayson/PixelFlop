@@ -261,7 +261,7 @@ mod tests {
             let set = crate::settings::Settings { monitor: "-".into(), recent: vec!["a/b.png".into()], ..Default::default() };
             let mut a = App::new(ui.ctx(), set);
             let (m, p) = a.record_menus(ui);
-            assert!(!recording() && m.len() == 10);
+            assert!(!recording() && m.len() == 11);
             let (all, on) = count(&m);
             // Drei Punkte stehen im Menü mit dem Programmnamen.
             assert!(all + 3 == p.len() && all > 400 && on > 20 && on < all / 2, "{all} {on}");

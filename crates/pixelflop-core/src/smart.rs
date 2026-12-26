@@ -152,7 +152,7 @@ pub(crate) mod shell {
 
 impl SmartObject {
     pub fn new(source: Arc<PixelBuf>, quad: [[f32; 2]; 4]) -> Self {
-        Self { source, quad, warp: None, filters: vec![], inner: None, link: None, stack: None }
+        Self { source, quad, warp: None, filters: vec![], inner: None, link: None, stack: None, clip: None }
     }
     /// Tauscht das Bild aus. Mit `fit` passt es sich in den bisherigen Umriss ein, sonst behält es den Maßstab.
     /// Die Mitte, Drehung und Verzerrung bleiben.

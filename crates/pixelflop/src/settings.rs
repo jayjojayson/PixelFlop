@@ -76,6 +76,9 @@ pub struct Settings {
     pub print3d: Print3d,
     /// Platten, Stangen und Biegen.
     pub shop: crate::cad::shop::Shop,
+    /// 3D-Drucker und Laser oder Schneidplotter.
+    pub printer: pixelflop_cad::print::Setup,
+    pub beam: pixelflop_cad::laser::Beam,
     pub photo: crate::photos::PhotoSet,
     /// Druckprogramm für die Übergabe; leer nimmt das erste gefundene.
     pub slicer: PathBuf,
@@ -149,6 +152,8 @@ impl Default for Settings {
             ai: Default::default(),
             print3d: Default::default(),
             shop: Default::default(),
+            printer: Default::default(),
+            beam: Default::default(),
             photo: Default::default(),
             slicer: PathBuf::new(),
             shapes: vec![],

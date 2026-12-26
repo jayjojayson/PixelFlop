@@ -47,13 +47,15 @@ pub struct FilmAsk {
     pub format: Format,
     /// Einzelne Bilder in einen Ordner statt einer Datei.
     pub single: bool,
+    /// Als Video statt als bewegtes Bild.
+    pub video: Option<crate::film::Kind>,
     pub size: [usize; 2],
     pub fps: u32,
     pub opt: anim::Options,
 }
 impl Default for FilmAsk {
     fn default() -> Self {
-        FilmAsk { format: Format::Gif, single: false, size: [960, 640], fps: 20, opt: anim::Options { transparency: false, ..Default::default() } }
+        FilmAsk { format: Format::Gif, single: false, video: None, size: [960, 640], fps: 20, opt: anim::Options { transparency: false, ..Default::default() } }
     }
 }
 pub struct Line {
@@ -877,8 +879,12 @@ impl App {
     }
 
     pub fn film_ask_ui(&mut self, ui: &mut Ui, a: &mut FilmAsk) -> End {
-        let list = [(0, "GIF"), (1, "WebP"), (2, t("Bewegtes PNG", "Animated PNG")), (3, t("Einzelne PNG-Bilder", "Separate PNG images"))];
+        use crate::film::Kind;
+        let mut list = vec![(0, "GIF"), (1, "WebP"), (2, t("Bewegtes PNG", "Animated PNG")), (3, t("Einzelne PNG-Bilder", "Separate PNG images"))];
+        list.extend([(4, "MP4", Kind::H264), (5, "AVI", Kind::Avi)].into_iter().filter(|v| v.2.works()).map(|v| (v.0, v.1)));
         let mut i = match (a.single, a.format) {
+            _ if a.video == Some(Kind::H264) => 4,
+            _ if a.video.is_some() => 5,
             (true, _) => 3,
             (_, Format::WebP) => 1,
             (_, Format::Png) => 2,
@@ -886,7 +892,8 @@ impl App {
         };
         field(ui, "Format", |ui| {
             if choice(ui, "film-format", &mut i, &list, 170.0) {
-                (a.single, a.format) = (i == 3, [Format::Gif, Format::WebP, Format::Png, Format::Png][i]);
+                (a.single, a.format) = (i == 3, [Format::Gif, Format::WebP, Format::Png, Format::Png, Format::Png, Format::Png][i]);
+                a.video = [None, None, None, None, Some(Kind::H264), Some(Kind::Avi)][i];
             }
         });
         for (n, v) in [(t("Breite", "Width"), 0), (t("Höhe", "Height"), 1)] {
@@ -908,11 +915,11 @@ impl App {
     pub fn film_done(&mut self, a: FilmAsk) {
         let Some(d) = self.m() else { return };
         let (name, twin) = (cad_stem(&d.title), d.twin());
-        let ext = a.format.ext();
+        let ext = a.video.map_or(a.format.ext(), |v| v.ext());
         let p = if a.single {
             self.picker().pick_folder()
         } else {
-            self.picker().add_filter(a.format.name(), &[ext]).set_file_name(format!("{name}.{ext}")).save_file().map(|p| with_ext(p, ext))
+            self.picker().add_filter(ext.to_uppercase(), &[ext]).set_file_name(format!("{name}.{ext}")).save_file().map(|p| with_ext(p, ext))
         };
         let Some(p) = p else { return };
         self.spawn(t("Exportiere", "Exporting"), move || {
@@ -1087,16 +1094,25 @@ pub fn film_write(mut d: CadDoc, a: &FilmAsk, p: &Path, name: &str) -> io::Resul
     let n = (study.round() * a.fps as f64).round().max(1.0) as usize;
     let run = study.stop.then(|| asm::run(&d.design.model, &d.design.state(), &d.design.vars, a.fps as f64, &|_| true));
     let mut list = vec![];
+    let bad = |e: String| io::Error::Io(std::io::Error::other(e));
+    let size = a.size.map(|v| v & !1);
+    let mut film = a.video.map(|k| crate::film::Writer::create(p, k, size[0] as u32, size[1] as u32, a.fps.into(), 0.8, None)).transpose().map_err(bad)?;
     for i in 0..n {
         let at = i as f64 / a.fps as f64;
         d.show(run.as_ref().and_then(|r| r.at(at).cloned()).unwrap_or_else(|| study.at(at)));
-        let Some(b) = pixels(d.picture(a.size[0], a.size[1], &d.cam)) else { continue };
-        if a.single {
+        let [w, h] = if film.is_some() { size } else { a.size };
+        let Some(b) = pixels(d.picture(w, h, &d.cam)) else { continue };
+        if let Some(f) = &mut film {
+            f.push(&backed(&b, a.opt.matte).data).map_err(bad)?;
+        } else if a.single {
             let b = if a.opt.transparency { b } else { backed(&b, a.opt.matte) };
             write_atomic(&p.join(format!("{name}-{:04}.png", i + 1)), &io::flat::encode(&b, &Default::default(), &io::flat::ExportOptions { format: Format::Png, ..Default::default() })?)?;
         } else {
             list.push((b, (1000.0 / a.fps as f64).round() as u32));
         }
+    }
+    if let Some(f) = film {
+        return f.finish().map_err(bad);
     }
     if a.single { Ok(()) } else { write_atomic(p, &anim::encode(&list, a.format, &a.opt)?) }
 }

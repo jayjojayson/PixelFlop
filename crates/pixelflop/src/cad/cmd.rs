@@ -29,6 +29,10 @@ pub enum Group {
     Build,
     Check,
     Insert,
+    /// Fräsen, Schneiden und Drucken.
+    Make,
+    /// Festigkeit, Wärme und Schwingungen.
+    Calc,
     Output,
     View,
     /// Auswahlhilfen, auch während ein Schritt offen ist.
@@ -43,7 +47,7 @@ pub enum Group {
     Sign,
 }
 impl Group {
-    pub const MENUS: [Group; 15] = [Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
+    pub const MENUS: [Group; 17] = [Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Make, Group::Calc, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
     pub fn name(self) -> &'static str {
         match self {
             Group::Sketch => t("Skizze", "Sketch"),
@@ -57,6 +61,8 @@ impl Group {
             Group::Repeat => t("Muster", "Pattern"),
             Group::Build => t("Konstruktion", "Construct"),
             Group::Check => t("Prüfen", "Inspect"),
+            Group::Make => t("Fertigen", "Manufacture"),
+            Group::Calc => t("Berechnen", "Simulate"),
             Group::Insert => t("Einfügen", "Insert"),
             Group::Output => t("Ausgabe", "Output"),
             Group::View => t("Ansicht", "View"),
@@ -197,6 +203,13 @@ cads! {
     Reach Check CadReach "" false "Zugänglichkeit" "Tool Access" "Zeigt, welche Flächen ein Werkzeug erreicht" "Shows which faces a tool can reach";
     Compare Check CadCompare "" false "Vergleichen" "Compare" "Unterschiede zu einem anderen Stand oder einer Datei zeigen" "Show differences to another version or file";
     History Check CadHistory "" false "Verlauf der Datei" "File History" "Frühere Stände ansehen und zurückholen" "Look at earlier versions and bring them back";
+    Mill Make CadMill "" false "Fräsen" "Mill" "Werkzeugbahnen rechnen, den Abtrag ansehen und G-Code sichern" "Calculate toolpaths, preview the removal and save G-code";
+    Laser Make CadLaser "" false "Laser und Schneidplotter" "Laser and Cutting Plotter" "Flache Teile oder Skizzen schneiden, ritzen und Bilder gravieren" "Cut flat parts or sketches, score lines and engrave images";
+    Slice Make CadLayers "" true "Schichten für den Druck" "Slice for Printing" "Körper in Schichten zerlegen, ansehen und als Druckdatei sichern" "Slice bodies into layers, preview them and save the print file";
+    Stress Calc CadLoad "" false "Belastung" "Load" "Spannung, Verformung und Sicherheit unter Kräften" "Stress, deformation and safety under forces";
+    Warm Calc CadHeat "" false "Wärme" "Heat" "Temperaturen im Körper bei Heizung und Kühlung" "Temperatures inside a body with heating and cooling";
+    Tune Calc CadTune "" false "Eigenfrequenzen" "Natural Frequencies" "Bei welchen Frequenzen ein Teil von selbst schwingt" "The frequencies at which a part vibrates by itself";
+    Lighten Calc CadLean "" false "Material sparen" "Save Material" "Eine leichtere Form finden, die dieselbe Last trägt" "Find a lighter shape that carries the same load";
     Link Insert Link "" false "Verknüpfte Datei" "Linked File" "Ein anderes Modell einfügen, das seiner Datei folgt" "Insert another model that follows its file";
     Relink Insert Update "" false "Verknüpfungen aktualisieren" "Update Links" "Verknüpfte Dateien neu einlesen" "Read linked files again";
     ImportMesh Insert CadMesh "" true "STEP, STL, 3MF oder OBJ" "STEP, STL, 3MF or OBJ" "Fertige Körper aus einer Datei einlesen" "Read finished bodies from a file";
@@ -301,7 +314,7 @@ impl Group {
     fn tone(self) -> Color32 {
         match self {
             Group::Sketch | Group::Draw | Group::Output | Group::Sheet => icons::GREEN,
-            Group::Build | Group::Check | Group::Kit | Group::Metal => icons::ORANGE,
+            Group::Build | Group::Check | Group::Kit | Group::Metal | Group::Make | Group::Calc => icons::ORANGE,
             Group::Insert | Group::Rule | Group::Asm | Group::Skin | Group::Pick | Group::Sign => icons::VIOLET,
             Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View | Group::Note => icons::BLUE,
         }
@@ -333,7 +346,7 @@ impl CadCmd {
     /// Fenster und Ansichten, die am Modell nichts bauen.
     pub fn shows(self) -> bool {
         use CadCmd::*;
-        matches!(self, Variants | CutList | FlatOut | Nest | Mass | Bend | Zebra | Reach | Compare | History | Render | SaveView | Quad)
+        matches!(self, Variants | CutList | FlatOut | Nest | Mass | Bend | Zebra | Reach | Compare | History | Render | SaveView | Quad) || matches!(self.group(), Group::Make | Group::Calc)
     }
     pub fn draws(self) -> bool {
         matches!(self.group(), Group::Draw | Group::Change | Group::Rule)
@@ -355,7 +368,7 @@ impl CadCmd {
 const MAIN: &[CadCmd] = {
     use CadCmd::*;
     &[
-        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, FreeForm, Sculpt, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, ImportMesh, ExportStl, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
+        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, FreeForm, Sculpt, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, Mill, Slice, Stress, ImportMesh, ExportStl, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
         DrawPolygon, DrawSlot, DrawText, Dim, Trim, Offset, Round, Aux, RuleFlat, RuleSame, RuleParallel, RulePerp, RuleTangent, RuleEqual,
     ]
 };
@@ -378,6 +391,7 @@ impl App {
             CadCmd::Sketch => matches!(d.mode, Mode::Place),
             CadCmd::Joint => matches!(d.mode, Mode::Join(_)),
             CadCmd::Study => d.film.is_some(),
+            CadCmd::Mill | CadCmd::Slice | CadCmd::Stress | CadCmd::Warm | CadCmd::Tune | CadCmd::Lighten => d.bench.as_ref().is_some_and(|b| b.cmd(d) == c),
             CadCmd::Explode => d.apart,
             CadCmd::Mass => d.mass,
             CadCmd::Zebra => d.zebra,
@@ -406,7 +420,7 @@ impl App {
     pub fn cad_ribbon(&mut self, ui: &mut Ui) {
         let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
         let paper = matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_)));
-        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
+        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Make, Group::Calc, Group::Insert, Group::Output] };
         let mut go = None;
         let k = tk();
         if paper {
@@ -520,13 +534,14 @@ impl App {
                 for c in [Undo, Redo, Clear] {
                     menu_item(ui, c, if c == Clear { t("Löschen", "Delete").into() } else { c.name() }, has, None, &mut go);
                 }
+                sub(ui, Group::Pick.name(), |ui| CadCmd::ALL.iter().filter(|c| c.group() == Group::Pick && self.cad_shows(**c)).for_each(|c| self.cad_item(ui, *c, &mut act)));
                 crate::custom::line(ui);
                 sub(ui, t("Erweiterungen", "Extensions"), |ui| self.ext_menu(ui, &mut go));
                 for c in [X(Extra::Assistant), Palette, Prefs] {
                     menu_item(ui, c, c.name(), true, None, &mut go);
                 }
             });
-            for g in Group::MENUS.into_iter().filter(|g| !matches!(g, Group::Insert | Group::Output) && (*g != Group::Sheet || !self.set.simple)) {
+            for g in Group::MENUS.into_iter().filter(|g| !matches!(g, Group::Insert | Group::Output | Group::Pick) && (*g != Group::Sheet || !self.set.simple)) {
                 ui.add_enabled_ui(has, |ui| {
                     sub(ui, g.name(), |ui| {
                         if g == Group::Sheet {

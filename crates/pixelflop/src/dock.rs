@@ -38,6 +38,7 @@ panels! {
     Paths, Pen, "Pfade", "Paths";
     History, Undo, "Protokoll", "History";
     Actions, Right, "Aktionen", "Actions";
+    Pages, Pages, "Seiten", "Pages";
 }
 
 /// Paneele, die sich einen Platz teilen.

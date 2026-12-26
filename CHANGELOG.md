@@ -3,6 +3,40 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.1] – 2026-12-26
+
+### Neu: Bewegung und Video
+- **Schlüsselbilder** für Lage, Deckkraft, Stile, Text und Einstellungen, mit sieben Verläufen von gleichmäßig bis Aufprallen. Das Schlüsselbild entsteht von selbst, sobald eine Ebene sich ändert.
+- **Videoebenen:** Filme einfügen, kürzen, teilen, beschleunigen und mit allen Ebenen kombinieren.
+- **Tonspuren** mit Lautstärke, Ein- und Ausblenden, sichtbar als Welle in der Zeitleiste.
+- **Zwiebelhaut** für Zeichentrick, die Bilder davor und danach scheinen durch.
+- **Ausgabe** als MP4, MOV, AVI, bewegtes WebP, PNG und GIF oder als einzelne Bilder.
+- PixelFlop bringt keine lizenzpflichtigen Videoteile mit. MP4 und MOV liest und schreibt das Betriebssystem, unter Linux das Paket `ffmpeg`. AVI geht überall.
+
+### Neu: Layout und Druck
+- **Mehrere Seiten** in einem Dokument, einzeln oder als Doppelseiten, mit Rändern, Beschnitt und Seitenzahlen.
+- **Textrahmen verketten:** Der Text läuft im nächsten Rahmen weiter, auf Wunsch auf neuen Seiten.
+- **Tabellen** mit Kopfzeile, Farben, Linien und verbundenen Zellen, auch aus einer Tabellenkalkulation eingefügt.
+- **PDF öffnen** und Seiten auswählen, als einzelne Bilder oder als ein Dokument.
+- **PDF für die Druckerei:** PDF/X-1a und PDF/X-4 mit Beschnitt, Marken und Farbkeil. Text und Formen bleiben Vektoren. Dazu Hefte zum Falzen und mehrere Nutzen je Bogen.
+- **Vorlagen** für Bücher, Broschüren, Faltblätter, Postkarten, Visitenkarten und Etiketten.
+- **QR- und Strichcodes:** QR, Code 128, Code 39, EAN-13, EAN-8 und UPC-A. Die Prüfziffer kontrolliert PixelFlop.
+
+### Neu: Fertigen im 3D-Bereich
+- **Fräsen:** Planfräsen, Schruppen, Taschen, Konturen mit Haltestegen, Bohren und Schlichten, mit Werkzeugtabelle. Die Vorschau zeigt den Abtrag und färbt, wo zu tief gefräst würde oder Material stehen bleibt. Ausgabe als G-Code für GRBL, LinuxCNC, ISO-Steuerungen und Marlin.
+- **Schichten für den 3D-Druck:** eigene Vorschau je Schicht mit Druckzeit und Filament, fünf Füllungen, Stützen, Rand und Vasenmodus. Die Druckdatei passt zu Marlin, Klipper und RepRap.
+- **Laser und Schneidplotter:** Schnittbreite ausgleichen, innen vor außen schneiden, Biegelinien ritzen, Bilder gravieren. Ausgabe als G-Code, HPGL, SVG oder DXF.
+
+### Neu: Berechnen im 3D-Bereich
+- **Belastung:** Spannung, Verformung und Sicherheit unter Kräften, Druck, Drehmoment und Eigengewicht, farbig am Modell.
+- **Wärme** mit Heizung und Kühlung, auf Wunsch samt Wärmedehnung.
+- **Eigenfrequenzen** mit bewegter Vorschau.
+- **Material sparen:** PixelFlop sucht eine leichtere Form, die dieselbe Last trägt, und legt sie als neuen Körper an.
+- Vier neue Werkzeuge für Assistent, MCP und Skripte.
+
+### Geändert
+- „Auswahl“ steht im 3D-Bereich jetzt unter „Bearbeiten“, damit die Menüleiste auch auf kleineren Bildschirmen passt.
+
 ## [0.3.0] – 2026-12-26
 
 ### Neu: Fotos verwalten, der dritte Bereich

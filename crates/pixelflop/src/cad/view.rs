@@ -93,6 +93,15 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
         }
         return s;
     }
+    if let Some(x) = d.bench.as_ref().filter(|_| extras && d.play.is_none() && !sketching).and_then(|b| b.drawn()) {
+        s.items.extend(x.items.iter().cloned());
+        s.lines.extend(x.lines.iter().copied());
+        return s;
+    }
+    if extras {
+        s.lines.extend(super::bench::arrows(d));
+    }
+    let marked = d.bench.as_ref().filter(|_| extras).map(|b| b.marks(d)).unwrap_or_default();
     let painted = d.painted();
     for b in st.bodies.iter().filter(|b| !d.hidden(b.id)) {
         let mut color = d.color(b.id).map(|v| v as f32 / 255.0);
@@ -100,6 +109,7 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
         let look = d.look(b.id);
         let finish = Finish::of(look);
         let mut tint: Vec<(u32, [f32; 3], f32)> = painted.get(&source).map(|v| v.iter().filter(|p| (p.0 as usize) < b.solid.faces.len()).map(|(f, c)| (*f, *c, 1.0)).collect()).unwrap_or_default();
+        tint.extend(marked.iter().filter(|m| m.0 == source).map(|m| (m.1, m.2, 0.75)));
         let tex = look.and_then(|l| l.skin.as_ref()).and_then(|x| d.tex(x, d.color(b.id))).map(|x| (x, if d.flat() { Map::ONE } else { d.map(b.id).back() }));
         let owner = d.design.model.asm.owner(b.id);
         let mut hot = 0.0f32;
@@ -490,10 +500,12 @@ impl App {
         }
         let mut card = self.cad.card.take();
         let fast = self.set.gpu;
+        let printer = self.set.printer.clone();
         let Some(d) = self.mm() else { return };
         let ctx = ui.ctx().clone();
         d.play_tick(ctx.input(|i| i.time), &ctx);
         d.film_tick(ctx.input(|i| i.time), &ctx);
+        d.bench_tick(&ctx, &printer);
         let playing = d.play.is_some() || d.film.as_ref().is_some_and(|f| f.since.is_some());
         let shown = d.shown();
 
@@ -552,7 +564,7 @@ impl App {
             Mode::Form(f) => d.design.before(f.id),
             _ => shown.clone(),
         };
-        let pointer = resp.hover_pos().filter(|p| r.contains(*p) && d.diff.is_none()).filter(|_| !on_cube && !blocked && !moving && !playing && !on_card);
+        let pointer = resp.hover_pos().filter(|p| r.contains(*p) && d.diff.is_none() && d.bench.as_ref().is_none_or(|b| b.drawn().is_none())).filter(|_| !on_cube && !blocked && !moving && !playing && !on_card);
         if !sketching {
             let found = pointer.map(|p| hits(d, &base, &eye, p)).unwrap_or_default();
             let want = active_want(d);

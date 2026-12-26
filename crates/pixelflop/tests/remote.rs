@@ -390,3 +390,32 @@ fn photos_over_mcp_and_command_line() {
     assert!(to.join("Bild_0002-klein.jpg").exists());
     assert_eq!(run(&["output", &f, "--preset", "gibt es nicht"]).status.code(), Some(2));
 }
+#[test]
+fn making_and_analysis_over_mcp() {
+    let d = dir().join("fertigen");
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({}))["model"].clone();
+    for f in [json!({"type": "primitive", "shape": "box", "at": [0, 0, 0], "size": [60, 40, 10], "op": "new"}), json!({"type": "primitive", "shape": "box", "at": [0, 0, 6], "size": [30, 20, 10], "op": "cut"})] {
+        ok(&mut s, "add_feature", json!({"model": m, "feature": f}));
+    }
+    let p = d.join("teil.nc");
+    let v = ok(&mut s, "mill_part", json!({"model": m, "operations": [{"work": "pocket", "tool": 1, "faces": [[0, 0, 6]]}, {"work": "outside", "tabs": 2}], "settings": {"up": "+z", "post": "grbl"}, "path": p}));
+    assert!(v["minutes"].as_f64().unwrap() > 0.5 && v["too_deep_mm2"] == 0.0 && v["rapid_moves_through_material"] == 0, "{v}");
+    assert!(std::fs::read_to_string(&p).unwrap().contains("G1"));
+    assert_eq!(call(&mut s, "mill_part", json!({"model": m, "path": p}))["isError"], true);
+    assert_eq!(call(&mut s, "mill_part", json!({"model": m, "settings": {"nonsense": 1}}))["isError"], true);
+    let v = ok(&mut s, "slice_model", json!({"model": m, "settings": {"infill": 20}, "path": d.join("teil.gcode")}));
+    assert!((48..=51).contains(&v["layers"].as_u64().unwrap()) && v["fits_printer"] == true && d.join("teil.gcode").exists(), "{v}");
+    let v = ok(&mut s, "analyze_part", json!({"model": m, "kind": "load", "cells": 3000, "holds": [{"faces": [[-30, 0, 5]]}], "loads": [{"faces": [[30, 0, 5]], "force": [0, 0, -50]}]}));
+    assert!(v["safety"].as_f64().unwrap() > 1.0 && (v["force_into_holds_n"][2].as_f64().unwrap().abs() - 50.0).abs() < 1.0, "{v}");
+    let v = ok(&mut s, "analyze_part", json!({"model": m, "kind": "modes", "cells": 1000, "modes": 3, "holds": [{"faces": [[-30, 0, 5]]}]}));
+    assert_eq!(v["frequencies_hz"].as_array().unwrap().len(), 3, "{v}");
+    let v = ok(&mut s, "analyze_part", json!({"model": m, "kind": "save", "cells": 1000, "holds": [{"faces": [[-30, 0, 5]]}], "loads": [{"faces": [[30, 0, 5]], "force": [0, 0, -50]}], "add_body": true}));
+    assert!(v["new_body"].is_array(), "{v}");
+    assert_eq!(call(&mut s, "analyze_part", json!({"model": m, "kind": "load"}))["isError"], true);
+    let m = ok(&mut s, "new_model", json!({}))["model"].clone();
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "primitive", "shape": "box", "at": [0, 0, 0], "size": [80, 50, 3], "op": "new"}}));
+    let v = ok(&mut s, "laser_cut", json!({"model": m, "copies": 2, "sheet": [200, 120], "settings": {"out": "svg", "kerf": 0.2}, "path": d.join("platte.svg")}));
+    assert!(v["sheets"][0]["cuts"] == 2 && d.join("platte.svg").exists(), "{v}");
+}

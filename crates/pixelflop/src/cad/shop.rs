@@ -193,15 +193,15 @@ pub fn flatten(src: &[Source], k: f64) -> (Vec<Item>, Vec<String>) {
     (out, miss)
 }
 /// Rechnet abseits der Oberfläche; ein neuer Auftrag ersetzt den alten.
-struct Job<T> {
+pub(super) struct Job<T> {
     rx: Option<Receiver<T>>,
     stop: Arc<AtomicBool>,
 }
 impl<T: Send + 'static> Job<T> {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { rx: None, stop: Default::default() }
     }
-    fn start(&mut self, ctx: &Context, f: impl FnOnce(&AtomicBool) -> T + Send + 'static) {
+    pub fn start(&mut self, ctx: &Context, f: impl FnOnce(&AtomicBool) -> T + Send + 'static) {
         self.stop.store(true, Ordering::Relaxed);
         self.stop = Default::default();
         let (tx, rx) = channel();
@@ -214,7 +214,7 @@ impl<T: Send + 'static> Job<T> {
         });
     }
     /// Ergebnis, sobald es da ist; `Some(None)`, wenn die Rechnung abgebrochen ist.
-    fn poll(&mut self) -> Option<Option<T>> {
+    pub fn poll(&mut self) -> Option<Option<T>> {
         use std::sync::mpsc::TryRecvError::*;
         let r = match self.rx.as_ref()?.try_recv() {
             Ok(v) => Some(v),
@@ -224,7 +224,7 @@ impl<T: Send + 'static> Job<T> {
         self.rx = None;
         Some(r)
     }
-    fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
 }
@@ -312,13 +312,13 @@ fn paint(ui: &Ui, r: Rect, d: &Drawing, names: &[([f64; 2], String)]) {
         p.text(to(*q), Align2::CENTER_CENTER, n, FontId::proportional(11.0), k.accent2);
     }
 }
-fn canvas(ui: &mut Ui, h: f32) -> Rect {
+pub(super) fn canvas(ui: &mut Ui, h: f32) -> Rect {
     let k = tk();
     let r = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover()).0;
     ui.painter().rect(r, k.rad(0.6), k.panel, Stroke::new(1.0, k.border), StrokeKind::Inside);
     r
 }
-fn drag(ui: &mut Ui, v: &mut f64, r: std::ops::RangeInclusive<f64>, dec: usize, unit: &str) {
+pub(super) fn drag(ui: &mut Ui, v: &mut f64, r: std::ops::RangeInclusive<f64>, dec: usize, unit: &str) {
     ui.add(DragValue::new(v).range(r).speed(if dec > 1 { 0.01 } else { 1.0 }).max_decimals(dec).suffix(if unit.is_empty() { String::new() } else { format!(" {unit}") }).update_while_editing(false));
 }
 fn format_ui(ui: &mut Ui, svg: &mut bool) {
@@ -356,6 +356,95 @@ pub fn sorts(items: &[Item]) -> Vec<(usize, f64, Vec<usize>)> {
     v
 }
 impl NestAsk {
+    pub fn new(src: Vec<Source>) -> Self {
+        Self { flats: Flats::new(src), count: vec![], sort: 0, done: None, plan: None, job: Job::new(), sheet: 0 }
+    }
+    /// Nimmt fertig abgewickelte Teile an.
+    pub(super) fn fresh(&mut self, ctx: &Context, shop: &Shop) {
+        if self.flats.update(ctx, shop.k) {
+            self.count = self.flats.items.iter().map(|i| i.ids.len()).collect();
+            (self.done, self.sort) = (None, 0);
+        }
+    }
+    /// Platte, Abstände und Stückzahlen.
+    pub(super) fn side(&mut self, ui: &mut Ui, shop: &mut Shop) {
+        let items = self.flats.items.clone();
+        let sorts = sorts(&items);
+        if sorts.len() > 1 {
+            let names: Vec<String> = sorts.iter().map(|s| format!("{} · {} mm", material_name(s.0), num(s.1))).collect();
+            let opts: Vec<(usize, &str)> = names.iter().enumerate().map(|(i, n)| (i, n.as_str())).collect();
+            field(ui, t("Material", "Material"), |ui| _ = choice(ui, "nest-sort", &mut self.sort, &opts, 140.0));
+        }
+        let s = &mut shop.stock;
+        field(ui, t("Platte", "Sheet"), |ui| {
+            drag(ui, &mut s.size[0], 1.0..=20_000.0, 1, "");
+            ui.label("×");
+            drag(ui, &mut s.size[1], 1.0..=20_000.0, 1, "mm");
+        });
+        field(ui, t("Abstand", "Offset"), |ui| drag(ui, &mut s.gap, 0.0..=200.0, 1, "mm"));
+        field(ui, t("Rand", "Margin"), |ui| drag(ui, &mut s.margin, 0.0..=500.0, 1, "mm"));
+        field(ui, t("Drehen", "Rotate"), |ui| {
+            _ = choice(ui, "nest-turn", &mut s.turns, &[(1, t("nicht", "not at all")), (2, "180°"), (4, "90°"), (8, "45°"), (24, "15°")], 100.0);
+        });
+        section(ui, t("Teile", "Parts"));
+        ScrollArea::vertical().id_salt("nest-parts").max_height(150.0).show(ui, |ui| {
+            for i in sorts.get(self.sort).map_or(&[][..], |s| &s.2) {
+                ui.horizontal(|ui| {
+                    ui.add(DragValue::new(&mut self.count[*i]).range(0..=999).speed(0.1).update_while_editing(false));
+                    ui.add(Label::new(RichText::new(&items[*i].name).size(12.5)).truncate());
+                });
+            }
+        });
+        self.flats.miss_ui(ui);
+    }
+    /// Rechnet den Plan im Hintergrund neu, sobald sich etwas geändert hat.
+    pub(super) fn work(&mut self, ctx: &Context, shop: &Shop) {
+        let want = (shop.stock, self.count.clone(), self.sort);
+        if !self.flats.job.busy() && self.done.as_ref() != Some(&want) && !ctx.egui_is_using_pointer() {
+            self.done = Some(want);
+            (self.plan, self.sheet) = (None, 0);
+            let (p, s) = (self.pieces(), shop.stock);
+            self.job.start(ctx, move |stop| nest::nest(&p, &s, &|| stop.load(Ordering::Relaxed)));
+        }
+        if let Some(r) = self.job.poll() {
+            self.plan = Some(r.unwrap_or(Err(Error::Stopped)));
+        }
+    }
+    /// Gezeigte Platte mit den Namen der Teile.
+    pub(super) fn sheet_now(&mut self, stock: &Stock) -> Option<(Drawing, Vec<([f64; 2], String)>)> {
+        let Some(Ok(plan)) = &self.plan else { return None };
+        self.sheet = self.sheet.min(plan.sheets.checked_sub(1)?);
+        let p = self.pieces();
+        let names = plan.spots.iter().filter(|s| s.sheet == self.sheet).map(|s| (s.map(middle(&p[s.piece].flat)), p[s.piece].name.clone())).collect();
+        Some((Drawing::sheet(&p, plan, stock, self.sheet), names))
+    }
+    pub(super) fn page(&self) -> (usize, usize) {
+        (self.sheet, if let Some(Ok(p)) = &self.plan { p.sheets } else { 0 })
+    }
+    pub(super) fn pages(&mut self, ui: &mut Ui) {
+        let Some(Ok(plan)) = &self.plan else { return };
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(self.sheet > 0, |ui| {
+                if icon_button(ui, Icon::StepBack, 22.0, false, t("Vorige Platte", "Previous sheet")).clicked() {
+                    self.sheet -= 1;
+                }
+            });
+            ui.label(t("Platte {} von {}", "Sheet {} of {}").replacen("{}", &(self.sheet + 1).to_string(), 1).replacen("{}", &plan.sheets.to_string(), 1));
+            ui.add_enabled_ui(self.sheet + 1 < plan.sheets, |ui| {
+                if icon_button(ui, Icon::StepNext, 22.0, false, t("Nächste Platte", "Next sheet")).clicked() {
+                    self.sheet += 1;
+                }
+            });
+            ui.label(RichText::new(format!("{} {} %", t("Genutzt:", "Used:"), num(round(plan.used * 100.0)))).color(tk().muted));
+        });
+    }
+    pub(super) fn waiting(&self, ui: &Ui, r: Rect) {
+        match &self.plan {
+            Some(Err(e)) => wait(ui, r, false, &msg(e.message(de()))),
+            Some(Ok(_)) => wait(ui, r, self.flats.job.busy(), t("Kein Körper lässt sich flach auslegen.", "No body can be laid out flat.")),
+            None => wait(ui, r, true, ""),
+        }
+    }
     fn pieces(&self) -> Vec<Piece> {
         let Some(s) = sorts(&self.flats.items).into_iter().nth(self.sort) else { return vec![] };
         s.2.into_iter().filter(|i| self.count[*i] > 0).map(|i| Piece { name: self.flats.items[i].name.clone(), flat: self.flats.items[i].flat.clone(), count: self.count[i] }).collect()
@@ -378,6 +467,13 @@ impl App {
     pub fn shop_run(&mut self, c: CadCmd) {
         let Some(d) = self.mm() else { return };
         let ask = match c {
+            CadCmd::Laser => {
+                let Some(a) = super::laser::LaserAsk::new(d) else {
+                    self.toast(t("Dafür braucht es ein flaches Teil oder eine Skizze.", "This needs a flat part or a sketch."));
+                    return;
+                };
+                CadAsk::Laser(Box::new(a))
+            }
             CadCmd::CutList => {
                 if rows(d).is_empty() && welds(d).is_empty() {
                     self.toast(t("Es gibt noch keinen Rahmen und kein Rohr.", "There is no frame or pipe yet."));
@@ -391,8 +487,7 @@ impl App {
                     self.toast(t("Es gibt noch keinen Körper.", "There is no body yet."));
                     return;
                 }
-                let flats = Flats::new(src);
-                if c == CadCmd::FlatOut { CadAsk::Flat(Box::new(FlatAsk { flats, sel: 0 })) } else { CadAsk::Nest(Box::new(NestAsk { flats, count: vec![], sort: 0, done: None, plan: None, job: Job::new(), sheet: 0 })) }
+                if c == CadCmd::FlatOut { CadAsk::Flat(Box::new(FlatAsk { flats: Flats::new(src), sel: 0 })) } else { CadAsk::Nest(Box::new(NestAsk::new(src))) }
             }
         };
         self.dialog = Some(Dialog::Ask(Ask::Cad(ask)));
@@ -487,7 +582,7 @@ impl App {
         let (csv, name) = (cut_csv(d, &rows(d), &self.set.shop), format!("{} {}.csv", cad_stem(&d.title), CadCmd::CutList.name()));
         self.save_text(csv, &name, "csv");
     }
-    fn shop_keep(&mut self, s: Shop) {
+    pub(super) fn shop_keep(&mut self, s: Shop) {
         if s != self.set.shop {
             self.set.shop = s;
             self.set.save();
@@ -553,79 +648,21 @@ impl App {
 
     pub fn nest_ui(&mut self, ui: &mut Ui, a: &mut NestAsk) -> End {
         let mut shop = self.set.shop;
-        if a.flats.update(ui.ctx(), shop.k) {
-            a.count = a.flats.items.iter().map(|i| i.ids.len()).collect();
-            (a.done, a.sort) = (None, 0);
-        }
-        let items = a.flats.items.clone();
-        let sorts = sorts(&items);
+        a.fresh(ui.ctx(), &shop);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(268.0);
-                if sorts.len() > 1 {
-                    let names: Vec<String> = sorts.iter().map(|s| format!("{} · {} mm", material_name(s.0), num(s.1))).collect();
-                    let opts: Vec<(usize, &str)> = names.iter().enumerate().map(|(i, n)| (i, n.as_str())).collect();
-                    field(ui, t("Material", "Material"), |ui| _ = choice(ui, "nest-sort", &mut a.sort, &opts, 140.0));
-                }
-                let s = &mut shop.stock;
-                field(ui, t("Platte", "Sheet"), |ui| {
-                    drag(ui, &mut s.size[0], 1.0..=20_000.0, 1, "");
-                    ui.label("×");
-                    drag(ui, &mut s.size[1], 1.0..=20_000.0, 1, "mm");
-                });
-                field(ui, t("Abstand", "Offset"), |ui| drag(ui, &mut s.gap, 0.0..=200.0, 1, "mm"));
-                field(ui, t("Rand", "Margin"), |ui| drag(ui, &mut s.margin, 0.0..=500.0, 1, "mm"));
-                field(ui, t("Drehen", "Rotate"), |ui| {
-                    _ = choice(ui, "nest-turn", &mut s.turns, &[(1, t("nicht", "not at all")), (2, "180°"), (4, "90°"), (8, "45°"), (24, "15°")], 100.0);
-                });
-                section(ui, t("Teile", "Parts"));
-                ScrollArea::vertical().id_salt("nest-parts").max_height(150.0).show(ui, |ui| {
-                    for i in sorts.get(a.sort).map_or(&[][..], |s| &s.2) {
-                        ui.horizontal(|ui| {
-                            ui.add(DragValue::new(&mut a.count[*i]).range(0..=999).speed(0.1).update_while_editing(false));
-                            ui.add(Label::new(RichText::new(&items[*i].name).size(12.5)).truncate());
-                        });
-                    }
-                });
-                a.flats.miss_ui(ui);
+                a.side(ui, &mut shop);
                 format_ui(ui, &mut shop.svg);
             });
             ui.vertical(|ui| {
-                let want = (shop.stock, a.count.clone(), a.sort);
-                if !a.flats.job.busy() && a.done.as_ref() != Some(&want) && !ui.ctx().egui_is_using_pointer() {
-                    a.done = Some(want);
-                    (a.plan, a.sheet) = (None, 0);
-                    let (p, s) = (a.pieces(), shop.stock);
-                    a.job.start(ui.ctx(), move |stop| nest::nest(&p, &s, &|| stop.load(Ordering::Relaxed)));
-                }
-                if let Some(r) = a.job.poll() {
-                    a.plan = Some(r.unwrap_or(Err(Error::Stopped)));
-                }
+                a.work(ui.ctx(), &shop);
                 let r = canvas(ui, 330.0);
-                match &a.plan {
-                    Some(Ok(plan)) if plan.sheets > 0 => {
-                        a.sheet = a.sheet.min(plan.sheets - 1);
-                        let p = a.pieces();
-                        let names: Vec<_> = plan.spots.iter().filter(|s| s.sheet == a.sheet).map(|s| (s.map(middle(&p[s.piece].flat)), p[s.piece].name.clone())).collect();
-                        paint(ui, r, &Drawing::sheet(&p, plan, &shop.stock, a.sheet), &names);
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(a.sheet > 0, |ui| {
-                                if icon_button(ui, Icon::StepBack, 22.0, false, t("Vorige Platte", "Previous sheet")).clicked() {
-                                    a.sheet -= 1;
-                                }
-                            });
-                            ui.label(t("Platte {} von {}", "Sheet {} of {}").replacen("{}", &(a.sheet + 1).to_string(), 1).replacen("{}", &plan.sheets.to_string(), 1));
-                            ui.add_enabled_ui(a.sheet + 1 < plan.sheets, |ui| {
-                                if icon_button(ui, Icon::StepNext, 22.0, false, t("Nächste Platte", "Next sheet")).clicked() {
-                                    a.sheet += 1;
-                                }
-                            });
-                            ui.label(RichText::new(format!("{} {} %", t("Genutzt:", "Used:"), num(round(plan.used * 100.0)))).color(tk().muted));
-                        });
-                    }
-                    Some(Err(e)) => wait(ui, r, false, &msg(e.message(de()))),
-                    Some(Ok(_)) => wait(ui, r, a.flats.job.busy(), t("Kein Körper lässt sich flach auslegen.", "No body can be laid out flat.")),
-                    None => wait(ui, r, true, ""),
+                if let Some(d) = a.sheet_now(&shop.stock) {
+                    paint(ui, r, &d.0, &d.1);
+                    a.pages(ui);
+                } else {
+                    a.waiting(ui, r);
                 }
             });
         });

@@ -83,7 +83,9 @@ die anderen nicht können.
 | `memory` / `words` | Speichergrenzen und aufgehobene Protokolle; Wörterbücher aus dem Netz |
 | `photos` | Der Fotobereich: Übersicht, Einzelbild, Vergleich, Diaschau und Ausgabe |
 | `cad::free` | Griffe für freie Formen und Pinsel zum Modellieren |
-| `cad::shop` | Zuschnittliste, Abwicklung und Plattenbelegung |
+| `cad::shop` / `cad::laser` | Zuschnittliste, Abwicklung und Plattenbelegung; Laser und Schneidplotter |
+| `cad::bench` / `cad::make` | Fräsen, Schichten und Berechnungen mit Anzeige am Modell; dieselben Aufgaben als Werkzeuge |
+| `press` / `film` / `motion` | Seiten, Tabellen, Codes, PDF und Vorlagen; Videos und Ton; Zeitleiste mit Schlüsselbildern |
 | `ai` / `assist` / `generate` | Anbieter, Gespräch mit Werkzeugen, Bilder erzeugen |
 
 Dateizugriffe des Modells bestätigt der Benutzer. Schlüssel stehen in `keys.json` neben den Einstellungen, lesbar nur für das eigene Konto.
@@ -108,6 +110,10 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `patch` / `surface` | Exakte freie Flächen; Flächen füllen, nähen, verlängern, verdicken und stutzen |
 | `cage` / `clay` | Freie Formen aus einem groben Netz; Modellieren mit dem Pinsel, das Netz wird unter ihm feiner |
 | `nest` | Teile platzsparend auf Platten verteilen |
+| `area` | Ebene Flächen verrechnen, versetzen und schraffieren |
+| `cam` / `gcode` | Fräsbahnen und Vorschau des Abtrags, Ausgabe für verschiedene Steuerungen |
+| `print` / `laser` | Schichten und Druckdatei; Schnittfolge und Gravur |
+| `fem` | Belastung, Wärme, Eigenschwingung und Material sparen auf einem Raster aus Quadern |
 | `draw` / `parts` | Weitere Kurven und Bearbeitungen in Skizzen, Normteile |
 | `make` | Extrudieren, Drehen, Führen, Übergang, Grundkörper, Gewinde, Relief aus Bild |
 | `blend` / `offset` / `faces` | Verrunden und Fasen, Aushöhlen, Flächen verschieben, löschen, teilen, ersetzen und prägen, Formschräge |

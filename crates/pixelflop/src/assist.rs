@@ -182,7 +182,7 @@ impl App {
             Err(e) => self.help.lines.push(Line::Error(e)),
             Ok((name, args)) => self.assist_run(move |p, stop| {
                 let r = p.call(&name, args, false, stop)?;
-                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "save_animation" | "render_model" | "describe_drawing" | "view_drawing" | "cut_list" | "flat_pattern" | "nest_parts");
+                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "save_animation" | "render_model" | "describe_drawing" | "view_drawing" | "cut_list" | "flat_pattern" | "nest_parts" | "mill_part" | "slice_model" | "laser_cut" | "analyze_part");
                 p.post(move |a| match r {
                     Out::Image(b) => {
                         let c = a.ctx.clone();
@@ -316,7 +316,7 @@ impl App {
         let what = match c.name.as_str() {
             "open_image" | "open_model" => t("möchte eine Datei öffnen:", "wants to open a file:"),
             "place_image" => t("möchte eine Datei einfügen:", "wants to insert a file:"),
-            "save_image" | "save_model" | "save_animation" | "render_model" | "flat_pattern" | "nest_parts" => t("möchte eine Datei speichern:", "wants to save a file:"),
+            "save_image" | "save_model" | "save_animation" | "render_model" | "flat_pattern" | "nest_parts" | "mill_part" | "slice_model" | "laser_cut" => t("möchte eine Datei speichern:", "wants to save a file:"),
             "list_photos" | "view_photo" => t("möchte Fotos ansehen:", "wants to look at photos:"),
             "mark_photos" => t("möchte Fotos bewerten oder entwickeln. Die Originale bleiben unverändert:", "wants to rate or develop photos. The originals stay unchanged:"),
             "rename_photos" => t("möchte Fotos umbenennen:", "wants to rename photos:"),

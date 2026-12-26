@@ -1311,6 +1311,7 @@ impl App {
             FollowSystem => Some(s.set.follow_system),
             Language(l) => Some(lang() == l),
             X(Extra::Timeline) => Some(s.tl.open),
+            X(Extra::Onion) => Some(s.mo.onion.on),
             X(Extra::Simple) => Some(s.set.simple),
             X(Extra::Expert) => Some(!s.set.simple),
             X(x) if s.view_mark(x).is_some() => s.view_mark(x),
@@ -1338,7 +1339,7 @@ impl App {
                 item(ui, X(Extra::LoadStack));
                 crate::custom::line(ui);
                 let layered = Layered::ALL.map(SaveLayered);
-                for c in [Save, SaveAs, X(Extra::SaveCopy), X(Extra::Revert), Export, X(Extra::ExportLayer), X(Extra::ExportAnim), X(Extra::ExportSets)] {
+                for c in [Save, SaveAs, X(Extra::SaveCopy), X(Extra::Revert), Export, X(Extra::ExportLayer), X(Extra::PdfOut), X(Extra::ExportAnim), X(Extra::ExportFilm), X(Extra::ExportSets)] {
                     item(ui, c);
                 }
                 item(ui, X(Extra::Package));
@@ -1433,7 +1434,15 @@ impl App {
                 crate::custom::line(ui);
                 items!(ui, X(Extra::Variables));
                 sub(ui, t("Messen", "Measurement"), |ui| items!(ui, X(Extra::Measure), X(Extra::MeasureLog), X(Extra::SetScale)));
-                sub(ui, t("Bildfolge", "Animation"), |ui| items!(ui, X(Extra::Timeline), X(Extra::FramesFromLayers), X(Extra::PlayFrames), X(Extra::ExportAnim)));
+                sub(ui, t("Bewegung und Video", "Motion and Video"), |ui| {
+                    items!(ui, X(Extra::Timeline), X(Extra::PlayFrames), X(Extra::Onion));
+                    crate::custom::line(ui);
+                    items!(ui, X(Extra::FramesFromLayers), X(Extra::MotionNew), X(Extra::MotionEnd));
+                    crate::custom::line(ui);
+                    items!(ui, X(Extra::KeyHere), X(Extra::AddVideo), X(Extra::AddSound), X(Extra::CutClip));
+                    crate::custom::line(ui);
+                    items!(ui, X(Extra::ExportAnim), X(Extra::ExportFilm));
+                });
             });
             sub(ui, t("Ebene", "Layer"), |ui| {
                 wide(ui);
@@ -1505,6 +1514,19 @@ impl App {
                 crate::custom::line(ui);
                 sub(ui, t("Groß- und Kleinschreibung", "Change Case"), |ui| items!(ui, X(Extra::Upper), X(Extra::Lower), X(Extra::Title)));
                 items!(ui, X(Extra::Lorem));
+            });
+            sub(ui, t("Layout", "Layout"), |ui| {
+                wide(ui);
+                items!(ui, X(Extra::PageSetup), X(Extra::PageAdd), X(Extra::PageCopy), X(Extra::PageDelete));
+                sub(ui, t("Anordnen", "Arrange"), |ui| items!(ui, X(Extra::PageBack), X(Extra::PageOn)));
+                crate::custom::line(ui);
+                items!(ui, X(Extra::PageNumbers), X(Extra::OnAllPages));
+                crate::custom::line(ui);
+                items!(ui, X(Extra::Chain), X(Extra::ChainNext), X(Extra::ChainPages), X(Extra::Unchain));
+                crate::custom::line(ui);
+                items!(ui, X(Extra::TableNew), X(Extra::CodeNew));
+                crate::custom::line(ui);
+                items!(ui, X(Extra::Templates), X(Extra::PdfOut));
             });
             sub(ui, t("Auswahl", "Select"), |ui| {
                 wide(ui);

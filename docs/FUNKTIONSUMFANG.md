@@ -232,6 +232,52 @@ Die Angaben stehen als `.xmp` neben dem Foto. Das Original ändert PixelFlop nie
 | Bearbeiten | Vernähen, verlängern, verdicken, an Ebene, Fläche oder Körper stutzen |
 | Austausch | STEP mit exakten freien Flächen, offene Flächen bleiben beim Schreiben und Lesen offen |
 
+### Seit 0.3.1: Bewegung und Video
+
+| Bereich | Umfang |
+|---|---|
+| Schlüsselbilder | Lage, Deckkraft, Stil und Inhalt je Ebene, sieben Verläufe, volle Umdrehungen |
+| Video | Als Ebene einfügen, kürzen, teilen, Geschwindigkeit, Lautstärke |
+| Ton | MP3, WAV, M4A, AAC, FLAC, OGG und AIFF, Ein- und Ausblenden, Lautstärke |
+| Zeichentrick | Zwiebelhaut mit einstellbarer Zahl der Nachbarbilder |
+| Ausgabe | MP4 (H.264, HEVC), MOV (ProRes 4444, nur macOS), AVI, WebP, PNG, GIF, einzelne Bilder |
+
+Videoformate wie H.264 und HEVC sind lizenzpflichtig. PixelFlop bringt dafür nichts mit, sondern nutzt, was das System kann:
+
+| System | Liest und schreibt Video mit |
+|---|---|
+| macOS | AVFoundation, schon enthalten |
+| Windows | Media Foundation, schon enthalten; HEVC braucht je nach Rechner eine Erweiterung aus dem Store |
+| Linux | `ffmpeg`, aus der Paketverwaltung zu installieren |
+
+AVI mit JPEG-Bildern liest und schreibt PixelFlop auf allen Systemen selbst.
+
+### Seit 0.3.1: Layout und Druck
+
+| Bereich | Umfang |
+|---|---|
+| Seiten | Mehrere Seiten, Doppelseiten, Ränder, Beschnitt, Seitenzahlen, Ebene auf alle Seiten |
+| Text | Verkettete Rahmen, Fortsetzung auf neuen Seiten |
+| Tabellen | Kopfzeilen, Farben, Linien, verbundene Zellen, Einfügen aus Tabellenkalkulationen |
+| PDF | Öffnen mit Seitenauswahl; Ausgabe als PDF, PDF/X-1a und PDF/X-4 mit Marken, Heft und Nutzen |
+| Vorlagen | Buch, Broschüre, Faltblatt, Postkarte, Visitenkarte, Etiketten, mit oder ohne Beispieltext |
+| Codes | QR, Code 128, Code 39, EAN-13, EAN-8, UPC-A |
+
+### Seit 0.3.1: Fertigen und Berechnen
+
+| Bereich | Umfang |
+|---|---|
+| Fräsen | Sieben Arbeitsgänge, vier Fräser- und Bohrerarten, Rohteil und Nullpunkt, Haltestege, Vorschau des Abtrags, G-Code für vier Steuerungen |
+| 3D-Druck | Schichtvorschau, fünf Füllungen, Stützen, Rand, Vase, Druckzeit und Filament, G-Code für Marlin, Klipper und RepRap |
+| Laser und Plotter | Schnittbreite, Reihenfolge, Ritzen, Gravur von Bildern, Schleppmesser; GRBL, Marlin, HPGL, SVG, DXF |
+| Belastung | Kraft, Druck, Drehmoment, Eigengewicht, Wärmedehnung; Spannung, Verformung und Sicherheit |
+| Wärme | Feste Temperatur, Leistung und Kühlung durch Luft oder Wasser |
+| Schwingung | Eigenfrequenzen mit und ohne Halterung |
+| Material sparen | Form nach Belastung ausdünnen, als neuer Körper |
+
+Alle Berechnungen sind Näherungen für gleichmäßiges Material. Sie helfen beim Entwerfen, ersetzen aber keinen Nachweis für Teile, von denen
+Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohne Material probefahren.
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
@@ -262,7 +308,10 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 - PSD endet bei 30.000 Pixeln Kantenlänge, größere Bilder gehen als PSB.
 - PDN-Dateien aus PixelFlop sind durch Zurücklesen geprüft, noch nicht mit dem Ursprungsprogramm.
 - Programme zum Daraufziehen sind als Ablauf geprüft, noch nicht auf allen drei Systemen gestartet. Sie brauchen das installierte PixelFlop.
-- Die Zeitleiste kennt Einzelbilder, keine Videoebenen.
+- Video ist unter macOS geprüft. Unter Windows und Linux ist dieser Teil übersetzt, aber noch nicht auf echten Rechnern ausprobiert.
+- PDF/X ist nach der Norm geschrieben und durch Zurücklesen geprüft, noch nicht mit dem Prüfprogramm einer Druckerei. PDF mit Kennwort lässt sich nicht öffnen.
+- 3D: Fräsbahnen, Druckdateien und Laserdateien sind in der Vorschau geprüft, noch nicht auf echten Maschinen.
+- 3D: Berechnungen sind mit Formeln für Balken und Wärmeleitung verglichen. Dünne Wände und scharfe innere Ecken trifft das Raster nur grob, dann hilft eine feinere Einstellung.
 - Fremde Vorgabedateien sind mit selbst erzeugten Dateien nach den öffentlichen Formatbeschreibungen geprüft, noch nicht mit vielen echten Sammlungen. Sehr alte Verlaufsdateien (GRD vor Version 5) gehen nicht.
 - Einstellungsebenen und Ebenenstile in PSD sind nach der öffentlichen Formatbeschreibung geschrieben und durch Zurücklesen geprüft. Was sich nicht übertragen lässt, meldet PixelFlop.
 - Das Monitorprofil ist unter Windows und Linux noch nicht an echten Geräten geprüft, mit Wayland gibt es keine Umrechnung. Stiftdruck auf dem Mac ist noch nicht mit einem echten Stift geprüft.

@@ -65,7 +65,7 @@ pub fn frame_at(times: &[u32], loops: u32, ms: u64) -> Option<usize> {
     }
     None
 }
-fn small(p: &PixelBuf, side: u32) -> ColorImage {
+pub fn small(p: &PixelBuf, side: u32) -> ColorImage {
     let k = side as f32 / p.w.max(p.h).max(1) as f32;
     let r;
     let p = if k < 1.0 {
@@ -100,6 +100,9 @@ impl App {
             Extra::PlayFrames => self.play_frames(),
             Extra::ExportAnim => {
                 let Some(d) = self.d() else { return };
+                if d.doc.motion.is_some() {
+                    return self.motion_cmd(Extra::ExportFilm);
+                }
                 if !d.doc.animated() {
                     self.toast(t("Die Zeitleiste hat noch keine zwei Bilder.", "The timeline does not have two frames yet."));
                     return;
@@ -111,6 +114,9 @@ impl App {
         }
     }
     pub fn play_frames(&mut self) {
+        if self.d().is_some_and(|d| d.doc.motion.is_some()) {
+            return self.play_motion();
+        }
         let now = self.ctx.time();
         let Some(d) = self.d().filter(|d| d.doc.animated()) else { return };
         self.tl.play = if self.tl.play.is_some() { None } else { Some((d.uid, now)) };
@@ -189,6 +195,10 @@ impl App {
         let n = frames.len();
         self.tl.sel.retain(|i| *i < n);
         let marked: Vec<usize> = if self.tl.sel.contains(&cur) { self.tl.sel.clone() } else { vec![cur] };
+        if self.d().is_some_and(|d| d.doc.motion.is_some()) {
+            return self.motion_ui(ui);
+        }
+        self.export_tick();
         let mut close = false;
         ui.horizontal(|ui| {
             ui.set_height(28.0);
@@ -204,6 +214,9 @@ impl App {
                 }
                 if ui.button(t("Aus Ebenen", "From Layers")).on_hover_text(t("Jede Ebene wird zu einem Einzelbild", "Every layer becomes a frame")).clicked() {
                     self.anim_cmd(Extra::FramesFromLayers);
+                }
+                if ui.button(t("Bewegung anlegen", "Create Motion")).on_hover_text(t("Schlüsselbilder, Videos und Ton auf einer Zeitachse", "Keyframes, videos and sound on a time axis")).clicked() {
+                    self.motion_cmd(Extra::MotionNew);
                 }
             } else {
                 let on = self.tl.playing();
@@ -277,8 +290,14 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.0);
                 close = icon_button(ui, Icon::Close, 22.0, false, t("Zeitleiste schließen", "Close Timeline")).clicked();
-                if n > 1 && ui.button(t("Exportieren …", "Export…")).clicked() {
-                    self.anim_cmd(Extra::ExportAnim);
+                if n > 1 {
+                    if ui.button(t("Exportieren …", "Export…")).clicked() {
+                        self.anim_cmd(Extra::ExportAnim);
+                    }
+                    if ui.add_enabled(!self.exporting(), Button::new(t("Als Video …", "As Video…"))).clicked() {
+                        self.motion_cmd(Extra::ExportFilm);
+                    }
+                    self.onion_button(ui);
                 }
             });
         });
@@ -404,9 +423,16 @@ pub fn encode_frames(doc: &Document, comp: &pixelflop_core::compose::Compositor,
 impl Doc {
     /// Vor dem Festhalten eines Schritts: Das aktuelle Einzelbild übernimmt, was sich geändert hat.
     pub fn sync_frames(&mut self) {
+        // Verketteter Text fließt neu, Seitenzahlen ziehen nach.
+        self.doc.reflow();
+        let old = self.hist.now().clone();
+        self.doc.number_pages(Some(&old));
         if self.doc.timeline.is_some() {
             let old = self.hist.now().clone();
             self.doc.sync_timeline(&old);
+        }
+        if self.doc.motion.is_some() {
+            self.doc.sync_motion(&old);
         }
     }
 }

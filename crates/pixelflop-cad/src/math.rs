@@ -145,6 +145,11 @@ pub struct Map {
     pub c: [V3; 3],
     pub t: V3,
 }
+impl Default for Map {
+    fn default() -> Self {
+        Map::ONE
+    }
+}
 impl Map {
     pub const ONE: Map = Map { c: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
     pub fn shift(t: V3) -> Map {

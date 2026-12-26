@@ -90,6 +90,9 @@ errors! {
     Members = "Hier ist keine Linie, an der ein Profil entlanglaufen könnte.", "There is no line here for a profile to follow.";
     WeldEdge = "An dieser Kante berühren sich keine zwei Flächen für eine Naht.", "No two faces meet at this edge for a weld.";
     NestFit = "Ein Teil ist größer als die Platte.", "One part is larger than the stock sheet.";
+    Loose = "Das Teil ist nicht rundum festgehalten. Mehr Flächen oder Richtungen festhalten.", "The part is not held firmly. Hold more faces or directions.";
+    NoLoad = "Es wirkt noch keine Kraft.", "There is no load yet.";
+    NoCool = "Es fehlt eine feste Temperatur oder Luft, die kühlt.", "A fixed temperature or cooling air is missing.";
     Stopped = "Abgebrochen.", "Cancelled.";
     Format = "Dieses 3D-Format wird nicht unterstützt.", "This 3D format is not supported.";
 }

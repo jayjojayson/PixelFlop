@@ -53,6 +53,25 @@ pub struct TextSpec {
     /// Text auf einem Pfad oder in einer Form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<Flow>,
+    /// Platz in einer Kette von Rahmen, durch die ein Text läuft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<Chain>,
+    /// Vorlage mit `{n}` und `{N}` für Seite und Seitenzahl.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auto: String,
+}
+
+/// Glied einer Kette verbundener Textrahmen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chain {
+    pub story: u32,
+    pub nr: u32,
+    /// Der erste Absatz begann schon im Rahmen davor.
+    #[serde(default)]
+    pub cont: bool,
+    /// Der letzte Absatz geht im nächsten Rahmen weiter.
+    #[serde(default)]
+    pub more: bool,
 }
 
 /// Feinheiten des Zeichenformats.
@@ -488,7 +507,36 @@ impl TextSpec {
     }
     /// Passt nicht der ganze Text in seine Form?
     pub fn overflows(&self) -> bool {
-        matches!(self.flow, Some(Flow::In { .. })) && layout(self).cut
+        self.stop().is_some()
+    }
+    /// Erstes Zeichen, das nicht mehr in die Form passt.
+    pub fn stop(&self) -> Option<usize> {
+        if matches!(self.flow, Some(Flow::In { .. })) { layout(self).cut } else { None }
+    }
+    /// Trennt den Text; zurück kommt der Teil ab `at` mit allen Formaten.
+    pub fn split_off(&mut self, at: usize) -> TextSpec {
+        let k = self.par_of(at);
+        let mut rest = self.clone();
+        let pars = std::mem::take(&mut rest.pars);
+        rest.splice(0, at, &[]);
+        rest.pars = pars.iter().filter(|p| p.0 >= k && !rest.text.is_empty()).map(|p| (p.0 - k, p.1.clone())).collect();
+        self.pars.clear();
+        self.splice(at, usize::MAX, &[]);
+        self.pars = pars.into_iter().filter(|p| p.0 <= k && !self.text.is_empty()).collect();
+        rest
+    }
+    /// Hängt einen Text samt Formaten an.
+    pub fn append(&mut self, o: &TextSpec) {
+        let (n, k) = (self.text.chars().count(), self.par_of(usize::MAX));
+        let mut segs = if n > 0 { self.segments() } else { vec![] };
+        segs.extend(o.segments().into_iter().map(|s| Span { from: s.from + n, to: s.to + n, look: s.look }));
+        let fresh = n == 0 || self.text.ends_with('\n');
+        let mut pars: Vec<(usize, Par)> = (0..=k).filter(|i| *i < k || !fresh).map(|i| (i, self.par_at(i))).collect();
+        pars.extend((0..=o.par_of(usize::MAX)).filter(|i| *i > 0 || fresh).map(|i| (k + i, o.par_at(i))));
+        self.text += &o.text;
+        self.set_segments(segs);
+        let base = self.par();
+        self.pars = pars.into_iter().filter(|p| p.1 != base).collect();
     }
     pub fn map_colors(&mut self, f: &dyn Fn(Rgba) -> Rgba) {
         self.color = f(self.color);
@@ -520,6 +568,8 @@ impl Default for TextSpec {
             indent: Indent::default(),
             pars: vec![],
             flow: None,
+            chain: None,
+            auto: String::new(),
         }
     }
 }
@@ -814,8 +864,8 @@ struct Line {
 struct Layout {
     looks: Vec<Look>,
     lines: Vec<Line>,
-    /// Ein Teil des Textes fand keinen Platz.
-    cut: bool,
+    /// Ein Teil des Textes fand keinen Platz, ab diesem Zeichen.
+    cut: Option<usize>,
 }
 
 /// Breitester freier Bereich einer Fläche zwischen zwei Höhen.
@@ -944,7 +994,8 @@ fn layout(s: &TextSpec) -> Layout {
         Some(Flow::On { path, flip, .. }) => Track::new(path, *flip).map(|t| t.len()),
         _ => None,
     };
-    let mut out = Layout { looks, lines: vec![], cut: false };
+    let (cont, more) = s.chain.map_or((false, false), |c| (c.cont, c.more));
+    let mut out = Layout { looks, lines: vec![], cut: None };
     let looks = &out.looks;
     let mut y = area.as_ref().map_or(0.0, |a| a.0);
     let mut gap = 0.0;
@@ -956,7 +1007,7 @@ fn layout(s: &TextSpec) -> Layout {
             y += gap + p.indent.before;
         }
         gap = p.indent.after;
-        let mut first = true;
+        let mut first = n > 0 || !cont;
         loop {
             let ind = p.indent.left + if first { p.indent.first } else { 0.0 };
             // Linker Rand, Breite und Zahl der Zeichen dieser Zeile
@@ -965,7 +1016,7 @@ fn layout(s: &TextSpec) -> Layout {
                 let h = size(&g);
                 loop {
                     if y + h > *bottom {
-                        out.cut = true;
+                        out.cut = Some(g.first().map_or(*start, |g| g.at));
                         break 'all;
                     }
                     let r = room(flat, y - inset, y + h + inset).map(|r| (r.0 + inset + ind, r.1 - inset - p.indent.right)).filter(|r| r.1 > r.0);
@@ -997,7 +1048,7 @@ fn layout(s: &TextSpec) -> Layout {
             let w = width(&g);
             let solid = g.iter().rposition(|g| !g.space).map_or(0, |i| i + 1);
             let gaps = g[..solid].iter().filter(|g| g.space).count();
-            let full = p.align == Align::Justify && free && !last && gaps > 0;
+            let full = p.align == Align::Justify && free && (!last || more && n + 1 == pars.len()) && gaps > 0;
             let x = x0 + match p.align {
                 Align::Center => (bw - w) / 2.0,
                 Align::Right => bw - w,
@@ -1019,6 +1070,13 @@ fn layout(s: &TextSpec) -> Layout {
         }
     }
     out
+}
+
+/// Breite der längsten Zeile und Höhe des ganzen Textes.
+pub fn size_of(s: &TextSpec) -> (f32, f32) {
+    let l = layout(s);
+    let w = l.lines.iter().map(|l| l.width).fold(0.0, f32::max);
+    (w, l.lines.last().map_or(0.0, |l| l.y) + s.size * 1.2)
 }
 
 /// Umrisse des Textes in Textkoordinaten, einer je Farbe; die erste Grundlinie liegt bei y = 0.

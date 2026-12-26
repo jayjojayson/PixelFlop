@@ -27,10 +27,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const NAMES: [&str; 29] = [
+pub const NAMES: [&str; 33] = [
     "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "check_model", "to_relief", "undo_model", "save_model", "close_model",
     "set_component", "add_joint", "set_joint", "parts_list", "set_variant", "render_model", "save_animation", "add_drawing", "describe_drawing", "view_drawing", "edit_drawing",
-    "cut_list", "flat_pattern", "nest_parts",
+    "cut_list", "flat_pattern", "nest_parts", "mill_part", "slice_model", "laser_cut", "analyze_part",
 ];
 
 #[derive(Deserialize, Default)]
@@ -123,13 +123,13 @@ fn spot(d: &super::CadDoc, v: &Value) -> Res<(BodyId, Spot)> {
     Ok((read(b.clone())?, s))
 }
 
-fn say(e: Error) -> String {
+pub fn say(e: Error) -> String {
     msg(e.message(de())).to_string()
 }
-fn r3(v: V3) -> V3 {
+pub fn r3(v: V3) -> V3 {
     v.map(|x| (x * 1e4).round() / 1e4 + 0.0)
 }
-fn r1(v: f64) -> f64 {
+pub fn r1(v: f64) -> f64 {
     (v * 1e3).round() / 1e3
 }
 
@@ -456,6 +456,9 @@ impl Pen<'_> {
 
 /// Führt ein Werkzeug des 3D-Bereichs aus.
 pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
+    if super::make::NAMES.contains(&name) {
+        return super::make::run(app, name, v);
+    }
     let a: Args = read(v)?;
     match name {
         "new_model" => {
@@ -935,10 +938,10 @@ fn drawing_path(p: PathBuf, over: bool) -> Res<PathBuf> {
     let p = target(p, over)?;
     if matches!(pixelflop_core::io::extension(&p).as_str(), "dxf" | "svg") { Ok(p) } else { Err("Flat parts can be saved as dxf or svg.".into()) }
 }
-fn store(p: &Path, b: &[u8]) -> Res<()> {
+pub fn store(p: &Path, b: &[u8]) -> Res<()> {
     write_atomic(p, b).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))
 }
-fn target(p: PathBuf, over: bool) -> Res<PathBuf> {
+pub fn target(p: PathBuf, over: bool) -> Res<PathBuf> {
     let p = std::path::absolute(&p).unwrap_or(p);
     if !over && p.exists() {
         return Err(format!("{} {}", t("Die Datei gibt es schon:", "The file already exists:"), p.display()));

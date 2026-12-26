@@ -193,6 +193,10 @@ pub struct Builder {
     names: HashMap<Name, u32>,
 }
 impl Builder {
+    /// Ungeprüft, nur zum Zeigen.
+    pub fn raw(self) -> Solid {
+        Solid { verts: self.verts, tris: self.tris, of: self.of, faces: self.faces, ..Default::default() }
+    }
     pub fn vert(&mut self, p: V3) -> u32 {
         self.verts.push(p);
         self.verts.len() as u32 - 1
@@ -355,11 +359,24 @@ impl Solid {
         }
         Ok(m)
     }
+    /// Körper aus allen Punkten, an denen `f` größer als null ist, in Schritten von `edge`.
+    pub fn level(f: impl Fn(V3) -> f64 + Sync, b: &Bounds, edge: f64, name: Name) -> Result<Solid, Error> {
+        let v = |p: V3| Vec3::new(p[0], p[1], p[2]);
+        let m = Manifold::level_set(|p| f([p.x, p.y, p.z]), manifold_rust::types::Box::from_points(v(b.min), v(b.max)), edge);
+        if m.is_empty() {
+            return Err(Error::AllGone);
+        }
+        let mut g = m.get_mesh_gl64(-1);
+        g.face_id = vec![0; g.tri_verts.len() / 3];
+        Solid::from_mesh(&g, vec![Face::new(name, Surf::Free)])
+    }
     fn back(m: &Manifold, a: &[Face], b: &[Face]) -> Result<Solid, Error> {
         if m.status() != manifold_rust::types::Error::NoError {
             return Err(Error::Failed);
         }
-        let g = m.get_mesh_gl64(-1);
+        Solid::from_mesh(&m.get_mesh_gl64(-1), a.iter().chain(b).cloned().collect())
+    }
+    fn from_mesh(g: &MeshGL64, faces: Vec<Face>) -> Result<Solid, Error> {
         let n = g.num_prop as usize;
         let mut to: Vec<u32> = (0..g.vert_properties.len() as u32 / n.max(1) as u32).collect();
         for (f, t) in g.merge_from_vert.iter().zip(&g.merge_to_vert) {
@@ -369,7 +386,7 @@ impl Solid {
             verts: g.vert_properties.chunks_exact(n.max(1)).map(|c| [tick(c[0]), tick(c[1]), tick(c[2])]).collect(),
             tris: g.tri_verts.chunks_exact(3).map(|c| [0, 1, 2].map(|i| to[c[i] as usize])).collect(),
             of: g.face_id.iter().map(|f| *f as u32).collect(),
-            faces: a.iter().chain(b).cloned().collect(),
+            faces,
             ..Default::default()
         };
         s.sort_faces();

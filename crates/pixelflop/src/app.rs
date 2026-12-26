@@ -145,6 +145,7 @@ pub struct App {
     pub clones: crate::panels::info::Clones,
     pub wins: crate::views::Windows,
     pub tl: crate::timeline::Strip,
+    pub mo: crate::motion::Stage,
     /// Bild, das gerade erzeugt wird.
     pub making: Option<crate::bridge::Stop>,
     pub tx: Sender<(String, Done)>,
@@ -153,6 +154,7 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &Context, mut set: Settings) -> Self {
+        crate::film::start();
         let lib = crate::library::Library::load(&mut set);
         crate::custom::apply(&set);
         lang::set_lang(set.lang.unwrap_or_else(lang::Lang::system));
@@ -227,6 +229,7 @@ impl App {
             clones: Default::default(),
             wins: Default::default(),
             tl: Default::default(),
+            mo: Default::default(),
             making: None,
             tx,
             rx,
@@ -443,8 +446,18 @@ impl App {
                 return;
             }
         }
+        // Bei offener Bewegung werden Videos und Töne zu neuen Spuren.
+        let moving = self.dialog.is_none() && self.tl.open && self.d().is_some_and(|d| d.doc.motion.is_some());
         for f in files {
-            self.open_path(f.path().to_path_buf());
+            let p = f.path().to_path_buf();
+            let e = pixelflop_core::io::extension(&p);
+            if moving && crate::film::EXT.contains(&e.as_str()) {
+                self.add_video(p);
+            } else if moving && pixelflop_core::audio::OPEN_EXT.contains(&e.as_str()) {
+                self.add_sound(p);
+            } else {
+                self.open_path(p);
+            }
         }
     }
     fn drop_hint(&self, ctx: &Context) {

@@ -1,11 +1,14 @@
 //! Dateiformate.
 
+pub mod avi;
+pub mod book;
 pub mod exr;
 pub mod flat;
 mod fx;
 pub mod kra;
 pub mod ora;
 pub mod pdf;
+pub mod pdfin;
 pub mod pdn;
 mod plain;
 pub mod presets;
@@ -59,6 +62,8 @@ pub const PLACES: &[(&str, &str)] = &[
     ("ZIP-Eintrag", "ZIP entry"),
     ("PDN 1 und 2", "PDN 1 and 2"),
     ("TIFF mit Ebenen in diesem Farbmodus", "TIFF with layers in this color mode"),
+    ("AVI über 4 GB", "AVI beyond 4 GB"),
+    ("PDF mit Kennwort", "PDF with a password"),
     ("PSD mit mehr als 56 Kanälen", "PSD with more than 56 channels"),
     ("PSD über 30.000 Pixel Kantenlänge, größere Bilder gehen als PSB", "PSD beyond 30,000 pixels per side, larger images can be saved as PSB"),
 ];
@@ -80,7 +85,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub const OPEN_EXT: &[&str] = &[
     "pixelflop", "psd", "psb", "ora", "kra", "xcf", "pdn", "png", "jpg", "jpeg", "jfif", "webp", "tif", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "pbm", "pgm",
-    "ppm", "hdr", "exr", "dds", "ff", "svg", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef", "srw", "raw", "rwl", "3fr", "fff", "iiq", "erf",
+    "ppm", "hdr", "exr", "dds", "ff", "svg", "pdf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef", "srw", "raw", "rwl", "3fr", "fff", "iiq", "erf",
     "mef", "mos", "mrw", "dcr", "dcs", "kdc", "x3f", "ari", "crm",
 ];
 
@@ -157,6 +162,11 @@ pub fn open_bytes(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
     }
     if data.starts_with(pdn::MAGIC) {
         return pdn::decode(data);
+    }
+    if data.starts_with(b"%PDF") {
+        let b = pdfin::Book::open(data)?;
+        let all: Vec<usize> = (0..b.len().min(100)).collect();
+        return Ok(Opened { doc: pdfin::document(&b, &all, 200.0, true, name)?, notes: vec![] });
     }
     if data.starts_with(b"PK\x03\x04") {
         let z = zip::Archive::open(data)?;

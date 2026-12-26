@@ -3,7 +3,9 @@
 //!
 //! Auf Systemen ohne die jeweilige Funktion tun die Aufrufe nichts.
 
+pub mod sound;
 pub mod swap;
+pub mod video;
 
 use std::path::PathBuf;
 use std::sync::Mutex;

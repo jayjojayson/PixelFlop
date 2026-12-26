@@ -1071,6 +1071,9 @@ pub struct Model {
     /// Technische Zeichnungen.
     #[serde(default, skip_serializing_if = "plain")]
     pub sheets: Vec<crate::sheet::Sheet>,
+    /// Fräsen und Berechnen.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub works: crate::works::Works,
     #[serde(skip)]
     pub blobs: BTreeMap<u32, Blob>,
 }

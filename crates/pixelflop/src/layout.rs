@@ -134,7 +134,7 @@ impl App {
             }
         }
         if self.tl.open {
-            let r = Panel::bottom("timeline").resizable(false).show_separator_line(false).exact_size((126.0 + k.gap).round()).frame(area_frame(k.panel, Margin { left: g, right: g, top: g, bottom: 0 })).show(ui, |ui| {
+            let r = timeline_panel(self.d().is_some_and(|d| d.doc.motion.is_some()), k.gap).frame(area_frame(k.panel, Margin { left: g, right: g, top: g, bottom: 0 })).show(ui, |ui| {
                 if busy {
                     ui.disable();
                 }
@@ -593,4 +593,12 @@ impl App {
             self.set_tool(x);
         }
     }
+}
+
+/// Eine Bildfolge braucht eine Zeile, eine Bewegung Platz für viele Spuren.
+fn timeline_panel(motion: bool, gap: f32) -> Panel {
+    if motion {
+        return Panel::bottom("motion").resizable(true).show_separator_line(false).default_size(250.0).size_range(130.0..=700.0);
+    }
+    Panel::bottom("timeline").resizable(false).show_separator_line(false).exact_size((126.0 + gap).round())
 }

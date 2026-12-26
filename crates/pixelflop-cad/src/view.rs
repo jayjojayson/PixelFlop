@@ -96,6 +96,7 @@ impl Camera {
     }
 }
 
+#[derive(Clone)]
 pub struct Item {
     pub solid: Arc<Solid>,
     pub color: [f32; 3],

@@ -711,6 +711,10 @@ impl App {
             self.film_ui(ui);
             return;
         }
+        if d.bench.is_some() {
+            self.bench_ui(ui);
+            return;
+        }
         let part = d.sel.iter().find_map(|s| if let Pick::Comp(_) | Pick::Joint(_) = s.0 { Some(s.0.clone()) } else { None });
         match part {
             Some(Pick::Comp(c)) => return self.comp_ui(ui, c),

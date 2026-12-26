@@ -2834,3 +2834,184 @@ fn huge_image_stays_usable() {
     time("Hundert ruhige Bilder", &mut h, &mut |h| h.run_steps(100));
     settle(&mut h);
 }
+
+// ---- Layout und Druck ----
+
+fn run(h: &mut H, x: pixelflop::more::Extra) {
+    h.state_mut().run(Cmd::X(x));
+    h.run_steps(4);
+}
+#[test]
+fn a_brochure_goes_to_print_and_comes_back() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Dark);
+    run(&mut h, Extra::Templates);
+    h.get_by_label("Broschüre").click();
+    h.run_steps(2);
+    shot(&mut h, "l-vorlagen");
+    h.get_by_label("Anlegen").click();
+    h.run_steps(4);
+    {
+        let d = &h.state().d().unwrap().doc;
+        assert_eq!(d.pages().len(), 8);
+        assert!(d.book.unwrap().facing);
+    }
+    // Eine Seite anwählen, löschen, zurücknehmen; die Zahlen ziehen nach.
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Seite 3").click();
+    h.run_steps(3);
+    shot(&mut h, "l-seite3");
+    h.run_steps(3);
+    run(&mut h, Extra::PageCopy);
+    let texts = |h: &H| -> Vec<String> { h.state().d().unwrap().doc.all_layers().iter().filter(|l| l.name == "Seitenzahl").filter_map(|l| if let LayerKind::Text(t) = &l.kind { Some(t.text.clone()) } else { None }).collect() };
+    assert_eq!(texts(&h), (2..=9).map(|n| n.to_string()).collect::<Vec<_>>());
+    run(&mut h, Extra::PageDelete);
+    assert_eq!(texts(&h), (2..=8).map(|n| n.to_string()).collect::<Vec<_>>());
+    settle(&mut h);
+    shot(&mut h, "l-broschuere");
+    run(&mut h, Extra::PdfOut);
+    shot(&mut h, "l-pdf-aus");
+    h.state_mut().dialog = None;
+    let p = std::env::temp_dir().join(format!("pixelflop-heft-{}.pdf", std::process::id()));
+    let j = pixelflop_core::io::book::Job { bleed: 3.0, marks: true, ..Default::default() };
+    h.state_mut().write_pdf(j, p.clone());
+    settle(&mut h);
+    h.state_mut().open_path(p.clone());
+    settle(&mut h);
+    settle(&mut h);
+    shot(&mut h, "l-pdf-ein");
+    h.state_mut().docs.clear();
+    if let Some(pixelflop::dialogs::Dialog::Ask(pixelflop::more::Ask::Press(pixelflop::press::PressAsk::In(d)))) = &mut h.state_mut().dialog {
+        d.dpi = 50.0;
+    }
+    h.run_steps(2);
+    h.get_all_by_label("Öffnen").last().unwrap().click();
+    h.run_steps(2);
+    settle(&mut h);
+    let _ = std::fs::remove_file(p);
+    assert_eq!(h.state().d().unwrap().doc.pages().len(), 8);
+}
+#[test]
+fn text_runs_through_frames_tables_and_codes_are_made() {
+    use pixelflop::more::Extra;
+    let mut h = app(Theme::Light);
+    let mut d = Document::new(1240, 1754, 150.0, Some([255; 4]), "Hintergrund");
+    let word = "Der Text läuft von einem Rahmen in den nächsten und findet seinen Platz von selbst. ";
+    d.insert_above_active(Layer::text("Text", TextSpec { text: word.repeat(40), size: 26.0, color: [30, 34, 45, 255], box_width: Some(420.0), matrix: [1.0, 0.0, 0.0, 1.0, 100.0, 140.0], ..Default::default() }));
+    h.state_mut().add_doc(d, "Layout".into(), None, "Neu");
+    h.run_steps(3);
+    run(&mut h, Extra::ChainNext);
+    let count = |h: &H| h.state().d().unwrap().doc.all_layers().iter().filter(|l| matches!(&l.kind, LayerKind::Text(t) if t.chain.is_some() && !t.text.is_empty())).count();
+    assert_eq!(count(&h), 2);
+    run(&mut h, Extra::TableNew);
+    if let Some(pixelflop::dialogs::Dialog::Ask(pixelflop::more::Ask::Press(pixelflop::press::PressAsk::Table(t)))) = &mut h.state_mut().dialog {
+        t.table.rows = pixelflop_core::table::Table::parse("Artikel\tMenge\tPreis\nÄpfel\t4 kg\t11,60 €\nBirnen\t2 kg\t6,40 €\nQuitten\t1 kg\t4,90 €");
+    }
+    h.run_steps(3);
+    shot(&mut h, "l-tabelle");
+    h.get_by_label("Einfügen").click();
+    h.run_steps(3);
+    assert!(h.state().d().unwrap().doc.all_layers().iter().any(|l| l.table.is_some()));
+    run(&mut h, Extra::CodeNew);
+    if let Some(pixelflop::dialogs::Dialog::Ask(pixelflop::more::Ask::Press(pixelflop::press::PressAsk::Code(c)))) = &mut h.state_mut().dialog {
+        c.text = "https://github.com/jayjojayson/PixelFlop".into();
+    }
+    h.run_steps(3);
+    shot(&mut h, "l-code");
+    h.get_by_label("Einfügen").click();
+    h.run_steps(3);
+    h.state_mut().refit(true);
+    settle(&mut h);
+    shot(&mut h, "l-layout");
+    assert_eq!(h.state().d().unwrap().doc.active_layer().unwrap().children().unwrap().len(), 2);
+    run(&mut h, Extra::PageSetup);
+    shot(&mut h, "l-seiten");
+}
+
+/// Eigenes AVI mit Ton: ein roter Balken wandert nach rechts.
+fn small_film(name: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("pixelflop-ui-{}-{name}.avi", std::process::id()));
+    let tone: Vec<i16> = (0..96_000).flat_map(|i| [((i as f32 * 0.05).sin() * (8000.0 + (i / 9600 % 3) as f32 * 8000.0)) as i16; 2]).collect();
+    let mut w = pixelflop_core::io::avi::Writer::create(&p, 320, 180, 25.0, 90, Some(&tone)).unwrap();
+    for f in 0..50u32 {
+        let px: Vec<u8> = (0..180u32).flat_map(|y| (0..320u32).flat_map(move |x| if x / 6 == f { [220, 40, 40, 255] } else { [30, (y) as u8, 120, 255] })).collect();
+        w.push(&px).unwrap();
+    }
+    w.finish().unwrap();
+    p
+}
+
+#[test]
+fn keyframes_videos_and_sound_share_one_timeline() {
+    use pixelflop::more::Extra;
+    use pixelflop::motion::{FilmAsk, What};
+    use pixelflop_core::motion::Channel;
+    let film = small_film("a");
+    let mut h = app(Theme::Dark);
+    h.state_mut().open_path(film.clone());
+    settle(&mut h);
+    let d = h.state().d().unwrap();
+    assert_eq!((d.doc.width, d.doc.height), (320, 180));
+    let m = d.doc.motion.as_ref().unwrap();
+    assert_eq!((m.length, m.fps), (50, 25.0));
+    // Text darüber bewegen: Spur an, Marke ans Ende, verschieben
+    h.state_mut().edit("Text", |d, _| {
+        let l = Layer::text("Titel", TextSpec { text: "Hallo".into(), size: 40.0, color: [255; 4], matrix: [1.0, 0.0, 0.0, 1.0, 20.0, 80.0], ..Default::default() });
+        d.insert_above_active(l);
+        true
+    });
+    settle(&mut h);
+    h.get_by_label("Spur: Titel").click();
+    settle(&mut h);
+    h.get_by_label("Lage bewegen: Titel").click();
+    settle(&mut h);
+    h.state_mut().go_time(40);
+    h.state_mut().edit("Verschieben", |d, _| {
+        let id = d.active;
+        d.layer_mut(id).unwrap().translate(150, 60);
+        true
+    });
+    settle(&mut h);
+    let id = h.state().d().unwrap().doc.active;
+    assert_eq!(h.state().d().unwrap().doc.motion.as_ref().unwrap().track(id, Channel::Place).unwrap().keys.len(), 2);
+    h.state_mut().add_sound(film.clone());
+    settle(&mut h);
+    h.state_mut().go_time(20);
+    h.state_mut().mo.onion.on = true;
+    settle(&mut h);
+    h.get_by_label("Schlüsselbild Lage 0:01.15").click();
+    settle(&mut h);
+    assert_eq!(h.state().mo.sel, Some((id, Channel::Place, 40)));
+    settle(&mut h);
+    shot(&mut h, "m-bewegung");
+    // Ton teilen
+    h.state_mut().go_time(45);
+    h.state_mut().mo.tone = Some(0);
+    run(&mut h, Extra::CutClip);
+    assert_eq!(h.state().d().unwrap().doc.motion.as_ref().unwrap().sounds.len(), 2);
+    // Die Videoebene zeigt zu jeder Zeit das passende Bild.
+    let seen = |h: &H, f: u32| {
+        let d = h.state().d().unwrap();
+        let mut c = d.doc.clone();
+        c.show_time(f);
+        let p = c.plain(&d.comp);
+        (0..53).find(|i| p.get(i * 6 + 3, 170)[0] > 160)
+    };
+    assert_eq!((seen(&h, 0), seen(&h, 33)), (Some(0), Some(33)));
+    // Hinaus als Video und wieder hinein
+    let out = std::env::temp_dir().join(format!("pixelflop-ui-{}-aus.avi", std::process::id()));
+    run(&mut h, Extra::ExportFilm);
+    shot(&mut h, "m-export");
+    h.state_mut().dialog = None;
+    h.state_mut().export_film(FilmAsk { what: What::Film(pixelflop::film::Kind::Avi), scale: 50.0, quality: 90.0, sound: true, range: [11, 50] }, out.clone());
+    let t0 = std::time::Instant::now();
+    while h.state().exporting() && t0.elapsed().as_secs() < 60 {
+        h.state_mut().export_tick();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut a = pixelflop_core::io::avi::Avi::open(&out).unwrap();
+    assert_eq!((a.w, a.h, a.len()), (160, 90, 40));
+    assert!(a.frame(0).unwrap().get(31, 85)[0] > 120);
+    assert!((pixelflop_core::audio::length(&out).unwrap() - 1.6).abs() < 0.05);
+    let _ = std::fs::remove_file(film);
+    let _ = std::fs::remove_file(out);
+}

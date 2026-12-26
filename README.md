@@ -9,6 +9,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 
 ![Bildbearbeitung im Theme Dark](docs/bilder/dark.jpg)
 
+![Dokument mit mehreren Seiten](docs/bilder/seiten.jpg)
+
 - Ebenen, Masken, 16 Einstellungsebenen, Ebenenstile, Smartobjekte, Formen und Text
 - Text auf Pfaden und in Formen, Zeichen- und Absatzformate, Glyphen, Suchen und Ersetzen, Rechtschreibprüfung
 - 64 Werkzeuge und 131 Filter mit Vorschau im Bild
@@ -18,7 +20,9 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
 - RGB, CMYK, Lab und Graustufen, bis 32 Bit je Kanal, Farbprofile und Farbproof
 - Vorgaben für Pinsel, Verläufe, Muster, Stile und Formen in Gruppen, auch aus Dateien anderer Programme
-- Zeitleiste für bewegte GIF-, WebP- und PNG-Bilder
+- Zeitleiste mit Schlüsselbildern, Videoebenen, Tonspuren und Zwiebelhaut, Ausgabe als MP4, AVI, GIF, WebP oder PNG
+- Mehrere Seiten, verkettete Textrahmen, Tabellen, QR- und Strichcodes, Vorlagen vom Buch bis zum Etikett
+- PDF öffnen und für die Druckerei als PDF/X mit Beschnitt und Marken ausgeben
 - Aktionen aufzeichnen, abspielen und auf ganze Ordner anwenden, Serienbilder aus Tabellen
 
 ## 3D-Zeichnen
@@ -28,6 +32,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 ![Freie Form mit Netz und Griffen](docs/bilder/freiform.jpg)
 
 ![Technische Zeichnung mit Schnitt und Einzelheit](docs/bilder/zeichnung.jpg)
+
+![Spannung in einem belasteten Teil](docs/bilder/belastung.jpg)
 
 - Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
@@ -40,7 +46,10 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Teilebibliothek mit Schrauben, Muttern und Lagern samt passender Bohrung
 - Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht, Vorschlag für die Ausrichtung
 - Fertige Bausteine: Zahnräder, Riemenscheiben, Schraubdome, Schnapphaken, Fingerzinken und Wabengitter
-- Teile platzsparend auf Platten verteilen, für Laser und Fräse als DXF oder SVG
+- Fräsbahnen mit Werkzeugtabelle und Vorschau des Abtrags, Ausgabe als G-Code
+- Eigene Schichtvorschau und Druckdatei für 3D-Drucker, mit Stützen und Füllung
+- Laser und Schneidplotter mit Schnittbreite, Reihenfolge und Gravur, Teile platzsparend auf Platten verteilt
+- Belastung, Verformung, Wärme und Eigenfrequenzen berechnen, Material sparen
 - Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker und STEP für CAD-Programme, liest STEP, STL, 3MF, OBJ, SVG und DXF
 - Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
 

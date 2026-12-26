@@ -9,6 +9,9 @@ pub mod looks;
 pub mod panels;
 pub mod paper;
 pub mod sketch;
+pub mod bench;
+pub mod laser;
+pub mod make;
 pub mod shop;
 pub mod slicer;
 pub mod tools;
@@ -132,6 +135,8 @@ pub struct CadDoc {
     pub set: pixelflop_cad::asm::Values,
     pub lead: Option<u32>,
     pub film: Option<world::Film>,
+    /// Fertigen oder Berechnen, solange es offen ist.
+    pub bench: Option<Box<bench::Bench>>,
     /// Explosionsansicht, 0 bis 1.
     pub spread: f64,
     pub apart: bool,
@@ -185,6 +190,7 @@ impl CadDoc {
             set: Default::default(),
             lead: None,
             film: None,
+            bench: None,
             spread: 0.0,
             apart: false,
             quad: None,
@@ -216,6 +222,7 @@ impl CadDoc {
             self.set = self.design.model.asm.study.at(f.t);
         }
         self.pose();
+        self.bench_touch();
         let st = self.here();
         if self.guide && !st.bodies.is_empty() {
             (self.guide, self.origin) = (false, false);

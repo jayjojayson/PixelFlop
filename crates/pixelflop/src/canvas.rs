@@ -1448,7 +1448,8 @@ impl App {
         }
 
         // Bild
-        let play = self.play_texture();
+        let play = self.play_texture().or_else(|| self.motion_texture());
+        let skin = self.onion_texture();
         let Some(d) = self.docs.get_mut(self.cur) else { return };
         let Some(view) = d.view else { return };
         let map = Map::new(rect, view, ppp);
@@ -1471,6 +1472,15 @@ impl App {
                 self.rulers(ui, outer, rect, map);
             }
             return;
+        }
+        if let Some(tex) = skin {
+            let mut m = Mesh::with_texture(tex);
+            for (q, uv) in map.quad([0.0, 0.0, w, h]).into_iter().zip([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]) {
+                m.vertices.push(epaint::Vertex { pos: q, uv: uv.into(), color: Color32::WHITE });
+            }
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(0, 2, 3);
+            p.add(m);
         }
         if d.repeat {
             let q = map.quad([0.0, 0.0, w, h]).to_vec();

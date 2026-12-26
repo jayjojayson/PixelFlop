@@ -174,6 +174,14 @@ extras! {
     ExportSets, false, "Datensätze exportieren …", "Export Data Sets…";
     Timeline, false, "Zeitleiste", "Timeline";
     FramesFromLayers, true, "Einzelbilder aus Ebenen", "Frames from Layers";
+    MotionNew, true, "Bewegung anlegen", "Create Motion";
+    MotionEnd, true, "Bewegung auflösen", "Remove Motion";
+    KeyHere, true, "Schlüsselbild setzen", "Set Keyframe";
+    AddVideo, false, "Video einfügen …", "Add Video…";
+    AddSound, false, "Ton einfügen …", "Add Sound…";
+    CutClip, true, "Clip an der Marke teilen", "Split Clip at Playhead";
+    Onion, false, "Zwiebelhaut", "Onion Skin";
+    ExportFilm, false, "Als Video exportieren …", "Export Video…";
     PlayFrames, false, "Bildfolge abspielen", "Play Animation";
     ExportAnim, false, "Bewegtes Bild exportieren …", "Export Animation…";
     Processor, false, "Bildprozessor …", "Image Processor…";
@@ -203,6 +211,22 @@ extras! {
     PicsHdr, false, "HDR aus Belichtungsreihe", "HDR from Bracket";
     PicsPano, false, "Panorama aus markierten Fotos", "Panorama from Selected Photos";
     Output, false, "Mit Vorgabe und Wasserzeichen ausgeben …", "Export with Preset and Watermark…";
+    CodeNew, false, "QR- oder Strichcode …", "QR Code or Barcode…";
+    TableNew, false, "Tabelle …", "Table…";
+    Templates, false, "Vorlagen …", "Templates…";
+    PageSetup, false, "Seiten einrichten …", "Page Setup…";
+    PageAdd, true, "Neue Seite", "New Page";
+    PageCopy, true, "Seite duplizieren", "Duplicate Page";
+    PageDelete, true, "Seite löschen", "Delete Page";
+    PageBack, true, "Seite nach vorn", "Move Page Backward";
+    PageOn, true, "Seite nach hinten", "Move Page Forward";
+    PageNumbers, true, "Seitenzahlen einfügen", "Insert Page Numbers";
+    OnAllPages, true, "Ebene auf alle Seiten setzen", "Put Layer on All Pages";
+    Chain, true, "Textrahmen verketten", "Link Text Frames";
+    Unchain, true, "Verkettung lösen", "Unlink Text Frames";
+    ChainNext, true, "Text im nächsten Rahmen fortsetzen", "Continue Text in Next Frame";
+    ChainPages, true, "Text auf neuen Seiten fortsetzen", "Continue Text on New Pages";
+    PdfOut, false, "Für den Druck als PDF ausgeben …", "Export PDF for Printing…";
     MakeChange, false, "Bild nach Beschreibung ändern …", "Change Image from Description…";
 }
 impl Extra {
@@ -229,11 +253,11 @@ impl Extra {
     }
     /// Lässt laufende Modi in Ruhe.
     pub fn quiet(self) -> bool {
-        matches!(self, Extra::Timeline | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Timeline | Extra::Onion | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -258,8 +282,10 @@ pub enum Ask {
     Make(crate::generate::Make),
     Photo(crate::photo::PhotoAsk),
     Plus(crate::plus::PlusAsk),
+    Press(crate::press::PressAsk),
     Serial(crate::serial::SerialAsk),
     Anim(crate::timeline::AnimAsk),
+    Film(crate::motion::FilmAsk),
     Cad(crate::cad::looks::CadAsk),
     Ext(crate::ext::ExtAsk),
     Pics(crate::photos::ask::PicsAsk),
@@ -274,8 +300,10 @@ impl Ask {
     pub fn width(&self) -> f32 {
         match self {
             Ask::Plus(p) => p.width(),
+            Ask::Press(p) => p.width(),
             Ask::Serial(_) => 370.0,
             Ask::Anim(_) => 350.0,
+            Ask::Film(_) => 420.0,
             Ask::Cad(a) => a.width(),
             Ask::Ext(a) => a.width(),
             Ask::Pics(a) => a.width(),
@@ -284,7 +312,7 @@ impl Ask {
     }
     /// Die Eingabetaste schreibt hier Zeilen oder gehört den Feldern.
     pub fn typing(&self) -> bool {
-        matches!(self, Ask::Make(_)) || matches!(self, Ask::Plus(p) if p.typing())
+        matches!(self, Ask::Make(_)) || matches!(self, Ask::Plus(p) if p.typing()) || matches!(self, Ask::Press(p) if p.typing())
     }
     /// Der Dialog als Schritt einer Aktion.
     pub fn step(&self) -> Option<Step> {
@@ -304,11 +332,13 @@ impl Ask {
             Ask::Make(m) => m.title(),
             Ask::Photo(p) => p.title(),
             Ask::Plus(p) => p.title(),
+            Ask::Press(p) => p.title(),
             Ask::Serial(p) => p.title(),
             Ask::Cad(a) => a.title(),
             Ask::Ext(a) => a.title(),
             Ask::Pics(a) => a.title(),
             Ask::Anim(_) => t("Bewegtes Bild exportieren", "Export Animation"),
+            Ask::Film(_) => t("Als Video exportieren", "Export Video"),
             Ask::Fonts(_) => t("Fehlende Schriften", "Missing Fonts"),
             Ask::KeepShape { .. } => t("Eigene Form speichern", "Save Custom Shape"),
             Ask::Preset { index: Some(_), .. } => t("Vorgabe umbenennen", "Rename Preset"),
@@ -354,6 +384,7 @@ impl App {
                 }
             }
             Extra::Customize => self.customize(0),
+            Extra::CodeNew | Extra::TableNew | Extra::Templates | Extra::PageSetup | Extra::PageAdd | Extra::PageCopy | Extra::PageDelete | Extra::PageBack | Extra::PageOn | Extra::PageNumbers | Extra::OnAllPages | Extra::Chain | Extra::Unchain | Extra::ChainNext | Extra::ChainPages | Extra::PdfOut => self.press_cmd(x),
             Extra::LoadPresets => self.load_presets(),
             Extra::ToRelief | Extra::ToCanvas => {
                 let Some(d) = self.d() else { return };
@@ -732,6 +763,7 @@ impl App {
             Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::TileOff | Extra::TileColumns | Extra::TileRows | Extra::TileGrid | Extra::NewWindow | Extra::LinkViews => self.view_cmd(x),
             Extra::Indexed | Extra::Bitmap | Extra::ColorTable | Extra::Trap | Extra::FileInfo | Extra::SetScale | Extra::Measure | Extra::MeasureLog | Extra::Variables | Extra::ExportSets => self.plus_cmd(x),
             Extra::Timeline | Extra::FramesFromLayers | Extra::PlayFrames | Extra::ExportAnim => self.anim_cmd(x),
+            Extra::MotionNew | Extra::MotionEnd | Extra::KeyHere | Extra::AddVideo | Extra::AddSound | Extra::CutClip | Extra::Onion | Extra::ExportFilm => self.motion_cmd(x),
             Extra::Processor | Extra::ContactSheet | Extra::FitImage | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart => self.serial_cmd(x),
             Extra::MakeImage => self.ask_make(crate::generate::Mode::New),
             Extra::MakeFill => self.ask_make(crate::generate::Mode::Fill),
@@ -764,8 +796,10 @@ impl App {
             Ask::Make(m) => return self.make_ui(ui, m),
             Ask::Photo(p) => return self.photo_ask_ui(ui, p),
             Ask::Plus(p) => return self.plus_ui(ui, p),
+            Ask::Press(p) => return self.press_ui(ui, p),
             Ask::Serial(p) => return self.serial_ui(ui, p),
             Ask::Anim(p) => return self.anim_ui(ui, p),
+            Ask::Film(p) => return self.video_ui(ui, p),
             Ask::Cad(p) => return self.cad_ask_ui(ui, p),
             Ask::Ext(p) => return self.ext_ui(ui, p),
             Ask::Pics(p) => return self.pics_ask_ui(ui, p),
@@ -826,8 +860,10 @@ impl App {
             Ask::Make(m) => self.make_start(m),
             Ask::Photo(p) => self.photo_ask_done(p),
             Ask::Plus(p) => self.plus_done(p),
+            Ask::Press(p) => self.press_done(p),
             Ask::Serial(p) => self.serial_done(p),
             Ask::Anim(p) => self.anim_done(p),
+            Ask::Film(p) => self.video_done(p),
             Ask::Cad(p) => self.cad_ask_done(p),
             Ask::Ext(p) => self.ext_done(p),
             Ask::Pics(p) => self.pics_ask_done(p),

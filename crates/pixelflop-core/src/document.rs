@@ -115,6 +115,9 @@ pub struct SmartObject {
     /// Verrechnet die Ebenen des Inhalts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<crate::smart::StackMode>,
+    /// Zeigt einen Ausschnitt eines Videos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<Box<crate::motion::Clip>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -350,6 +353,9 @@ pub struct Layer {
     /// Macht eine Gruppe zur Zeichenfläche.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<Board>,
+    /// Macht eine Gruppe zur Tabelle; ihre Ebenen entstehen daraus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<Box<crate::table::Table>>,
     /// Macht eine Gruppe mit Vektormaske zum Rahmen für Bilder.
     #[serde(default, skip_serializing_if = "off")]
     pub frame: bool,
@@ -415,6 +421,7 @@ impl Layer {
             vector: None,
             link: 0,
             board: None,
+            table: None,
             frame: false,
             style: None,
             pixels: Arc::default(),
@@ -446,6 +453,7 @@ impl Layer {
         let (buf, x, y) = match &self.kind {
             LayerKind::Text(t) => crate::text::render(t),
             LayerKind::Shape(s) => crate::shape::render(s),
+            LayerKind::Smart(s) if s.clip.as_ref().is_some_and(|c| c.off) => crate::motion::nothing(),
             LayerKind::Smart(s) => crate::transform::render_smart(s),
             _ => return,
         };
@@ -723,6 +731,10 @@ pub struct Document {
     pub info: crate::meta::FileInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<crate::anim::Timeline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<crate::motion::Motion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<crate::pages::Book>,
     #[serde(default, skip_serializing_if = "crate::dataset::Variables::is_empty")]
     pub variables: crate::dataset::Variables,
     pub name_seq: u32,
@@ -814,6 +826,8 @@ impl Document {
             measured: vec![],
             info: Default::default(),
             timeline: None,
+            motion: None,
+            book: None,
             variables: Default::default(),
             name_seq: 0,
             color: ColorSetup::default(),

@@ -202,7 +202,7 @@ impl App {
 
     pub fn open_dialog(&mut self) {
         let models = [&[pixelflop_cad::io::EXT][..], &pixelflop_cad::io::IN[..]].concat();
-        let all = [io::OPEN_EXT, &models[..], &[crate::ext::EXT]].concat();
+        let all = [io::OPEN_EXT, crate::film::EXT, &models[..], &[crate::ext::EXT]].concat();
         let files = self
             .picker()
             .set_title(t("Öffnen", "Open"))
@@ -212,6 +212,8 @@ impl App {
             .add_filter("PixelFlop", &["pixelflop"])
             .add_filter("PSD, PSB", &["psd", "psb"])
             .add_filter(t("Rohdaten von Kameras", "Camera raw files"), io::raw::EXT)
+            .add_filter("PDF", &["pdf"])
+            .add_filter("Video", crate::film::EXT)
             .add_filter("OpenRaster, Krita, XCF, PDN", &["ora", "kra", "xcf", "pdn"])
             .add_filter(t("Alle Dateien", "All files"), &["*"])
             .pick_files();
@@ -241,6 +243,12 @@ impl App {
             self.finish_modes();
             self.cur = i;
             return;
+        }
+        if crate::film::EXT.contains(&io::extension(&p).as_str()) {
+            return self.open_film(p);
+        }
+        if io::extension(&p) == "pdf" {
+            return self.open_pdf(p);
         }
         let label = format!("{} {}", t("Öffne", "Opening"), file_name(&p));
         let keep = crate::memory::folder().filter(|_| self.set.memory.keep);

@@ -90,6 +90,7 @@ impl App {
                 Pane::Paths => self.paths_panel(ui),
                 Pane::History => self.history_panel(ui),
                 Pane::Actions => self.actions_panel(ui),
+                Pane::Pages => self.pages_panel(ui),
             }
             ui.add_space(6.0);
         });

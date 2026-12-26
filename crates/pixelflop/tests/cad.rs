@@ -1057,6 +1057,7 @@ fn joints_move_parts_and_studies_play() {
     assert!(f.since.is_some() && (f.t - end / 2.0).abs() > 0.1, "{:?} {}", f.since, f.t);
     // Ausgabe als bewegtes Bild
     let p = std::env::temp_dir().join(format!("pixelflop-cad-{}", std::process::id())).join("studie.gif");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let ask = pixelflop::cad::assembly::FilmAsk { size: [160, 120], fps: 4, ..Default::default() };
     pixelflop::cad::assembly::film_write(model(&h).twin(), &ask, &p, "").unwrap();
     let n = pixelflop_core::anim::decode(&std::fs::read(&p).unwrap()).unwrap().layers.len();
@@ -1708,4 +1709,136 @@ fn area_switch_stays_in_place() {
         }
         assert_eq!(seen[0], seen[1]);
     }
+}
+/// Wartet auf eine Rechnung im Hintergrund.
+fn worked(h: &mut H) {
+    for _ in 0..12_000 {
+        h.step();
+        if model(h).bench.as_ref().is_none_or(|b| !b.busy()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(4);
+    calm(h);
+}
+fn press_text(h: &mut H, s: &str) {
+    let r = h.get_by_label(s).rect().center();
+    press(h, r, r);
+}
+fn face_up(h: &H, z: f64) -> (Pick, V3) {
+    let st = model(h).design.state();
+    let s = &st.bodies[0].solid;
+    let f = (0..s.faces.len() as u32).find(|f| s.face_point(*f).is_some_and(|(p, n)| (p[2] - z).abs() < 1e-6 && n[2].abs() > 0.9)).unwrap();
+    (Pick::Face(st.bodies[0].id, f), s.face_point(f).unwrap().0)
+}
+fn pocketed() -> H {
+    use serde_json::json;
+    let cut = |at: [f64; 3], size: [f64; 3]| json!({"type": "primitive", "shape": "box", "at": at, "size": size, "op": "cut"});
+    scene(json!([boxed([0.0; 3], [80.0, 50.0, 12.0]), cut([-15.0, 0.0, 5.0], [36.0, 30.0, 20.0]), cut([25.0, 8.0, 5.0], [16.0, 16.0, 20.0])]))
+}
+#[test]
+fn milling_shows_paths_and_removal() {
+    let mut h = pocketed();
+    h.state_mut().cad_run(CadCmd::Mill);
+    calm(&mut h);
+    press_text(&mut h, "Vorschlag");
+    worked(&mut h);
+    let b = model(&h).bench.as_ref().unwrap();
+    let Some(pixelflop::cad::bench::Out::Mill(m)) = b.result() else { panic!("keine Bahnen") };
+    assert!(m.plan.paths.len() >= 3, "{}", m.plan.paths.len());
+    assert!(b.drawn().is_some_and(|d| !d.items.is_empty() && d.lines.len() > 100));
+    shot(&mut h, "work-mill");
+    h.state_mut().mm().unwrap().bench.as_mut().unwrap().upto = 0.4;
+    worked(&mut h);
+    shot(&mut h, "work-mill-half");
+    // Ein geändertes Modell wirft das Ergebnis weg.
+    let old = model(&h).design.model.works.clone();
+    assert_eq!(old.mill.ops.len(), 6);
+    h.state_mut().cad_run(CadCmd::Mill);
+    assert!(model(&h).bench.is_none());
+}
+#[test]
+fn slicing_shows_layers() {
+    let mut h = pocketed();
+    h.state_mut().cad_run(CadCmd::Slice);
+    calm(&mut h);
+    shot(&mut h, "work-slice-start");
+    press_text(&mut h, "Jetzt berechnen");
+    worked(&mut h);
+    let b = model(&h).bench.as_ref().unwrap();
+    let Some(pixelflop::cad::bench::Out::Print(j)) = b.result() else { panic!("keine Schichten") };
+    assert!((55..=65).contains(&j.job.layers.len()), "{}", j.job.layers.len());
+    let b = h.state_mut().mm().unwrap().bench.as_mut().unwrap();
+    b.layer = 50;
+    b.redraw();
+    calm(&mut h);
+    shot(&mut h, "work-slice");
+}
+#[test]
+fn studies_color_the_part() {
+    use pixelflop_cad::fem;
+    let mut h = pocketed();
+    h.state_mut().cad_run(CadCmd::Stress);
+    calm(&mut h);
+    let st = model(&h).design.state();
+    let s = st.bodies[0].solid.clone();
+    let side = |x: f64| (0..s.faces.len() as u32).find(|f| s.face_point(*f).is_some_and(|(p, n)| (p[0] - x).abs() < 1e-6 && n[0].abs() > 0.9)).unwrap();
+    let id = st.bodies[0].id;
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Face(id, side(-40.0)), [0.0; 3])];
+    h.run_steps(3);
+    press_text(&mut h, "Gewählte Flächen halten");
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Face(id, side(40.0)), [0.0; 3])];
+    h.run_steps(3);
+    press_text(&mut h, "Gewählte Flächen belasten");
+    let w = &model(&h).design.model.works.study;
+    assert_eq!((w.holds.len(), w.loads.len()), (1, 1));
+    assert_eq!(w.loads[0].push, fem::Push::Force([-100.0, 0.0, 0.0]));
+    h.state_mut().mm().unwrap().design.edit("Last", |m| m.works.study.loads[0].push = fem::Push::Force([0.0, 0.0, -300.0]));
+    h.state_mut().mm().unwrap().touch();
+    shot(&mut h, "work-load-start");
+    press_text(&mut h, "Jetzt berechnen");
+    worked(&mut h);
+    let Some(pixelflop::cad::bench::Out::Study(r)) = model(&h).bench.as_ref().unwrap().result() else { panic!("kein Ergebnis") };
+    assert!(r.stress > 0.1 && r.most > 0.0 && r.safety > 1.0, "{} {}", r.stress, r.most);
+    shot(&mut h, "work-load");
+    h.state_mut().cad_run(CadCmd::Lighten);
+    h.state_mut().mm().unwrap().design.edit("Fein", |m| m.works.study.cells = 4000);
+    h.state_mut().mm().unwrap().touch();
+    calm(&mut h);
+    press_text(&mut h, "Jetzt berechnen");
+    worked(&mut h);
+    shot(&mut h, "work-lean");
+    h.get_by_label("Als neuen Körper übernehmen").scroll_to_me();
+    h.run_steps(20);
+    press_text(&mut h, "Als neuen Körper übernehmen");
+    calm(&mut h);
+    let d = model(&h);
+    assert_eq!(d.design.state().bodies.len(), 2);
+    assert!(d.hidden(id) && d.bench.is_none());
+}
+#[test]
+fn heat_starts_from_faces() {
+    let mut h = pocketed();
+    h.state_mut().cad_run(CadCmd::Warm);
+    calm(&mut h);
+    let f = face_up(&h, 0.0);
+    h.state_mut().mm().unwrap().sel = vec![f];
+    h.run_steps(3);
+    press_text(&mut h, "Gewählte Flächen erwärmen");
+    press_text(&mut h, "Luft rundum");
+    press_text(&mut h, "Jetzt berechnen");
+    worked(&mut h);
+    let Some(pixelflop::cad::bench::Out::Study(r)) = model(&h).bench.as_ref().unwrap().result() else { panic!("kein Ergebnis") };
+    assert!(r.range[1] <= 60.5 && r.range[0] > 19.0 && r.range[0] < 60.0, "{:?}", r.range);
+    shot(&mut h, "work-heat");
+}
+#[test]
+fn laser_cuts_parts_and_sketches() {
+    use serde_json::json;
+    let plate = |x: f64, w: f64, d: f64| boxed([x, 0.0, 0.0], [w, d, 4.0]);
+    let mut h = scene(json!([plate(0.0, 180.0, 90.0), plate(200.0, 120.0, 200.0), plate(400.0, 60.0, 160.0)]));
+    h.state_mut().set.shop.stock.size = [400.0, 250.0];
+    window(&mut h, CadCmd::Laser, "work-laser");
+    assert!(h.query_by_label_contains("Schnitte: 3").is_some());
 }
