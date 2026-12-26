@@ -5,7 +5,7 @@
 Kombiniertes Tool für Bildberarbeitung und 3D Objekterstellung, in einem eigenständigen Programm für macOS, Windows und Linux, geschrieben in Rust.
 Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jederzeit zwischen „Bild“, „Fotos“ und „3D“ wechseln.
 
-## Bildbearbeitung
+## Bildbearbeitung 
 
 ![Bildbearbeitung im Theme Dark](docs/bilder/dark.jpg)
 
