@@ -392,7 +392,7 @@ pub fn recognize(s: &Solid, tol: f64, feat: u32) -> Result<Solid, Error> {
     let mut of = vec![u32::MAX; count];
     let mut faces: Vec<Face> = vec![];
     let mut add_face = |surf: Surf| {
-        faces.push(Face { name: Name { feat, part: faces.len() as u32, copy: 0 }, surf, tag: 0 });
+        faces.push(Face::new(Name { feat, part: faces.len() as u32, copy: 0 }, surf));
         faces.len() as u32 - 1
     };
     let total: f64 = net.area.iter().sum();

@@ -3,6 +3,7 @@
 use super::curve::{Curve, basis, span};
 use crate::make::{Loop, Region, area2, inside};
 use crate::math::*;
+use crate::patch::Patch;
 use crate::solid::Surf;
 use std::collections::HashMap;
 
@@ -18,12 +19,23 @@ pub enum Skin {
     Pull(Curve, V3),
     /// Kurve um die z-Achse des Rahmens.
     Spin(Curve, Frame),
-    Net { deg: [usize; 2], k: [Vec<f64>; 2], n: [usize; 2], p: Vec<V3>, w: Vec<f64> },
+    Net { deg: [usize; 2], k: [Vec<f64>; 2], n: [usize; 2], p: Vec<V3>, w: Vec<f64>, shut: [bool; 2] },
 }
 /// Ein Randpunkt: Nummer der Ecke und Lage im Raum.
 pub type Dot = (u32, V3);
 
 impl Skin {
+    /// Netz aus Kontrollpunkten.
+    pub fn net(deg: [usize; 2], k: [Vec<f64>; 2], n: [usize; 2], p: Vec<V3>, w: Vec<f64>) -> Skin {
+        let s = Skin::Net { deg, k, n, p, w, shut: [false; 2] };
+        let ([[a, b], [c, d]], near) = (s.range(), 1e-6 * s.size());
+        let same = |f: &dyn Fn(f64, bool) -> V3| (0..=6).all(|i| dist(f(f64::from(i) / 6.0, false), f(f64::from(i) / 6.0, true)) < near);
+        let is = [same(&|t, e| s.at(if e { b } else { a }, c + (d - c) * t)), same(&|t, e| s.at(a + (b - a) * t, if e { d } else { c }))];
+        match s {
+            Skin::Net { deg, k, n, p, w, .. } => Skin::Net { deg, k, n, p, w, shut: is },
+            s => s,
+        }
+    }
     pub fn at(&self, u: f64, v: f64) -> V3 {
         match self {
             Skin::Plane(f) => f.at([u, v]),
@@ -37,8 +49,13 @@ impl Skin {
                 let q = f.to2(p);
                 f.up(polar([0.0; 2], len2(q), angle2(q) + u), f.height(p))
             }
-            Skin::Net { deg, k, n, p, w } => {
-                let (u, v) = (u.clamp(k[0][deg[0]], k[0][n[0]]), v.clamp(k[1][deg[1]], k[1][n[1]]));
+            Skin::Net { deg, k, n, p, w, shut } => {
+                // Rundum geschlossene Richtungen laufen weiter, offene enden am Rand.
+                let into = |d: usize, t: f64| {
+                    let (a, b) = (k[d][deg[d]], k[d][n[d]]);
+                    if shut[d] && !(a..=b).contains(&t) { a + (t - a).rem_euclid(b - a) } else { t.clamp(a, b) }
+                };
+                let (u, v) = (into(0, u), into(1, v));
                 let (s, t) = (span(&k[0], deg[0], n[0], u), span(&k[1], deg[1], n[1], v));
                 let (a, b) = (basis(&k[0], deg[0], s, u), basis(&k[1], deg[1], t, v));
                 let (mut q, mut sum) = ([0.0; 3], 0.0);
@@ -63,6 +80,21 @@ impl Skin {
             _ => Surf::Free,
         }
     }
+    /// Dieselbe Fläche als Netz aus Kontrollpunkten, soweit sie keine einfache Form hat. `on` begrenzt offene Richtungen.
+    pub fn patch(&self, on: impl Iterator<Item = V3>) -> Option<Patch> {
+        match self {
+            Skin::Net { deg, k, n, p, w, .. } => Some(Patch::new(*deg, k.clone(), *n, p.clone(), w.clone())),
+            Skin::Pull(Curve::Spline { deg, k, p, w }, d) => {
+                let (o, l) = (p[0], dot(*d, *d));
+                let (lo, hi) = on.map(|q| dot(sub(q, o), *d) / l).fold((f64::INFINITY, f64::NEG_INFINITY), |r, h| (r.0.min(h), r.1.max(h)));
+                // Die Kurve darf aus ihrer Ebene ragen; etwas Zugabe deckt das ab.
+                let own = p.iter().map(|q| (dot(sub(*q, o), *d) / l).abs()).fold(0.0, f64::max);
+                (hi > lo).then(|| Patch::pull((*deg, k, p, w), *d, [lo - own, hi + own]))
+            }
+            Skin::Spin(Curve::Spline { deg, k, p, w }, f) => Some(Patch::spin((*deg, k, p, w), f.o, f.n())),
+            _ => None,
+        }
+    }
     /// Perioden in beiden Richtungen.
     fn period(&self) -> [Option<f64>; 2] {
         match self {
@@ -71,10 +103,9 @@ impl Skin {
             Skin::Torus(..) => [Some(TAU); 2],
             Skin::Pull(c, _) => [c.range().1, None],
             Skin::Spin(c, _) => [Some(TAU), c.range().1],
-            Skin::Net { .. } => {
-                let [[a, b], [c, d]] = self.range();
-                let shut = |f: &dyn Fn(f64, bool) -> V3| (0..=6).all(|i| dist(f(f64::from(i) / 6.0, false), f(f64::from(i) / 6.0, true)) < 1e-6 * self.size());
-                [shut(&|t, e| self.at(if e { b } else { a }, c + (d - c) * t)).then_some(b - a), shut(&|t, e| self.at(a + (b - a) * t, if e { d } else { c })).then_some(d - c)]
+            Skin::Net { shut, .. } => {
+                let r = self.range();
+                [0, 1].map(|d| shut[d].then_some(r[d][1] - r[d][0]))
             }
         }
     }
@@ -499,7 +530,7 @@ impl Skin {
             })
             .collect();
         // Region würde Ränder umdrehen; ihre Richtung stimmt schon.
-        let r = Region { outer: l.remove(0), holes: l };
+        let r = Region { outer: l.remove(0), holes: l, ..Region::default() };
         let mut t: Vec<[u32; 3]> = r.fill().into_iter().filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).collect();
         if t.is_empty() {
             return None;

@@ -33,6 +33,7 @@ struct Solid {
     @location(5) own: vec3f, // Lage im Körper, bezogen auf seine Mitte
     @location(6) @interpolate(flat) tex: u32,
     @location(7) @interpolate(flat) gloss: f32,
+    @location(8) @interpolate(flat) open: f32, // offene Fläche mit zwei Seiten
 }
 @vertex
 fn solid(@builtin(vertex_index) i: u32, @location(0) p: vec3f, @location(1) n: vec4f, @location(2) face: u32, @location(3) off: vec4f, @location(4) color: vec4f, @location(5) info: vec4u) -> Solid {
@@ -47,6 +48,7 @@ fn solid(@builtin(vertex_index) i: u32, @location(0) p: vec3f, @location(1) n: v
     o.own = p;
     o.tex = info.w;
     o.gloss = color.a;
+    o.open = off.w;
     return o;
 }
 fn part(i: u32) -> f32 {
@@ -82,9 +84,9 @@ fn skin(t: u32, own: vec3f, n: vec3f, step: f32) -> vec3f {
     let k = g / max(g.x + g.y + g.z, 1e-12);
     return texel(at, w, h, q.yz) * k.x + texel(at, w, h, q.xz) * k.y + texel(at, w, h, q.xy) * k.z;
 }
-fn shade(i: Solid) -> vec4f {
+fn shade(i: Solid, front: bool) -> vec4f {
     var c = i.color;
-    let n = normalize(i.normal);
+    let n = normalize(i.normal) * select(1.0, -1.0, !front && i.open > 0.5);
     let step = length(max(abs(dpdx(i.own)), abs(dpdy(i.own))));
     if i.tex > 0u {
         c = skin(i.tex - 1u, i.own, n, step);
@@ -108,8 +110,8 @@ fn shade(i: Solid) -> vec4f {
     return vec4f(c * k + pow(max(dot(n, v.half.xyz), 0.0), 4.0 + 250.0 * i.gloss * i.gloss) * 0.38 * i.gloss, 1.0);
 }
 @fragment
-fn whole(i: Solid) -> @location(0) vec4f {
-    return shade(i);
+fn whole(i: Solid, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return shade(i, front);
 }
 struct Cut {
     @location(0) color: vec4f,
@@ -118,14 +120,14 @@ struct Cut {
 @fragment
 fn cut(i: Solid, @builtin(front_facing) front: bool) -> Cut {
     var o: Cut;
-    o.color = shade(i);
+    o.color = shade(i, front);
     // Jede der vier Abtaststellen für sich, damit die Schnittkante glatt bleibt.
     let h = dot(i.at, v.clip.xyz) - v.clip.w - 1e-5;
     let g = vec2f(dpdx(h), dpdy(h));
     let s = h + vec4f(dot(g, vec2f(-0.125, -0.375)), dot(g, vec2f(0.375, -0.125)), dot(g, vec2f(-0.375, 0.125)), dot(g, vec2f(0.125, 0.375)));
     let m = select(vec4u(0u), vec4u(1u, 2u, 4u, 8u), s <= vec4f(0.0));
     o.mask = m.x | m.y | m.z | m.w;
-    if !front {
+    if !front && i.open < 0.5 {
         // Innenseiten hinter der Schnittebene erscheinen als Schnittfläche mit Schraffur.
         let line = (u32(i.pos.x) + u32(i.pos.y)) % 9u == 0u;
         o.color = vec4f(v.cap.rgb * select(1.0, 0.72, line), 1.0);

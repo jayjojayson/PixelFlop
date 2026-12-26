@@ -68,7 +68,7 @@ impl FileInfo {
         *self == Self { shot: self.shot.clone(), ..Default::default() }
     }
     /// Ergänzt, was hier noch fehlt.
-    fn fill(&mut self, o: FileInfo) {
+    pub fn fill(&mut self, o: FileInfo) {
         let put = |a: &mut String, b: String| if a.is_empty() { *a = b };
         put(&mut self.title, o.title);
         put(&mut self.author, o.author);
@@ -358,6 +358,52 @@ pub fn to_resources(i: &FileInfo) -> Vec<(u16, Vec<u8>)> {
 // ---- XMP ----
 
 fn from_xmp(d: &[u8]) -> Option<FileInfo> {
+    side(d).map(|s| s.info)
+}
+/// Eigener Namensraum für Werte, die es in den üblichen Angaben nicht gibt.
+const NS_OWN: &str = "https://github.com/jayjojayson/PixelFlop/ns/1.0/";
+/// Namen der Farbmarken, wie sie in den Dateien stehen. Null heißt keine.
+pub const LABELS: [&str; 6] = ["", "Red", "Yellow", "Green", "Blue", "Purple"];
+
+/// Begleitdatei neben einem Foto: Angaben, Marken und Entwicklung.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Side {
+    pub info: FileInfo,
+    /// Platz in `LABELS`
+    pub label: u8,
+    /// Aussortiert
+    pub reject: bool,
+    /// Regler der Entwicklung
+    pub develop: Option<Vec<f32>>,
+    /// Von uns geschrieben?
+    #[serde(skip)]
+    pub own: bool,
+}
+impl Side {
+    pub fn to_xmp(&self) -> String {
+        let mut more = format!(" xmlns:pf=\"{NS_OWN}\" pf:Version=\"1\"");
+        if let Some(l) = LABELS.get(self.label as usize).filter(|l| !l.is_empty()) {
+            more += &format!(" xmp:Label=\"{l}\"");
+        }
+        if self.reject {
+            more += " xmp:Rating=\"-1\"";
+            if self.info.rating > 0 {
+                more += &format!(" pf:Rating=\"{}\"", self.info.rating);
+            }
+        }
+        if let Some(v) = &self.develop {
+            more += &format!(" pf:Develop=\"{}\"", v.iter().map(f32::to_string).collect::<Vec<_>>().join(" "));
+        }
+        let mut i = self.info.clone();
+        if self.reject {
+            i.rating = 0;
+        }
+        xmp_with(&i, &more)
+    }
+}
+/// Liest eine Begleitdatei oder einen eingebetteten XMP-Block.
+pub fn side(d: &[u8]) -> Option<Side> {
     let s = std::str::from_utf8(d).ok()?.trim_matches(['\0', '\u{feff}', ' ', '\n', '\r']);
     let x = roxmltree::Document::parse_with_options(s, roxmltree::ParsingOptions { allow_dtd: false, ..Default::default() }).ok()?;
     let mut o = FileInfo::default();
@@ -381,13 +427,23 @@ fn from_xmp(d: &[u8]) -> Option<FileInfo> {
     o.copyright = one(NS_DC, "rights");
     o.keywords = get(NS_DC, "subject");
     o.url = one(&format!("{NS_XMP}rights/"), "WebStatement");
-    o.rating = one(NS_XMP, "Rating").parse::<f32>().map_or(0, |v| v.clamp(0.0, 5.0) as u8);
+    let r = one(NS_XMP, "Rating").parse::<f32>().unwrap_or(0.0);
+    let mut o = Side { reject: r < 0.0, own: !one(NS_OWN, "Version").is_empty(), info: o, ..Default::default() };
+    o.info.rating = if o.reject { one(NS_OWN, "Rating").parse().unwrap_or(0).min(5) } else { r.clamp(0.0, 5.0) as u8 };
+    let l = one(NS_XMP, "Label");
+    o.label = LABELS.iter().skip(1).position(|n| n.eq_ignore_ascii_case(&l)).map_or(0, |i| i as u8 + 1);
+    let v: Vec<f32> = one(NS_OWN, "Develop").split_whitespace().map_while(|v| v.parse().ok()).filter(|v: &f32| v.is_finite()).collect();
+    o.develop = (v.len() == crate::photo::COUNT).then_some(v);
     Some(o)
 }
 fn to_xmp(i: &FileInfo) -> String {
+    xmp_with(i, "")
+}
+fn xmp_with(i: &FileInfo, more: &str) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let mut s = format!("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"{NS_META}\">\n <rdf:RDF xmlns:rdf=\"{NS_RDF}\">\n  <rdf:Description rdf:about=\"\" xmlns:dc=\"{NS_DC}\" xmlns:xmp=\"{NS_XMP}\" xmlns:xmpRights=\"{NS_XMP}rights/\"");
     s += " xmp:CreatorTool=\"PixelFlop\"";
+    s += more;
     if i.rating > 0 {
         s += &format!(" xmp:Rating=\"{}\"", i.rating);
     }

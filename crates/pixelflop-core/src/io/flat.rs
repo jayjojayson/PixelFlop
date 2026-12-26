@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use std::io::Cursor;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Format {
     Png,
     Jpeg,

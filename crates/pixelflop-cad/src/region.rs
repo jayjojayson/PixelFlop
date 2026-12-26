@@ -120,7 +120,7 @@ fn faces(pts: &[V2], mut segs: Vec<Seg>) -> Vec<Region> {
         let l = to_loop(c);
         let a = l.area();
         if a > 1e-9 {
-            solid.push(Region { outer: l, holes: vec![] });
+            solid.push(Region { outer: l, ..Region::default() });
         } else if a < -1e-9 {
             outside.push(l);
         }

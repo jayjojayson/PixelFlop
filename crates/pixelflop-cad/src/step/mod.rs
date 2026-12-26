@@ -1,6 +1,6 @@
 //! Austausch mit anderen CAD-Programmen über STEP: echte Flächen statt Dreiecke.
 
-mod curve;
+pub(crate) mod curve;
 mod parse;
 mod read;
 mod skin;

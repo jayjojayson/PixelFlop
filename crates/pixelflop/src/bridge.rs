@@ -55,6 +55,7 @@ impl Call {
     /// Greift auf Dateien zu oder verwirft Arbeit.
     fn risky(&self) -> bool {
         matches!(self.name.as_str(), "open_image" | "save_image" | "place_image" | "close_image" | "open_model" | "save_model" | "close_model" | "save_animation")
+            || crate::photos::tools::NAMES.contains(&self.name.as_str())
             // Ein Pfad schreibt eine Datei, ohne ihn ist es nur ein Blick.
             || matches!(self.name.as_str(), "render_model" | "flat_pattern" | "nest_parts") && !self.args["path"].is_null()
     }

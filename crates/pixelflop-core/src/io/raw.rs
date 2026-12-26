@@ -4,6 +4,7 @@ use super::{Error, Result};
 use crate::buffer::{PixelBuf, lumaf};
 use crate::color::{decode_srgb, encode_srgb};
 use crate::document::{Document, Layer, size_ok};
+use crate::meta::{FileInfo, Shot};
 use crate::photo;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::imgop::xyz::Illuminant;
@@ -26,6 +27,55 @@ pub fn decode(data: &[u8]) -> Result<PixelBuf> {
         Ok(r) => r,
         Err(_) => Err(Error::Unsupported("RAW".into())),
     }
+}
+
+/// Lässt `f` mit dem passenden Leser arbeiten; Abstürze der Bibliothek werden zu „nichts“.
+fn with<T>(data: &[u8], f: impl FnOnce(&dyn rawler::decoders::Decoder, &rawler::rawsource::RawSource) -> Option<T>) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let src = rawler::rawsource::RawSource::new_from_shared_vec(Arc::new(data.to_vec()));
+        let dec = rawler::get_decoder(&src).ok()?;
+        f(&*dec, &src)
+    }))
+    .ok()
+    .flatten()
+}
+/// Vorschau, die die Kamera in die Datei gelegt hat, schon richtig gedreht.
+pub fn preview(data: &[u8]) -> Option<PixelBuf> {
+    with(data, |d, s| {
+        let p = Default::default();
+        let turn = d.raw_metadata(s, &p).ok().and_then(|m| m.exif.orientation).unwrap_or(1);
+        let i = [d.preview_image(s, &p), d.full_image(s, &p), d.thumbnail_image(s, &p)].into_iter().find_map(|i| i.ok().flatten())?;
+        let i = i.to_rgba8();
+        Some(turned(PixelBuf::from_raw(i.width(), i.height(), i.into_raw())?, turn))
+    })
+}
+/// Aufnahmedaten, auch aus Formaten ohne gewöhnliches EXIF.
+pub fn info(data: &[u8]) -> FileInfo {
+    let mut o = crate::meta::read(data);
+    if o.shot.as_ref().is_some_and(|s| !s.taken.is_empty() && s.time > 0.0) {
+        return o;
+    }
+    let got = with(data, |d, s| {
+        let m = d.raw_metadata(s, &Default::default()).ok()?;
+        let e = m.exif;
+        let q = |r: Option<rawler::formats::tiff::Rational>| r.filter(|r| r.d != 0).map_or(0.0, |r| r.n as f64 / r.d as f64);
+        Some(Shot {
+            make: m.make,
+            model: m.model,
+            lens: e.lens_model.unwrap_or_default(),
+            taken: e.date_time_original.or(e.create_date).unwrap_or_default(),
+            time: q(e.exposure_time),
+            aperture: q(e.fnumber),
+            iso: e.iso_speed_ratings.map(u32::from).or(e.iso_speed).unwrap_or(0),
+            focal: q(e.focal_length),
+            place: None,
+        })
+    });
+    if let Some(mut s) = got {
+        s.place = o.shot.take().and_then(|s| s.place);
+        o.shot = Some(Box::new(s));
+    }
+    o
 }
 
 /// Startwerte für den Entwickler, die Helligkeit richtet sich nach der Aufnahme.
@@ -86,8 +136,12 @@ fn read(data: &[u8]) -> Result<PixelBuf> {
             p.rows(|y, r| (0..r.len()).for_each(|x| r.put(x, put(colored(&m.data[y * d.w + x], &wb, &to)))));
         }
     }
+    Ok(turned(p, turn))
+}
+/// Dreht nach der Angabe der Kamera.
+fn turned(p: PixelBuf, turn: u16) -> PixelBuf {
     use image::metadata::Orientation::*;
-    Ok(match image::metadata::Orientation::from_exif(turn as u8).unwrap_or(NoTransforms) {
+    match image::metadata::Orientation::from_exif(turn as u8).unwrap_or(NoTransforms) {
         NoTransforms => p,
         Rotate90 => p.rot90(),
         Rotate180 => p.rot90().rot90(),
@@ -96,7 +150,7 @@ fn read(data: &[u8]) -> Result<PixelBuf> {
         FlipVertical => p.flip_v(),
         Rotate90FlipH => p.rot90().flip_h(),
         Rotate270FlipH => p.rot90().rot90().rot90().flip_h(),
-    })
+    }
 }
 
 /// Kamerawerte weißabgleichen und umrechnen. Ausgebrannte Stellen werden neutral statt rosa.

@@ -79,6 +79,8 @@ pub struct App {
     pub act: Act,
     /// Der 3D-Bereich mit seinen offenen Modellen.
     pub cad: crate::cad::Cad,
+    /// Fotos verwalten
+    pub pics: crate::photos::Photos,
     pub sys: crate::system::System,
     pub xf: Option<Transform>,
     pub crop: Option<Crop>,
@@ -173,6 +175,7 @@ impl App {
             bg,
             act: Act::None,
             cad: Default::default(),
+            pics: Default::default(),
             sys: Default::default(),
             xf: None,
             crop: None,
@@ -414,6 +417,12 @@ impl App {
     }
 
     fn window_title(&self) -> String {
+        if self.pics.on {
+            return match &self.pics.place {
+                crate::photos::Place::Folder(d) => format!("{} – PixelFlop", crate::files::file_name(d)),
+                _ => format!("{} – PixelFlop", t("Fotos", "Photos")),
+            };
+        }
         if let Some(d) = self.m() {
             return format!("{}{} – PixelFlop", if d.dirty() { "• " } else { "" }, d.title);
         }
@@ -426,7 +435,7 @@ impl App {
     fn drops(&mut self) {
         let files = self.ctx.input(|i| i.raw.dropped_files.clone());
         // Ein einzelnes Bild fällt in den ausgewählten Rahmen.
-        let frame = self.dialog.is_none() && self.m().is_none() && self.d().is_some_and(|d| d.doc.frame_of(d.doc.active).is_some());
+        let frame = self.dialog.is_none() && self.m().is_none() && !self.pics.on && self.d().is_some_and(|d| d.doc.frame_of(d.doc.active).is_some());
         if let (true, [f]) = (frame, &files[..]) {
             let p = f.path().to_path_buf();
             if pixelflop_core::io::OPEN_EXT.contains(&pixelflop_core::io::extension(&p).as_str()) {

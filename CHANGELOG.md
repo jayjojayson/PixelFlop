@@ -3,6 +3,29 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.0] – 2026-12-26
+
+### Neu: Fotos verwalten, der dritte Bereich
+- **Ordner mit Vorschau**, Sternen, Farben, Ablehnen, Stichwörtern, Suche und Filter. Die Originale bleiben unverändert, alle Angaben liegen in kleinen Dateien daneben (`.xmp`).
+- **RAW-Entwicklung übertragen:** Einstellungen kopieren und auf viele Fotos anwenden, als Vorgabe sichern, jederzeit zurücknehmen.
+- **Vergleichen:** mehrere Aufnahmen nebeneinander, Serien und Belichtungsreihen erkennt PixelFlop selbst und schlägt die schärfste vor.
+- **Umbenennen in Serie** nach Muster, RAW und JPEG derselben Aufnahme behalten denselben Namen. Dazu **Sammlungen** und **Diaschau**.
+- **Ausgabe** mit Vorgaben für Web und Druck: Größe, Schärfe, Dateigröße und **Wasserzeichen** aus Text oder Bild.
+- Kommandozeile mit `pixelflop photos` und `pixelflop output`, vier neue Werkzeuge für Assistent, MCP und Skripte.
+
+### Neu: Flächen und freie Formen im 3D-Bereich
+- **Freie Form:** aus Quader, Kugel, Zylinder, Ring oder Blatt weiche Formen ziehen. Ecken, Kanten und Flächen bewegen, skalieren und drehen, dazu herausziehen, einrücken, teilen, verbinden, schließen, scharfe Kanten und Spiegeln.
+- **Modellieren** wie mit Ton: Auftragen, Aufblasen, Glätten, Ebnen, Kneifen, Rille und Greifen. Das Netz wird nur unter dem Pinsel feiner.
+- **Flächen ohne Dicke:** Linien ziehen, drehen, führen und verbinden, Ränder füllen, Flächen von Körpern kopieren.
+- **Vernähen, verlängern, verdicken und stutzen.** Schließen sich die Flächen rundum, entsteht ein Körper.
+- **STEP mit exakten Flächen:** Freie Formen, Übergänge und geführte Körper bleiben echte Flächen statt vieler Dreiecke, offene Flächen bleiben offen.
+- Rückgängig nimmt beim freien Formen und Modellieren jeden Handgriff einzeln zurück.
+
+### Geändert
+- Der Umschalter für die Bereiche steht jetzt oben rechts, in der Reihenfolge Bild, Fotos, 3D. Der Startbildschirm folgt derselben Reihenfolge.
+- Offene Flächen zeigen in der Ansicht beide Seiten.
+- STL und 3MF lassen offene Flächen weg. Bleibt nichts übrig, sagt PixelFlop, was zu tun ist.
+
 ## [0.2.9] – 2026-12-25
 
 ### Neu: Große Bilder und Geschwindigkeit

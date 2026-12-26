@@ -339,3 +339,54 @@ fn metalwork_over_mcp() {
     assert!(n >= 1 && v["groups"][0]["placed"].as_array().unwrap().len() == 6 && v["saved"].as_array().unwrap().len() as u64 == n, "{v}");
     assert_eq!(call(&mut s, "nest_parts", json!({"model": m, "copies": 3, "sheet": [260, 160], "path": p}))["isError"], true);
 }
+
+#[test]
+fn surfaces_and_soft_shapes_over_mcp() {
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({}))["model"].clone();
+    ok(&mut s, "add_sketch", json!({"model": m, "shapes": [{"type": "circle", "center": [0, 0], "diameter": 40}]}));
+    let mut add = |f: Value| ok(&mut s, "add_feature", json!({"model": m, "feature": f}));
+    add(json!({"type": "skin_pull", "sketch": 1, "a": 20}));
+    add(json!({"type": "extend", "edges": [{"at": [20, 0, 20]}], "d": 5}));
+    add(json!({"type": "thicken", "bodies": [], "a": 2}));
+    add(json!({"type": "cage", "cage": {"shape": "box", "size": [40, 30, 20], "n": [2, 2, 1], "edits": [{"do": "extrude", "faces": [[10, 7, 10]], "d": 15}, {"do": "scale", "faces": [[10, 7, 25]], "by": [0.5, 0.5, 1]}]}}));
+    let v = add(json!({"type": "clay", "body": [5, 0], "strokes": [{"tool": "pull", "r": 6, "k": 0.6, "p": [[-10, 0, 8], [-8, 0, 8]]}]}));
+    assert!(v["error"].is_null(), "{v}");
+    let bad = call(&mut s, "add_feature", json!({"model": m, "feature": {"type": "cage", "cage": {"shape": "box", "size": [40, 30, 20], "edits": [{"do": "extrude", "d": 15}]}}}));
+    assert_eq!(bad["isError"], true, "{bad}");
+}
+#[test]
+fn photos_over_mcp_and_command_line() {
+    let d = dir().join("fotos");
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = Server::default();
+    for (n, c) in [("a.jpg", "#d02040"), ("b.jpg", "#2040d0")] {
+        let v = ok(&mut s, "new_image", json!({"width": 800, "height": 600, "background": c}));
+        ok(&mut s, "save_image", json!({"document": v["document"], "path": d.join(n)}));
+    }
+    let (a, b) = (d.join("a.jpg"), d.join("b.jpg"));
+    let before = std::fs::read(&a).unwrap();
+    ok(&mut s, "mark_photos", json!({"paths": [a], "stars": 4, "label": "green", "add_keywords": ["Test"], "develop": {"Exposure": 1.0}}));
+    let e = call(&mut s, "mark_photos", json!({"paths": [a], "develop": {"Nope": 1}}));
+    assert!(e["isError"] == true && e.to_string().contains("Exposure"), "{e}");
+    let v = ok(&mut s, "list_photos", json!({"path": d, "stars": 3}));
+    assert_eq!((v["count"].as_i64(), v["photos"][0]["label"].as_str(), v["photos"][0]["developed"].as_bool()), (Some(1), Some("green"), Some(true)));
+    assert!(call(&mut s, "view_photo", json!({"path": a, "max_size": 200}))["content"][0]["type"] == "image");
+    let v = ok(&mut s, "export_photos", json!({"paths": [a, b], "folder": d.join("web"), "size": 200, "watermark": "© Test"}));
+    assert_eq!(v["written"].as_array().unwrap().len(), 2);
+    let p = pixelflop_core::io::open(&d.join("web/a.jpg")).unwrap().doc;
+    assert_eq!((p.width, p.height), (200, 150));
+    assert_eq!(std::fs::read(&a).unwrap(), before);
+    ok(&mut s, "rename_photos", json!({"paths": [a, b], "pattern": "Bild_{nr}"}));
+    assert_eq!(ok(&mut s, "list_photos", json!({"path": d, "find": "test"}))["count"], 1);
+
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_pixelflop")).args(args).env("PIXELFLOP_HOME", dir().join("home")).output().unwrap();
+    let f = d.to_string_lossy();
+    let o = run(&["photos", &f, "--stars", "4"]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Bild_0001.jpg"), "{o:?}");
+    let to = d.join("cli");
+    let o = run(&["output", &f, "--to", &to.to_string_lossy(), "--size", "100", "--name", "{name}-klein"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(to.join("Bild_0002-klein.jpg").exists());
+    assert_eq!(run(&["output", &f, "--preset", "gibt es nicht"]).status.code(), Some(2));
+}

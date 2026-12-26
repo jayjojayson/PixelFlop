@@ -31,6 +31,17 @@ pub fn write(parts: &[Part], ext: &str) -> Result<Vec<u8>, Error> {
     if parts.is_empty() {
         return Err(Error::Empty);
     }
+    // Zum Drucken braucht es Volumen; offene Flächen bleiben draußen.
+    let full: Vec<Part>;
+    let parts = if matches!(ext, "stl" | "stla" | "3mf") && parts.iter().any(|p| p.solid.is_open()) {
+        full = parts.iter().filter(|p| !p.solid.is_open()).map(|p| Part { name: p.name.clone(), solid: p.solid.clone(), color: p.color }).collect();
+        if full.is_empty() {
+            return Err(Error::OpenSheet);
+        }
+        &full
+    } else {
+        parts
+    };
     match ext {
         "stl" => Ok(stl(parts)),
         "stla" => Ok(stl_text(parts).into_bytes()),

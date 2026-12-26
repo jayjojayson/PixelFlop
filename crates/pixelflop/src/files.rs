@@ -223,6 +223,9 @@ impl App {
     /// Lädt im Hintergrund und öffnet einen neuen Tab. Ist die Datei schon offen, wird nur gewechselt.
     pub fn open_path(&mut self, p: PathBuf) {
         let p = std::path::absolute(&p).unwrap_or(p);
+        if p.is_dir() {
+            return self.photo_folder(p);
+        }
         if io::extension(&p) == crate::ext::EXT {
             return self.ext_offer(&p);
         }
@@ -389,7 +392,7 @@ impl App {
         (self.xf, self.text) = (None, None);
         self.crop = None;
         if self.docs.is_empty() && !self.cad.docs.is_empty() {
-            self.cad.on = true;
+            self.set_space(true);
         }
         if self.tool == crate::tools::Tool::Crop {
             self.start_crop();

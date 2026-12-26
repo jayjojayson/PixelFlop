@@ -235,7 +235,7 @@ fn planes(d: &CadDoc, st: &State, b: &Bounds) -> Vec<(PlaneRef, Frame, f64)> {
     let want = matches!(d.mode, Mode::Place) || active_want(d) == Some(Want::Plane);
     let r = plane_size(b);
     let mut v = vec![];
-    if want || (d.origin && !matches!(d.mode, Mode::Sketch(_))) {
+    if want || (d.origin && !matches!(&d.mode, Mode::Sketch(_)) && !matches!(&d.mode, Mode::Form(f) if matches!(f.kind, Kind::Cage { .. } | Kind::Clay { .. }))) {
         v.extend([(PlaneRef::Xy, Frame::XY, r), (PlaneRef::Xz, Frame::XZ, r), (PlaneRef::Yz, Frame::YZ, r)]);
     }
     if !matches!(d.mode, Mode::Sketch(_)) {
@@ -410,6 +410,10 @@ pub fn facts(d: &CadDoc, p: &Pick) -> Vec<(&'static str, String)> {
                 let (m, s) = (b.solid.mass(), b.solid.bounds().size());
                 let mat = d.look(b.id).map_or(0, |l| l.material);
                 v.push((t("Größe", "Size"), format!("{} × {} × {} mm", num(s[0]), num(s[1]), num(s[2]))));
+                if b.solid.is_open() {
+                    v.push((t("Offene Fläche", "Open surface"), format!("{} cm²", num(m.area / 100.0))));
+                    return v;
+                }
                 v.push((t("Volumen", "Volume"), format!("{} cm³", num(m.volume / 1000.0))));
                 v.push((t("Oberfläche", "Surface"), format!("{} cm²", num(m.area / 100.0))));
                 v.push((t("Gewicht", "Weight"), format!("{} g", num(super::grams(m.volume, mat)))));
@@ -553,6 +557,7 @@ impl App {
             let found = pointer.map(|p| hits(d, &base, &eye, p)).unwrap_or_default();
             let want = active_want(d);
             let pick = match &d.mode {
+                Mode::Form(f) if super::free::owns(f, &base) => None,
                 Mode::Form(_) => want.and_then(|w| found.into_iter().find(|h| adapt(&h.0, w, &base).is_some())),
                 Mode::Place => found.into_iter().find(|h| adapt(&h.0, Want::Plane, &base).is_some() && !matches!(h.0, Pick::Region(..))),
                 Mode::Measure(_) => found.into_iter().find(|h| measurable(&h.0)),
@@ -584,7 +589,7 @@ impl App {
                 }
             }
             Mode::Form(f) => {
-                if let (true, Some((p, w))) = (clicked, &hover) {
+                if let (true, Some((p, w)), false) = (clicked, &hover, super::free::owns(f, &base)) {
                     form::take(f, p, *w, &base);
                 }
             }
@@ -725,6 +730,7 @@ impl App {
         }
         let p = ui.painter().with_clip_rect(r);
         handles_ui(d, &base, &eye, &p, &resp, ui);
+        super::free::work(d, &base, &eye, &p, &resp, !on_cube && !blocked && !playing && !on_card);
         if let Some(b) = cube_ui(&d.cam, cube, &p, resp.hover_pos(), clicked || resp.clicked_by(PointerButton::Primary)) {
             let mut g = d.cam;
             g.look(b);
@@ -774,7 +780,7 @@ impl App {
         let Some(d) = self.mm() else { return };
         let hint = match &d.mode {
             Mode::Place => Some(t("Ebene oder ebene Fläche für die Skizze anklicken", "Click a plane or flat face for the sketch").to_string()),
-            Mode::Form(_) => active_want(d).map(|w| form::want_text(w).to_string()),
+            Mode::Form(f) => super::free::help(f, &d.design.before(f.id)).or_else(|| active_want(d).map(form::want_text)).map(Into::into),
             Mode::Measure(_) => Some(t("Eine oder zwei Flächen, Kanten oder Körper anklicken", "Click one or two faces, edges or bodies").to_string()),
             Mode::Sketch(s) => Some(s.hint()),
             Mode::Join(j) => Some(match j.first {
@@ -918,6 +924,15 @@ impl App {
         let Some(d) = self.mm() else { return };
         match &mut d.mode {
             Mode::Form(f) => {
+                // Escape gibt beim freien Formen erst die Auswahl frei und wirft keine Arbeit weg.
+                if !ok && (f.free.changed() || !f.free.grip.is_empty()) {
+                    if f.free.grip.is_empty() {
+                        self.toast(t("„Fertig“ übernimmt die Form, „Abbrechen“ verwirft sie.", "“Done” keeps the shape, “Cancel” discards it."));
+                    } else {
+                        f.free.grip = pixelflop_cad::cage::Grip::default();
+                    }
+                    return;
+                }
                 if ok && f.stale {
                     self.form_apply();
                 }
@@ -944,11 +959,11 @@ impl App {
 fn context_list(d: &CadDoc) -> Vec<CadCmd> {
     use CadCmd::*;
     match d.sel.first().or(d.hover.as_ref()).map(|p| &p.0) {
-        Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, DeleteFace, SplitFace, Emboss, PlaneOffset, Alike, Joint, LayFlat, LookAt],
-        Some(Pick::Edge(..)) => vec![Fillet, Chamfer, Chain, Alike, Joint, CadCmd::Axis, Measure],
-        Some(Pick::Body(_)) => vec![Move, Combine, Shell, Mirror, PatRect, PatCirc, Scale, Component, CompCopy, ExportStl, ExportStep, Remove],
+        Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, DeleteFace, SplitFace, Emboss, PlaneOffset, Alike, Joint, LayFlat, SkinCopy, LookAt],
+        Some(Pick::Edge(..)) => vec![Fillet, Chamfer, Chain, Alike, SkinFill, SkinExtend, Joint, CadCmd::Axis, Measure],
+        Some(Pick::Body(_)) => vec![Move, Combine, Shell, Sculpt, Mirror, PatRect, PatCirc, Scale, Component, CompCopy, ExportStl, ExportStep, Remove],
         Some(Pick::Comp(_)) => vec![CompCopy, Contact, Joint, ExportStl, ExportStep],
-        Some(Pick::Sketch(_) | Pick::Region(..) | Pick::Curve(..)) => vec![Extrude, Revolve, EditSketch, Hole, ExportSketch],
+        Some(Pick::Sketch(_) | Pick::Region(..) | Pick::Curve(..)) => vec![Extrude, Revolve, SkinPull, EditSketch, Hole, ExportSketch],
         Some(Pick::Plane(_)) => vec![Sketch, PlaneOffset, LookAt],
         _ => CadCmd::ALL.iter().copied().filter(|c| c.group() == Group::Sketch).chain([Box, Cylinder, Fit, Home]).collect(),
     }
@@ -1151,7 +1166,7 @@ fn canvases(d: &mut CadDoc, st: &State, eye: &Eye, p: &Painter, ctx: &Context) {
     }
 }
 
-const ARROW: f32 = 44.0;
+pub const ARROW: f32 = 44.0;
 /// Fuß und Spitze eines Griffs im Fenster.
 fn arrow(h: &form::Handle, eye: &Eye) -> Option<(Pos2, Pos2)> {
     let a = eye.to(mad(h.o, h.dir, h.v))?;
@@ -1166,16 +1181,17 @@ fn form_handles(d: &CadDoc, base: &State) -> Vec<form::Handle> {
         _ => vec![],
     }
 }
-fn handle_at(list: &[form::Handle], eye: &Eye, p: Pos2) -> Option<usize> {
+pub fn handle_at(list: &[form::Handle], eye: &Eye, p: Pos2) -> Option<usize> {
     list.iter().enumerate().filter_map(|(i, h)| arrow(h, eye).map(|a| (i, pixelflop_cad::sketch::seg_dist([a.0.x as f64, a.0.y as f64], [a.1.x as f64, a.1.y as f64], [p.x as f64, p.y as f64])))).filter(|x| x.1 < 9.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
 }
 fn on_handle(d: &CadDoc, eye: &Eye, resp: &Response) -> bool {
     let Mode::Form(f) = &d.mode else { return false };
     let from = resp.ctx.input(|i| i.pointer.press_origin());
-    f.grab.is_some() || from.is_some_and(|p| handle_at(&form_handles(d, &d.design.before(f.id)), eye, p).is_some())
+    let base = d.design.before(f.id);
+    f.grab.is_some() || from.is_some_and(|p| handle_at(&form_handles(d, &base), eye, p).is_some() || super::free::holds(d, f, &base, eye, p))
 }
 /// Stelle auf der Achse eines Griffs, die dem Zeiger am nächsten ist.
-fn along(h: &form::Handle, eye: &Eye, p: Pos2) -> Option<f64> {
+pub fn along(h: &form::Handle, eye: &Eye, p: Pos2) -> Option<f64> {
     let (o, dir) = eye.ray(p);
     let w = sub(h.o, o);
     let (b, d, e) = (dot(h.dir, dir), dot(h.dir, w), dot(dir, w));
@@ -1213,14 +1229,10 @@ fn handles_ui(d: &mut CadDoc, base: &State, eye: &Eye, p: &Painter, resp: &Respo
         f.grab = None;
     }
     for (i, h) in list.iter().enumerate() {
-        let Some((a, b)) = arrow(h, eye) else { continue };
         let on = hot == Some(i);
         let c = if list.len() >= 3 { AXES[(0..3).max_by(|a, b| h.dir[*a].abs().total_cmp(&h.dir[*b].abs())).unwrap_or(0)] } else { k.accent };
         let c = if on { k.accent2 } else { c };
-        let v = (b - a).normalized();
-        p.line_segment([a, b - v * 8.0], Stroke::new(if on { 4.0 } else { 3.0 }, c));
-        let n = vec2(-v.y, v.x) * 6.5;
-        p.add(Shape::convex_polygon(vec![b + v * 3.0, b - v * 11.0 + n, b - v * 11.0 - n], c, Stroke::NONE));
+        let Some((b, v)) = draw_arrow(p, h, eye, c, on) else { continue };
         if on {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
             if f.grab.is_some() {
@@ -1228,6 +1240,15 @@ fn handles_ui(d: &mut CadDoc, base: &State, eye: &Eye, p: &Painter, resp: &Respo
             }
         }
     }
+}
+/// Zeichnet einen Pfeil; gibt Spitze und Richtung im Fenster.
+pub fn draw_arrow(p: &Painter, h: &form::Handle, eye: &Eye, c: Color32, on: bool) -> Option<(Pos2, Vec2)> {
+    let (a, b) = arrow(h, eye)?;
+    let v = (b - a).normalized();
+    p.line_segment([a, b - v * 8.0], Stroke::new(if on { 4.0 } else { 3.0 }, c));
+    let n = vec2(-v.y, v.x) * 6.5;
+    p.add(Shape::convex_polygon(vec![b + v * 3.0, b - v * 11.0 + n, b - v * 11.0 - n], c, Stroke::NONE));
+    Some((b, v))
 }
 /// Beschriftung mit Hintergrund.
 pub fn tag(p: &Painter, at: Pos2, s: &str) -> Rect {

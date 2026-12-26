@@ -257,7 +257,7 @@ const TOOLS: &[Row] = &[
         &[MODEL, ("view", "string:current|iso|iso_back|front|back|left|right|top|bottom", "Default current"), ("max_size", "integer", "Width in pixels, default 1024")], true),
     ("add_sketch", "Draw closed shapes on a plane, as the base for features. A shape inside another one becomes a hole. Sizes may be expressions with parameters and then follow them. See list_options with kind shapes.",
         &[MODEL, ("plane", "any", "\"xy\" (default, the print bed), \"xz\", \"yz\", the step number of a plane, or {\"at\": [x, y, z]} for a flat face at this point. On xz and yz, y of the sketch is up"), ("shapes*", "steps", "Shapes, coordinates in mm on the plane"), ("name", "string", "")], false),
-    ("add_feature", "Add a step that builds or changes bodies: extrude, revolve, sweep, loft, primitive, hole, fillet, chamfer, shell, pattern, mirror and more. See list_options with kind features for the form of each. Faces and edges are given by a point on them. If the step fails, the model stays as it was.",
+    ("add_feature", "Add a step that builds or changes bodies: extrude, revolve, sweep, loft, primitive, hole, fillet, chamfer, shell, pattern, mirror and more. Surfaces without thickness come from skin_pull, skin_turn, skin_sweep, skin_loft and skin_fill; stitch or thicken turns them into bodies. Soft organic shapes come from cage, a simple shape with edits, and clay, brush strokes on a body. See list_options with kind features for the form of each. Faces and edges are given by a point on them. If the step fails, the model stays as it was.",
         &[MODEL, ("feature*", "object", "Feature with its type"), ("name", "string", "")], false),
     ("edit_step", "Change, rename, suppress or delete an earlier step; later steps are recalculated.",
         &[MODEL, ("step*", "integer", "Step number"), ("changes", "object", "New values for a feature, or for a sketch {\"dimension number\": value}"), ("name", "string", ""), ("suppress", "boolean", ""), ("delete", "boolean", "")], false),
@@ -300,6 +300,16 @@ const TOOLS: &[Row] = &[
     ("save_animation", "Move the joints over time and save it as an animated gif, webp or png.",
         &[MODEL, ("path*", "string", ""), ("keys", "steps", "[{\"joint\": number, \"time\": seconds, \"values\": [value]}]; omit to use the motion study in the model"), ("seconds", "number", "Length"), ("swing", "boolean", "Forth and back"), ("fps", "integer", "Default 15"), ("pixels", "integers", "[width, height], default [640, 480]"), ("view", "string:current|iso|iso_back|front|back|left|right|top|bottom", "Default current"), ("transparent", "boolean", ""), ("overwrite", "boolean", "")], false),
     ("close_model", "Close a model without saving.", &[MODEL], false),
+    ("list_photos", "List the photos of a folder with stars, color label, keywords, capture time, camera, exposure and sharpness, and the detected bursts and exposure brackets.",
+        &[("path*", "string", "Folder"), ("subfolders", "boolean", ""), ("find", "string", "Words in name, keywords or camera, or comparisons such as iso>800, f<2.8, mm>100, year=2025"), ("stars", "integer", "At least this many"), ("label", "string:none|red|yellow|green|blue|purple", ""), ("limit", "integer", "Default 200")], true),
+    ("view_photo", "Look at a photo, camera raw files included, as it is currently developed.", &[("path*", "string", ""), ("max_size", "integer", "Longest side in pixels, default 1024")], true),
+    ("mark_photos", "Rate, label, tag and develop photos. The originals stay unchanged; everything is kept in small files next to them.",
+        &[("paths*", "strings", "Photos"), ("stars", "integer", "0 to 5"), ("label", "string:none|red|yellow|green|blue|purple", ""), ("reject", "boolean", ""), ("add_keywords", "strings", ""), ("remove_keywords", "strings", ""), ("title", "string", ""),
+          ("develop", "object", "Develop values that change, such as {\"Exposure\": 0.5}; a wrong name returns the list of names"), ("reset", "boolean", "Drop the develop settings first")], false),
+    ("rename_photos", "Rename photos by a pattern. RAW and JPEG of the same shot keep the same name.",
+        &[("paths*", "strings", "Photos in order"), ("pattern", "string", "Placeholders {name}, {nr}, {date}, {time}, {year}, {month}, {day}, {camera}, {title}; default {date}_{nr}"), ("start", "integer", "First number, default 1")], false),
+    ("export_photos", "Write finished copies of photos with an output preset for web or print. Existing files are never replaced.",
+        &[("paths*", "strings", "Photos"), ("preset", "string", "Name of the preset; a wrong name returns the list of presets"), ("folder", "string", "Default next to the originals"), ("size", "integer", "Longest side in pixels"), ("watermark", "string", "Text of a watermark"), ("pattern", "string", "File name, see rename_photos; default {name}"), ("start", "integer", "")], false),
 ];
 
 pub fn tools() -> Vec<Value> {
@@ -340,7 +350,7 @@ pub fn tools() -> Vec<Value> {
                 }
                 props.insert(key.into(), s);
             }
-            let writes = matches!(*name, "save_image" | "close_image" | "save_model" | "close_model" | "render_model" | "save_animation" | "flat_pattern" | "nest_parts");
+            let writes = matches!(*name, "save_image" | "close_image" | "save_model" | "close_model" | "render_model" | "save_animation" | "flat_pattern" | "nest_parts" | "mark_photos" | "rename_photos" | "export_photos");
             json!({
                 "name": name,
                 "description": text,
@@ -453,6 +463,9 @@ fn tool(r: &mut Remote, name: &str, v: Value) -> Res<Out> {
         if let Some(k) = given.keys().find(|k| !args.iter().any(|a| a.0.trim_end_matches('*') == *k)) {
             return Err(format!("Unknown argument: {k}"));
         }
+    }
+    if crate::photos::tools::NAMES.contains(&name) {
+        return crate::photos::tools::run(r.app, name, v);
     }
     if crate::cad::tools::NAMES.contains(&name) {
         return crate::cad::tools::run(r.app, name, v);

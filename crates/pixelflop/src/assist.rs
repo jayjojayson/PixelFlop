@@ -317,12 +317,19 @@ impl App {
             "open_image" | "open_model" => t("möchte eine Datei öffnen:", "wants to open a file:"),
             "place_image" => t("möchte eine Datei einfügen:", "wants to insert a file:"),
             "save_image" | "save_model" | "save_animation" | "render_model" | "flat_pattern" | "nest_parts" => t("möchte eine Datei speichern:", "wants to save a file:"),
+            "list_photos" | "view_photo" => t("möchte Fotos ansehen:", "wants to look at photos:"),
+            "mark_photos" => t("möchte Fotos bewerten oder entwickeln. Die Originale bleiben unverändert:", "wants to rate or develop photos. The originals stay unchanged:"),
+            "rename_photos" => t("möchte Fotos umbenennen:", "wants to rename photos:"),
+            "export_photos" => t("möchte Kopien von Fotos sichern:", "wants to save copies of photos:"),
             "close_model" => t("möchte ein 3D-Modell schließen. Ungesichertes geht verloren.", "wants to close a 3D model. Unsaved changes are lost."),
             _ => t("möchte ein Bild schließen. Ungesichertes geht verloren.", "wants to close an image. Unsaved changes are lost."),
         };
         let who = c.who.as_ref().map_or_else(|| t("Das Modell", "The model").to_string(), |w| format!("{} „{}“", t("Die Erweiterung", "The extension"), w.name));
         let what = format!("{who} {what}");
-        let path = c.args["path"].as_str().unwrap_or_default().to_string();
+        let path = match c.args["paths"].as_array() {
+            Some(v) => v.iter().filter_map(|p| p.as_str()).map(|p| crate::files::file_name(std::path::Path::new(p))).collect::<Vec<_>>().join(", "),
+            None => c.args["path"].as_str().unwrap_or_default().to_string(),
+        };
         let over = c.args["overwrite"] == true;
         let mut go = None;
         Frame::new().fill(k.panel2).stroke(Stroke::new(1.0, k.accent)).corner_radius(k.rad(0.8)).inner_margin(Margin::same(8)).show(ui, |ui| {

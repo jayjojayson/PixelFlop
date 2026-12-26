@@ -210,6 +210,28 @@ Die Rechtschreibprüfung nutzt Hunspell-Wörterbücher, die auf dem Rechner lieg
 | Schweißnähte | Kehlnähte, durchgehend oder unterbrochen, mit Gesamtlänge |
 | Platten | Teile platzsparend verteilen, je Werkstoff und Dicke |
 
+### Seit 0.3.0: Fotos verwalten
+
+| Bereich | Umfang |
+|---|---|
+| Übersicht | Ordner mit Vorschau, auch samt Unterordnern, Sterne, fünf Farben, Ablehnen, Stichwörter, Suche, Filter und Sortierung |
+| Entwicklung | RAW-Einstellungen kopieren, einfügen, als Vorgabe sichern und auf viele Fotos anwenden |
+| Vergleich | Mehrere Fotos nebeneinander, Serien und Belichtungsreihen, Schärfe je Aufnahme |
+| Ordnen | Umbenennen nach Muster, Sammlungen, Diaschau |
+| Ausgabe | Vorgaben für Web und Druck, Wasserzeichen aus Text oder Bild |
+
+Die Angaben stehen als `.xmp` neben dem Foto. Das Original ändert PixelFlop nie.
+
+### Seit 0.3.0: Flächen und freie Formen
+
+| Bereich | Umfang |
+|---|---|
+| Freie Form | Fünf Ausgangsformen, Ecken, Kanten und Flächen ziehen, elf Bearbeitungen, scharfe Kanten, Spiegeln an drei Ebenen |
+| Modellieren | Sieben Pinsel, Größe und Stärke, Umkehren, Spiegeln, einstellbare Feinheit |
+| Flächen | Ziehen, drehen, führen, Übergang, füllen mit Wölbung, kopieren mit Abstand |
+| Bearbeiten | Vernähen, verlängern, verdicken, an Ebene, Fläche oder Körper stutzen |
+| Austausch | STEP mit exakten freien Flächen, offene Flächen bleiben beim Schreiben und Lesen offen |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
@@ -230,11 +252,13 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 
 - 3D: Zeichnungen sind als PDF und SVG mit anderen Anzeigeprogrammen angesehen, DXF durch Zurücklesen geprüft, noch nicht in vielen CAD-Programmen.
 - 3D: Geschlossene Ringe aus Gelenken, etwa ein Viergelenk, nähert PixelFlop schrittweise an. Geht eine Stellung nicht auf, steht ein Hinweis am Gelenk.
-- 3D: Beim Lesen von STEP werden Flächen zu feinen Netzen. Die Schritte, aus denen ein Teil in einem anderen Programm entstand, stehen nicht in der Datei. Frei geformte Flächen schreibt PixelFlop als viele kleine Ebenen.
+- 3D: Beim Lesen von STEP werden Flächen zu feinen Netzen. Die Schritte, aus denen ein Teil in einem anderen Programm entstand, stehen nicht in der Datei. Mit dem Pinsel modellierte Stellen und eingelesene Netze schreibt PixelFlop als viele kleine Ebenen.
 - 3D: STL und 3MF sind durch Zurücklesen geprüft, noch nicht mit einem echten Druck oder allen Druckprogrammen.
 
 - 3D: Profile haben scharfe Kanten, die Rundungen gewalzter Träger fehlen.
 - Neigung und Drehung sind noch nicht mit einem echten Stift geprüft, Gesten für Touchbildschirme nur mit nachgestellten Eingaben. Unter Linux liefert das System Neigung und Drehung nicht an PixelFlop.
+- 3D: Verdicken und Verlängern gehen bis zu mäßigen Wandstärken. Ist eine Fläche enger gekrümmt als die Wand dick, meldet PixelFlop das, statt ein falsches Ergebnis zu zeigen.
+- Das Übertragen der RAW-Entwicklung ist mit selbst erzeugten Dateien geprüft, noch nicht mit Aufnahmen vieler Kameras.
 - PSD endet bei 30.000 Pixeln Kantenlänge, größere Bilder gehen als PSB.
 - PDN-Dateien aus PixelFlop sind durch Zurücklesen geprüft, noch nicht mit dem Ursprungsprogramm.
 - Programme zum Daraufziehen sind als Ablauf geprüft, noch nicht auf allen drei Systemen gestartet. Sie brauchen das installierte PixelFlop.

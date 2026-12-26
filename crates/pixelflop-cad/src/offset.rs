@@ -5,6 +5,7 @@ use crate::math::*;
 use crate::solid::{Face, Name, Op, Solid, Surf, boolean};
 use manifold_rust::linalg::Vec2;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Neue Lage einer Fläche: `(n + k·a) · x` steigt um `d`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,6 +20,16 @@ pub enum Shift {
 
 /// Verschiebt Flächen. Die Form der übrigen bleibt, sie werden nur länger oder kürzer.
 pub fn shift_faces(s: &Solid, shift: &dyn Fn(u32) -> Shift) -> Result<Solid, Error> {
+    let o = slide(s, shift)?;
+    o.check().map_err(|_| Error::Thickness)?;
+    let v = o.mass().volume;
+    if v <= 1e-9 {
+        return Err(Error::Thickness);
+    }
+    Ok(o)
+}
+/// Dasselbe für offene Flächen, ohne Prüfung auf ein geschlossenes Netz.
+pub fn slide(s: &Solid, shift: &dyn Fn(u32) -> Shift) -> Result<Solid, Error> {
     // Je Ecke die beteiligten Flächen mit ihrer Normale.
     let mut at: Vec<Vec<(u32, V3)>> = vec![vec![]; s.verts.len()];
     for (i, t) in s.tris.iter().enumerate() {
@@ -38,7 +49,7 @@ pub fn shift_faces(s: &Solid, shift: &dyn Fn(u32) -> Shift) -> Result<Solid, Err
         let mut rows: Vec<(V3, f64, bool)> = list
             .iter()
             .map(|(f, n)| {
-                let n = match s.faces[*f as usize].surf.dist(p) {
+                let n = match s.faces[*f as usize].dist(p) {
                     Some((_, g)) if len(g) > 0.5 => mul(g, if dot(g, *n) < 0.0 { -1.0 } else { 1.0 }),
                     _ => unit(*n),
                 };
@@ -57,15 +68,19 @@ pub fn shift_faces(s: &Solid, shift: &dyn Fn(u32) -> Shift) -> Result<Solid, Err
         o.verts[v] = add(p, meet(&rel));
     }
     for (f, face) in o.faces.iter_mut().enumerate() {
-        face.surf = moved(s, f as u32, face, shift(f as u32));
+        let by = shift(f as u32);
+        face.patch = match (by, face.patch.take()) {
+            (Shift::Stay, p) => p,
+            (Shift::By(d), Some(p)) => s.of.iter().position(|x| *x == f as u32).and_then(|i| {
+                let [a, b, c] = s.tri(i);
+                let sign = if dot(p.dist(mul(add(add(a, b), c), 1.0 / 3.0)).1, s.tri_normal(i)) < 0.0 { -1.0 } else { 1.0 };
+                p.offset(d * sign).map(Arc::new)
+            }),
+            _ => None,
+        };
+        face.surf = moved(s, f as u32, face, by);
     }
     refill(s, &mut o)?;
-    o.check().map_err(|_| Error::Thickness)?;
-    let v = o.mass().volume;
-    if v <= 1e-9 {
-        return Err(Error::Thickness);
-    }
-    // Einmal durch die Mengenoperation: ordnet Flächen und entfernt entartete Dreiecke.
     Ok(o)
 }
 fn moved(s: &Solid, f: u32, face: &Face, by: Shift) -> Surf {
@@ -243,7 +258,7 @@ pub fn shell(s: &Solid, open: &[u32], t: f64, feat: u32) -> Result<Solid, Error>
         // Offene Seiten des Hohlraums ragen heraus, damit der Schnitt sauber wird.
         // Rundungen, die kleiner sind als die Wand, verschwinden innen: Dort bleibt eine scharfe Kante.
         let (core, open) = sharp(s, open, t)?;
-        let mut hole = shift_faces(&core, &|f| Shift::By(if open.contains(&f) { lid } else { -t }))?;
+        let mut hole = shift_faces(&core, &|f| Shift::By(if open.contains(&f) { lid } else { -t })).or_else(|e| inner(&core, &open, t, lid, feat).ok_or(e))?;
         name(&mut hole);
         if hole.mass().volume >= s.mass().volume + 1e-9 && open.is_empty() {
             return Err(Error::Thickness);
@@ -255,6 +270,33 @@ pub fn shell(s: &Solid, open: &[u32], t: f64, feat: u32) -> Result<Solid, Error>
     name(&mut out);
     let hole = if open.is_empty() { s.clone() } else { shift_faces(s, &|f| if open.contains(&f) { Shift::By(lid) } else { Shift::Stay })? };
     boolean(&out, &hole, Op::Cut)
+}
+
+/// Hohlraum für Körper mit freien Seiten: Deren Punkte liegen oft dichter an Boden und Deckel, als die Wand dick ist.
+/// Deshalb bleiben ebene Flächen am äußeren Ende erst stehen und werden danach gerade abgeschnitten.
+fn inner(s: &Solid, open: &[u32], t: f64, lid: f64, feat: u32) -> Option<Solid> {
+    let size = len(s.bounds().size());
+    let mut cut: HashMap<u32, (V3, V3)> = HashMap::new();
+    for f in 0..s.faces.len() as u32 {
+        if let (Surf::Plane { .. }, false) = (s.faces[f as usize].surf, open.contains(&f)) {
+            let (p, n) = s.face_point(f)?;
+            if s.verts.iter().all(|v| dot(sub(*v, p), n) < size * 1e-6) {
+                cut.insert(f, (p, n));
+            }
+        }
+    }
+    if cut.is_empty() {
+        return None;
+    }
+    let mut r = shift_faces(s, &|f| if cut.contains_key(&f) { Shift::Stay } else { Shift::By(if open.contains(&f) { lid } else { -t }) }).ok()?;
+    let mut order: Vec<&u32> = cut.keys().collect();
+    order.sort_unstable();
+    for f in order {
+        let (p, n) = cut[f];
+        let keep = crate::make::slab(&Frame::on(mad(p, n, -t), n), size * 2.0 + lid, [-size * 2.0 - lid, 0.0], Name { feat, part: *f, copy: 0 });
+        r = boolean(&r, &keep, Op::Intersect).ok()?;
+    }
+    (!r.is_empty()).then_some(r)
 }
 
 /// Körper ohne die Rundungen, die eine Wand der Dicke `t` nicht überstehen, und die offenen Flächen darin.

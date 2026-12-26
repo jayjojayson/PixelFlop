@@ -5,8 +5,8 @@ use crate::io::Part;
 use crate::math::*;
 use crate::model::circle_of;
 use crate::offset::rim;
-use crate::scan::onto;
-use crate::solid::{Solid, Surf, ray_tri};
+use crate::patch::Patch;
+use crate::solid::{Face, Solid, Surf, ray_tri};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -45,6 +45,18 @@ fn text(s: &str) -> String {
     }
     r
 }
+/// Knoten ohne Wiederholung und wie oft jeder vorkommt.
+fn knots(k: &[f64]) -> (String, String) {
+    let mut out: Vec<(f64, usize)> = vec![];
+    for v in k {
+        match out.last_mut() {
+            Some(l) if (v - l.0).abs() < 1e-9 => l.1 += 1,
+            _ => out.push((*v, 1)),
+        }
+    }
+    let join = |f: &dyn Fn(&(f64, usize)) -> String| out.iter().map(f).collect::<Vec<_>>().join(",");
+    (join(&|k| format!("{:.12}", k.0).trim_end_matches('0').to_string()), join(&|k| k.1.to_string()))
+}
 impl Out {
     fn put(&mut self, s: &str) -> usize {
         self.n += 1;
@@ -82,19 +94,25 @@ impl Out {
     }
     /// Kubische Kurve durch alle Punkte.
     fn spline(&mut self, p: &[V3]) -> usize {
-        let (c, k) = fit(p);
+        let (c, k) = crate::patch::curve(p);
         let c: Vec<usize> = c.into_iter().map(|p| self.point(p)).collect();
         let deg = c.len().min(4) - 1;
-        let inner = &k[deg + 1..k.len() - deg - 1];
-        let mut knots = vec![num(k[0])];
-        let mut mult = vec![(deg + 1).to_string()];
-        inner.iter().for_each(|v| {
-            knots.push(num(*v));
-            mult.push("1".into());
-        });
-        knots.push(num(k[k.len() - 1]));
-        mult.push((deg + 1).to_string());
-        self.put(&format!("B_SPLINE_CURVE_WITH_KNOTS('',{deg},{},.UNSPECIFIED.,.F.,.F.,({}),({}),.UNSPECIFIED.)", list(c), mult.join(","), knots.join(",")))
+        let (knots, mult) = knots(&k);
+        self.put(&format!("B_SPLINE_CURVE_WITH_KNOTS('',{deg},{},.UNSPECIFIED.,.F.,.F.,({mult}),({knots}),.UNSPECIFIED.)", list(c)))
+    }
+    /// Freie Fläche mit ihren Kontrollpunkten.
+    fn net(&mut self, s: &Patch) -> usize {
+        let p: Vec<usize> = s.p.iter().map(|p| self.point(*p)).collect();
+        let net = p.chunks(s.n[1]).map(|r| list(r.iter().copied())).collect::<Vec<_>>().join(",");
+        let ([u, a], [v, b]) = (s.k.each_ref().map(|k| knots(k)).map(|(k, m)| [k, m])).into();
+        let shut = [0, 1].map(|d| if s.shut(d) { 'T' } else { 'F' });
+        let form = format!("{},{},({net}),.UNSPECIFIED.,.{}.,.{}.,.F.", s.deg[0], s.deg[1], shut[0], shut[1]);
+        let ks = format!("({a}),({b}),({u}),({v}),.UNSPECIFIED.");
+        if s.w.is_empty() {
+            return self.put(&format!("B_SPLINE_SURFACE_WITH_KNOTS('',{form},{ks})"));
+        }
+        let w = s.w.chunks(s.n[1]).map(|r| format!("({})", r.iter().map(|w| num(*w)).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",");
+        self.put(&format!("(BOUNDED_SURFACE() B_SPLINE_SURFACE({form}) B_SPLINE_SURFACE_WITH_KNOTS({ks}) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({w})) REPRESENTATION_ITEM('') SURFACE())"))
     }
     fn vertex(&mut self, p: V3) -> usize {
         let p = self.point(p);
@@ -110,53 +128,23 @@ impl Out {
     }
 }
 
-/// Kontrollpunkte und Knoten einer kubischen Kurve, die durch alle Punkte läuft.
-fn fit(p: &[V3]) -> (Vec<V3>, Vec<f64>) {
-    let n = p.len();
-    let mut t = vec![0.0];
-    for w in p.windows(2) {
-        t.push(t[t.len() - 1] + dist(w[0], w[1]).max(1e-9));
-    }
-    let deg = 3.min(n - 1);
-    let mut k = vec![0.0; deg + 1];
-    // Knoten als Mittel benachbarter Stellen, damit das Gleichungssystem gut lösbar bleibt.
-    (1..n - deg).for_each(|j| k.push(t[j..j + deg].iter().sum::<f64>() / deg as f64));
-    k.extend(vec![t[n - 1]; deg + 1]);
-    // Bandmatrix ohne Tausch der Zeilen; sie ist total positiv.
-    let mut rows: Vec<[f64; 7]> = vec![[0.0; 7]; n];
-    for (i, t) in t.iter().enumerate() {
-        let s = super::curve::span(&k, deg, n, *t);
-        let b = super::curve::basis(&k, deg, s, *t);
-        for (j, b) in b.iter().enumerate() {
-            let c = (s - deg + j) as isize - i as isize + 3;
-            if (0..7).contains(&c) {
-                rows[i][c as usize] = *b;
-            }
+/// Abstand eines Punkts von seiner Fläche, auch seitlich über ihren Rand hinaus.
+fn off(f: &Face, p: V3) -> Option<f64> {
+    f.dist(p).map(|d| d.0.abs())
+}
+/// Nächster Punkt, der auf allen Flächen zugleich liegt.
+fn onto(p: V3, on: &[&Face]) -> V3 {
+    let mut q = p;
+    for _ in 0..12 {
+        // Flächen, die hier glatt ineinander übergehen, stellen fast dieselbe Bedingung.
+        let rows: Vec<(V3, f64)> = on.iter().filter_map(|f| f.dist(q)).map(|(d, n)| (n, -d)).collect();
+        let d = meet(&rows);
+        q = add(q, d);
+        if len(d) < 1e-10 {
+            break;
         }
     }
-    let mut y = p.to_vec();
-    for i in 0..n {
-        for r in i + 1..(i + 4).min(n) {
-            let f = rows[r][3 + i - r] / rows[i][3];
-            if f != 0.0 {
-                for c in 0..4 {
-                    if 3 + i + c >= r && 3 + i + c - r < 7 {
-                        rows[r][3 + i + c - r] -= f * rows[i][3 + c];
-                    }
-                }
-                y[r] = mad(y[r], y[i], -f);
-            }
-        }
-    }
-    for i in (0..n).rev() {
-        for c in 1..4 {
-            if i + c < n {
-                y[i] = mad(y[i], y[i + c], -rows[i][3 + c]);
-            }
-        }
-        y[i] = mul(y[i], 1.0 / rows[i][3]);
-    }
-    (y, k)
+    if q.iter().all(|v| v.is_finite()) { q } else { p }
 }
 
 struct Shape<'a> {
@@ -167,10 +155,10 @@ struct Shape<'a> {
 }
 impl<'a> Shape<'a> {
     fn new(s: &'a Solid) -> Shape<'a> {
-        let mut rough: Vec<bool> = s.faces.iter().map(|f| f.surf == Surf::Free || matches!(f.surf, Surf::Torus { big, small, .. } if small >= big * 0.999)).collect();
+        let mut rough: Vec<bool> = s.faces.iter().map(|f| (f.surf == Surf::Free && f.patch.is_none()) || matches!(f.surf, Surf::Torus { big, small, .. } if small >= big * 0.999)).collect();
         for (t, f) in s.tris.iter().zip(&s.of) {
             let f = *f as usize;
-            if !rough[f] && t.iter().any(|v| s.faces[f].surf.dist(s.verts[*v as usize]).is_none_or(|d| d.0.abs() > NEAR)) {
+            if !rough[f] && t.iter().any(|v| off(&s.faces[f], s.verts[*v as usize]).is_none_or(|d| d > NEAR)) {
                 rough[f] = true;
             }
         }
@@ -197,11 +185,49 @@ impl<'a> Shape<'a> {
             .iter()
             .zip(&on)
             .map(|(p, l)| {
-                let q = onto(*p, l.iter().map(|f| s.faces[*f as usize].surf));
+                let q = onto(*p, &l.iter().map(|f| &s.faces[*f as usize]).collect::<Vec<_>>());
                 if dist(*p, q) < NEAR * 2.0 { q } else { *p }
             })
             .collect();
         Shape { s, rough, verts }
+    }
+    /// Ecken entlang der Naht eines geschlossenen Netzes, wenn sie dort noch Kanten bilden.
+    fn seam(&self, f: u32) -> Option<Vec<u32>> {
+        let s = self.s.faces[f as usize].patch.as_ref().filter(|_| self.s.faces[f as usize].surf == Surf::Free)?;
+        let d = match [s.shut(0), s.shut(1)] {
+            [true, false] => 0,
+            [false, true] => 1,
+            _ => return None,
+        };
+        let r = s.range();
+        let size = len(Bounds::of(s.p.iter().copied()).size());
+        let tris: Vec<[u32; 3]> = self.s.tris.iter().zip(&self.s.of).filter(|t| *t.1 == f).map(|t| *t.0).collect();
+        let mut on: HashMap<u32, f64> = HashMap::new();
+        for v in tris.iter().flatten() {
+            if !on.contains_key(v) {
+                let p = self.verts[*v as usize];
+                let t = s.near(p)[1 - d];
+                let q = if d == 0 { [r[0][0], t] } else { [t, r[1][0]] };
+                on.insert(*v, if dist(s.at(q), p) < 1e-5 * size { t } else { f64::NAN });
+            }
+        }
+        let mut up: HashMap<u32, u32> = HashMap::new();
+        for t in &tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                for (a, b) in [(a, b), (b, a)] {
+                    if on[&a] < on[&b] && up.insert(a, b).is_some_and(|o| o != b) {
+                        return None;
+                    }
+                }
+            }
+        }
+        let low = *up.keys().min_by(|a, b| on[a].total_cmp(&on[b]))?;
+        let mut l = vec![low];
+        while let Some(n) = up.get(&l[l.len() - 1]) {
+            l.push(*n);
+        }
+        (l.len() == up.len() + 1).then_some(l)
     }
     /// Dreiecke je zusammenhängender Hülle.
     fn shells(&self) -> Vec<Vec<u32>> {
@@ -235,6 +261,9 @@ impl<'a> Shape<'a> {
         let s = self.s;
         let mut dots: HashMap<u32, usize> = HashMap::new();
         let mut dot_of = |o: &mut Out, v: u32| *dots.entry(v).or_insert_with(|| o.vertex(self.verts[v as usize]));
+        // Nähte in sich geschlossener Netze: Weg von einem Rand zum anderen.
+        let seams: HashMap<u32, Vec<u32>> = (0..s.faces.len() as u32).filter(|f| !self.rough[*f as usize]).filter_map(|f| Some((f, self.seam(f)?))).collect();
+        let ends: Vec<u32> = seams.values().flat_map(|l| [l[0], l[l.len() - 1]]).collect();
         // Kanten zwischen ganzen Flächen; jede kennt ihre Abschnitte in Laufrichtung.
         let mut whole: HashMap<(u32, u32), (usize, bool)> = HashMap::new();
         let mut made: Vec<usize> = vec![];
@@ -242,8 +271,14 @@ impl<'a> Shape<'a> {
             if e.faces.iter().any(|f| self.rough[*f as usize]) {
                 continue;
             }
-            let p: Vec<V3> = e.pts.iter().map(|v| self.verts[*v as usize]).collect();
-            let (a, b) = (e.pts[0], if e.closed { e.pts[0] } else { e.pts[e.pts.len() - 1] });
+            let mut pts = e.pts.clone();
+            if e.closed {
+                // Umlaufende Kanten beginnen an der Naht.
+                let k = pts.iter().position(|v| ends.contains(v)).unwrap_or(0);
+                pts.rotate_left(k);
+            }
+            let p: Vec<V3> = pts.iter().map(|v| self.verts[*v as usize]).collect();
+            let (a, b) = (pts[0], if e.closed { pts[0] } else { pts[pts.len() - 1] });
             let id = [dot_of(o, a), dot_of(o, b)];
             let flat = !e.closed && p.iter().all(|q| len(cross(unit(sub(p[p.len() - 1], p[0])), sub(*q, p[0]))) < 1e-5);
             let c = if flat {
@@ -259,12 +294,19 @@ impl<'a> Shape<'a> {
             };
             let k = made.len();
             made.push(o.edge(id[0], id[1], c));
-            let n = e.pts.len();
+            let n = pts.len();
             for i in 0..if e.closed { n } else { n - 1 } {
-                let (x, y) = (e.pts[i], e.pts[(i + 1) % n]);
+                let (x, y) = (pts[i], pts[(i + 1) % n]);
                 whole.insert((x, y), (k, true));
                 whole.insert((y, x), (k, false));
             }
+        }
+        let mut sewn: HashMap<u32, (usize, u32, u32)> = HashMap::new();
+        for (f, l) in &seams {
+            let p: Vec<V3> = l.iter().map(|v| self.verts[*v as usize]).collect();
+            let id = [dot_of(o, l[0]), dot_of(o, l[l.len() - 1])];
+            let c = if p.len() == 2 { o.line(p[0], p[1]) } else { o.spline(&p) };
+            sewn.insert(*f, (o.edge(id[0], id[1], c), l[0], l[l.len() - 1]));
         }
         // Alle übrigen Kanten Stück für Stück.
         let mut bits: HashMap<(u32, u32), usize> = HashMap::new();
@@ -279,6 +321,7 @@ impl<'a> Shape<'a> {
         };
         let mut solids: Vec<(usize, Vec<u32>)> = vec![];
         let mut hollow: Vec<(usize, u32)> = vec![];
+        let mut open: Vec<usize> = vec![];
         for shell in self.shells() {
             let mut faces: Vec<usize> = vec![];
             let mut by: HashMap<u32, Vec<[u32; 3]>> = HashMap::new();
@@ -305,11 +348,23 @@ impl<'a> Shape<'a> {
                     continue;
                 }
                 let mut loops: Vec<(f64, Vec<(usize, bool)>)> = vec![];
-                for l in rim(tris) {
+                let mut rims = rim(tris);
+                // Mit Naht wird aus zwei umlaufenden Rändern einer.
+                let sew = sewn.get(&f).copied().filter(|(_, a, b)| {
+                    let at = |v: &u32| rims.iter().position(|l| l.contains(v));
+                    rims.len() == 2 && at(a).is_some() && at(b).is_some() && at(a) != at(b)
+                });
+                if let Some((_, a, _)) = sew {
+                    if !rims[0].contains(&a) {
+                        rims.swap(0, 1);
+                    }
+                }
+                for (r, l) in rims.into_iter().enumerate() {
                     let n = l.len();
                     let key = |i: usize| (l[i % n], l[(i + 1) % n]);
                     // An einem Kantenwechsel beginnen, damit jede Kante am Stück erscheint.
-                    let start = (0..n).find(|i| whole.get(&key(*i)).map(|e| e.0) != whole.get(&key(i + n - 1)).map(|e| e.0)).unwrap_or(0);
+                    let first = sew.and_then(|(_, a, b)| l.iter().position(|v| *v == if r == 0 { a } else { b }));
+                    let start = first.or_else(|| (0..n).find(|i| whole.get(&key(*i)).map(|e| e.0) != whole.get(&key(i + n - 1)).map(|e| e.0))).unwrap_or(0);
                     let mut run: Vec<(usize, bool)> = vec![];
                     let mut last = None;
                     for i in start..start + n {
@@ -330,6 +385,12 @@ impl<'a> Shape<'a> {
                     let area = (1..n - 1).fold([0.0; 3], |s, i| add(s, cross(sub(p[i], p[0]), sub(p[i + 1], p[0]))));
                     loops.push((len(area), run));
                 }
+                if let Some((e, ..)) = sew {
+                    let (_, back) = loops.pop().unwrap_or_default();
+                    loops[0].1.push((e, true));
+                    loops[0].1.extend(back);
+                    loops[0].1.push((e, false));
+                }
                 loops.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let flat = matches!(s.faces[f as usize].surf, Surf::Plane { .. });
                 let mut bounds: Vec<usize> = loops.iter().enumerate().map(|(i, l)| o.bound(&l.1, flat && i == 0)).collect();
@@ -337,9 +398,17 @@ impl<'a> Shape<'a> {
                 bounds.extend(extra);
                 faces.push(o.put(&format!("ADVANCED_FACE('',{},#{g},.{}.)", list(bounds), if same { 'T' } else { 'F' })));
             }
+            if s.is_open() {
+                let c = o.put(&format!("OPEN_SHELL('',{})", list(faces)));
+                open.push(o.put(&format!("SHELL_BASED_SURFACE_MODEL('',(#{c}))")));
+                continue;
+            }
             let volume: f64 = shell.iter().map(|t| { let t = s.tri(*t as usize); dot(t[0], cross(t[1], t[2])) }).sum();
             let c = o.put(&format!("CLOSED_SHELL('',{})", list(faces)));
             if volume > 0.0 { solids.push((c, shell)) } else { hollow.push((c, s.tris[shell[0] as usize][0])) }
+        }
+        if s.is_open() {
+            return open;
         }
         // Hohlräume der Hülle zuordnen, in der sie liegen.
         let mut voids: Vec<Vec<usize>> = vec![vec![]; solids.len()];
@@ -363,7 +432,7 @@ impl<'a> Shape<'a> {
         let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
         let surf = self.s.faces[f as usize].surf;
         let mid = mul(add(add(p[0], p[1]), p[2]), 1.0 / 3.0);
-        let same = surf.dist(mid).is_none_or(|d| dot(d.1, n) > 0.0);
+        let same = self.s.faces[f as usize].dist(mid).is_none_or(|d| dot(d.1, n) > 0.0);
         let mut extra = vec![];
         let g = match surf {
             Surf::Plane { n: m, d } => {
@@ -413,7 +482,10 @@ impl<'a> Shape<'a> {
                 let a = o.axis(c, a, x);
                 o.put(&format!("TOROIDAL_SURFACE('',#{a},{},{})", num(big), num(small)))
             }
-            Surf::Free => unreachable!("freie Flächen werden als Dreiecke geschrieben"),
+            Surf::Free => match &self.s.faces[f as usize].patch {
+                Some(p) => o.net(p),
+                None => unreachable!("freie Flächen ohne genaue Form werden als Dreiecke geschrieben"),
+            },
         };
         (g, same, extra)
     }
@@ -461,7 +533,8 @@ pub fn write(parts: &[Part]) -> Result<Vec<u8>, Error> {
         let f = o.put(&format!("PRODUCT_DEFINITION_FORMATION('','',#{pr})"));
         let d = o.put(&format!("PRODUCT_DEFINITION('design','',#{f},#{dc})"));
         let ds = o.put(&format!("PRODUCT_DEFINITION_SHAPE('','',#{d})"));
-        let r = o.put(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',{},#{ctx})", list(items)));
+        let rep = if p.solid.is_open() { "MANIFOLD_SURFACE_SHAPE_REPRESENTATION" } else { "ADVANCED_BREP_SHAPE_REPRESENTATION" };
+        let r = o.put(&format!("{rep}('{name}',{},#{ctx})", list(items)));
         o.put(&format!("SHAPE_DEFINITION_REPRESENTATION(#{ds},#{r})"));
     }
     o.put(&format!("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',{},#{ctx})", list(styled)));

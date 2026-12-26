@@ -36,6 +36,10 @@ macro_rules! errors {
 errors! {
     Empty = "Hier ist nichts, woraus ein Körper entstehen könnte.", "There is nothing here to make a body from.";
     NotClosed = "Das Netz ist nicht geschlossen und ergibt keinen Körper.", "The mesh is not closed and does not form a body.";
+    OpenSheet = "Das ist eine offene Fläche und kein Volumen. Erst verdicken oder rundum vernähen.", "This is an open surface, not a solid. Thicken it or stitch it closed first.";
+    NotOpen = "Dafür braucht es eine offene Fläche.", "This needs an open surface.";
+    OpenRim = "Die Kanten ergeben keinen geschlossenen Rand.", "The edges do not form a closed boundary.";
+    NoCut = "Das Werkzeug trennt die Fläche nicht vollständig.", "The tool does not fully cut through the surface.";
     Failed = "Die Körper ließen sich nicht verrechnen.", "The bodies could not be combined.";
     Nothing = "Dieser Schritt ändert nichts: Er trifft keinen Körper.", "This step changes nothing: it does not touch any body.";
     AllGone = "Danach wäre nichts mehr übrig.", "Nothing would be left after this.";

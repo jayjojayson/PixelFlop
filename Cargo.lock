@@ -3644,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "directories",
  "eframe",
@@ -3669,7 +3669,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-cad"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "manifold-rust",
  "pixelflop-core",
@@ -3683,7 +3683,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-core"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "base64",
  "bytemuck",
@@ -3713,7 +3713,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-sys"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -3727,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "pixelflop-update"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "minisign-verify",
  "semver",

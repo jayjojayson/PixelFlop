@@ -10,7 +10,7 @@ use pixelflop_core::transform::Resample;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-const WORDS: [&str; 6] = ["convert", "info", "actions", "run", "mcp", "help"];
+const WORDS: [&str; 8] = ["convert", "info", "photos", "output", "actions", "run", "mcp", "help"];
 
 /// Führt einen Befehl aus. `None` heißt: keine Kommandozeile gemeint, das Fenster soll aufgehen.
 pub fn run(args: &[OsString]) -> Option<i32> {
@@ -48,6 +48,8 @@ pub fn run(args: &[OsString]) -> Option<i32> {
             Ok(0)
         }
         "info" => info(rest),
+        "photos" => photos(rest),
+        "output" => output(rest),
         _ => convert(rest),
     };
     Some(r.unwrap_or_else(|e| {
@@ -63,6 +65,8 @@ PixelFlop auf der Kommandozeile
   pixelflop [Dateien …]                     Dateien im Programm öffnen
   pixelflop info <Datei …> [--json]         Größe, Farben und Ebenen anzeigen
   pixelflop convert <Datei …> --to <Ziel>   Umwandeln und Aktionen anwenden
+  pixelflop photos <Ordner> [Angaben]       Fotos mit Sternen, Aufnahmezeit und Serien auflisten
+  pixelflop output <Datei …> [Angaben]      Kopien von Fotos mit einer Vorgabe für Web oder Druck
   pixelflop actions                         Namen der gespeicherten Aktionen
   pixelflop run <Skript> [Angaben …]        Skript ausführen (Datei oder gespeicherter Name)
   pixelflop mcp [--headless]                MCP-Server über Standardein- und -ausgabe
@@ -80,6 +84,19 @@ Angaben für convert
   --unique                   Vorhandene behalten, neue Dateien nummerieren
   --beside                   Statt --to: neben dem Original speichern
 
+Angaben für photos
+  --find <Text>              Name, Stichwort oder Kamera, auch \"iso>800\"
+  --stars <0-5>              Mindestens so viele Sterne
+  --deep                     Auch Unterordner
+  --json                     Alle Angaben als JSON
+
+Angaben für output
+  --preset <Name>            Vorgabe; ohne Angabe die erste, falsche Namen zeigen alle
+  --to <Ordner>              Ohne Angabe neben den Originalen
+  --size <Pixel>             Länge der längeren Seite
+  --watermark <Text>         Wasserzeichen
+  --name <Muster>            Etwa {datum}_{nr}
+
 Ordner als Quelle meinen alle Bilder darin.
 
 3D-Modelle (pixelflop3d, step, stl, 3mf, obj) lassen sich ebenso umwandeln:
@@ -92,6 +109,8 @@ PixelFlop on the command line
   pixelflop [files …]                       Open files in the app
   pixelflop info <file …> [--json]          Show size, colors and layers
   pixelflop convert <file …> --to <target>  Convert and apply actions
+  pixelflop photos <folder> [options]       List photos with stars, capture time and series
+  pixelflop output <file …> [options]       Copies of photos with a preset for web or print
   pixelflop actions                         Names of the saved actions
   pixelflop run <script> [values …]         Run a script (file or saved name)
   pixelflop mcp [--headless]                MCP server on standard input and output
@@ -108,6 +127,19 @@ Options for convert
   --overwrite                Replace existing files
   --unique                   Keep existing files, number the new ones
   --beside                   Instead of --to: save next to the original
+
+Options for photos
+  --find <text>              Name, keyword or camera, also \"iso>800\"
+  --stars <0-5>              At least this many stars
+  --deep                     Include subfolders
+  --json                     All details as JSON
+
+Options for output
+  --preset <name>            Preset; the first one if omitted, wrong names list all
+  --to <folder>              Next to the originals if omitted
+  --size <pixels>            Length of the longer side
+  --watermark <text>         Watermark
+  --name <pattern>           For example {date}_{nr}
 
 Folders as a source mean all images in them.
 
@@ -126,6 +158,80 @@ fn script(args: &[OsString]) -> Res<i32> {
     let code = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     let args = rest.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     crate::script::run_headless(&mut headless(), code, args).map(|()| 0)
+}
+
+/// Trennt Dateien von Angaben. `flags` stehen allein, alle anderen haben einen Wert.
+fn split(args: &[OsString], known: &[&str], flags: &[&str]) -> Res<(Vec<PathBuf>, std::collections::HashMap<String, String>)> {
+    let (mut files, mut opts) = (vec![], std::collections::HashMap::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let s = a.to_string_lossy().into_owned();
+        if !s.starts_with("--") {
+            files.push(PathBuf::from(a));
+        } else if flags.contains(&s.as_str()) {
+            opts.insert(s, String::new());
+        } else if known.contains(&s.as_str()) {
+            let v = it.next().ok_or_else(|| format!("{} {s}", t("Es fehlt ein Wert für", "Missing value for")))?;
+            opts.insert(s, v.to_string_lossy().into_owned());
+        } else {
+            return Err(format!("{} {s}\n\n{}", t("Unbekannte Angabe:", "Unknown option:"), help()));
+        }
+    }
+    Ok((files, opts))
+}
+fn photos(args: &[OsString]) -> Res<i32> {
+    use pixelflop_core::shelf;
+    let (dirs, o) = split(args, &["--find", "--stars"], &["--deep", "--json"])?;
+    if dirs.is_empty() {
+        return Err(help());
+    }
+    let f = shelf::Filter { text: o.get("--find").cloned().unwrap_or_default(), stars: o.get("--stars").and_then(|s| s.parse().ok()).unwrap_or(0), rejects: 1, ..Default::default() };
+    let mut all = vec![];
+    for d in dirs {
+        let (v, g) = crate::photos::tools::find(&d, o.contains_key("--deep"), &f)?;
+        for p in v {
+            if o.contains_key("--json") {
+                all.push(crate::photos::tools::about(&p));
+                continue;
+            }
+            let m = p.marks();
+            let [y, mo, d, h, mi, _] = shelf::date(p.when());
+            let series = g.iter().position(|g| g.items.contains(&p.path)).map(|i| format!("  {} {}", t("Serie", "Series"), i + 1)).unwrap_or_default();
+            println!("{:<5}  {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}  {}{series}", "*".repeat(m.info.rating as usize), p.path.display());
+        }
+    }
+    if o.contains_key("--json") {
+        println!("{}", serde_json::to_string_pretty(&all).unwrap_or_default());
+    }
+    Ok(0)
+}
+fn output(args: &[OsString]) -> Res<i32> {
+    use pixelflop_core::output::{Size, Watermark};
+    let (files, o) = split(args, &["--preset", "--to", "--size", "--watermark", "--name"], &[])?;
+    let files: Vec<PathBuf> = files.into_iter().flat_map(|f| if f.is_dir() { crate::actions::images(&f) } else { vec![f] }).collect();
+    if files.is_empty() {
+        return Err(help());
+    }
+    let mut p = crate::photos::tools::preset(&headless(), o.get("--preset").map(String::as_str))?;
+    if let Some(s) = o.get("--size") {
+        p.size = Size::Long(s.parse().ok().filter(|n| (16..=30_000).contains(n)).ok_or_else(|| format!("{} --size: {s}", t("Ungültiger Wert für", "Invalid value for")))?);
+    }
+    if let Some(w) = o.get("--watermark") {
+        p.mark = Some(Watermark { text: w.clone(), ..p.mark.unwrap_or_default() });
+    }
+    let name = pixelflop_core::shelf::Pattern { text: o.get("--name").cloned().unwrap_or_else(|| "{name}".into()), ..Default::default() };
+    let to = o.get("--to").map(PathBuf::from);
+    let mut bad = 0;
+    for (i, f) in files.iter().enumerate() {
+        match crate::photos::write_one(f, &p, to.as_deref(), &name, name.start + i as u32) {
+            Ok(n) => println!("{}", n.display()),
+            Err(e) => {
+                bad = 1;
+                eprintln!("{e}");
+            }
+        }
+    }
+    Ok(bad)
 }
 
 fn info(args: &[OsString]) -> Res<i32> {

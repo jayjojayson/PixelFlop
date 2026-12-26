@@ -2,7 +2,7 @@
 
 use crate::math::*;
 use crate::skin::Tex;
-use crate::solid::Solid;
+use crate::solid::{Solid, Surf};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -236,6 +236,8 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
             .filter(|x| !x.0.ghost)
             .flat_map(|(item, first)| {
                 let s = &item.solid;
+                // Offene Flächen haben zwei Seiten und kein Inneres.
+                let open = s.is_open();
                 let pts: Vec<Option<([f64; 2], f64)>> = s.verts.par_iter().map(|p| cam.project(*p, fw as f64, fh as f64)).collect();
                 (0..s.tris.len())
                     .into_par_iter()
@@ -249,11 +251,11 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
                             let (y0, y1) = (p[0][1].min(p[1][1]).min(p[2][1]), p[0][1].max(p[1][1]).max(p[2][1]));
                             // Im Bild zeigt y nach unten, deshalb sind Vorderseiten negativ.
                             let back = area > 0.0;
-                            if area == 0.0 || (back && clip.is_none()) || x1 < 0.0 || y1 < 0.0 || x0 > fw as f32 || y0 > fh as f32 {
+                            if area == 0.0 || (back && clip.is_none() && !open) || x1 < 0.0 || y1 < 0.0 || x0 > fw as f32 || y0 > fh as f32 {
                                 return None;
                             }
                             let f = |z: f64| if cam.persp { z } else { 1.0 };
-                            Some(Tri { p, z: c.map(|c| c.1 as f32), cut: c.map(|c| (height(c.2) * f(c.1)) as f32), id: first + i as u32, back })
+                            Some(Tri { p, z: c.map(|c| c.1 as f32), cut: c.map(|c| (height(c.2) * f(c.1)) as f32), id: first + i as u32, back: back && !open })
                         };
                         if let [Some(a), Some(b), Some(c)] = t.map(|v| pts[v]) {
                             let q = t.map(|v| s.verts[v]);
@@ -343,6 +345,13 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
                 let q = sub(o, a);
                 let (v, w) = if det.abs() < 1e-14 { (0.3, 0.3) } else { ((dot(q, h) / det).clamp(0.0, 1.0), (dot(d, cross(q, e)) / det).clamp(0.0, 1.0)) };
                 unit(add(add(mul(ns[0], 1.0 - v - w), mul(ns[1], v)), mul(ns[2], w)))
+            };
+            // Die Rückseite einer offenen Fläche leuchtet zum Betrachter hin.
+            let n = if s.is_open() {
+                let (_, d) = cam.ray([x as f64 + 0.5, y as f64 + 0.5], fw as f64, fh as f64);
+                if dot(s.tri_normal(t), d) > 0.0 { mul(n, -1.0) } else { n }
+            } else {
+                n
             };
             let mut c = item.color;
             if let Some((tex, back)) = &item.tex {
@@ -575,7 +584,8 @@ fn draw_lines(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize, dept
 pub fn edge_lines(s: &Solid, color: [f32; 4], width: f32, smooth: bool) -> Vec<Line> {
     s.edges()
         .iter()
-        .filter(|e| smooth || !e.smooth)
+        // Der Rand einer geformten Stelle ist keine Kante, die jemand sehen will.
+        .filter(|e| !e.smooth || smooth && !e.faces.iter().any(|f| s.faces[*f as usize].surf == Surf::Free && s.faces[*f as usize].patch.is_none()))
         .flat_map(|e| s.edge_pts(e).windows(2).map(|w| Line { a: w[0], b: w[1], color: if e.smooth { [color[0], color[1], color[2], color[3] * 0.35] } else { color }, width, over: false }).collect::<Vec<_>>())
         .collect()
 }
@@ -584,7 +594,6 @@ pub fn edge_lines(s: &Solid, color: [f32; 4], width: f32, smooth: bool) -> Vec<L
 mod tests {
     use super::*;
     use crate::make::{Prim, primitive};
-    use crate::solid::Surf;
 
     #[test]
     fn camera_round_trip() {

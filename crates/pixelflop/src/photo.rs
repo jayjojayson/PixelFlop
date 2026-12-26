@@ -139,8 +139,10 @@ pub fn open_raw(p: &Path) -> Option<Done> {
         return None;
     }
     let p = p.to_path_buf();
+    // Eine frühere Entwicklung aus der Begleitdatei gilt weiter.
+    let kept = pixelflop_core::shelf::side(&p).and_then(|s| s.develop);
     let r = std::fs::read(&p).map_err(io::Error::from).and_then(|b| io::raw::decode(&b)).and_then(|raw| {
-        let v = io::raw::start_values(&raw);
+        let v = kept.unwrap_or_else(|| io::raw::start_values(&raw));
         let d = io::raw::document(&raw, &v, &stem(&file_name(&p)))?;
         Ok((raw, v, d))
     });
@@ -162,6 +164,22 @@ pub fn open_raw(p: &Path) -> Option<Done> {
             a.error(format!("{}: {}", file_name(&p), msg(e.message(de()))));
         }
     }))
+}
+
+/// Öffnet ein Foto mit seiner Entwicklung aus dem Fotobereich. Ohne Pfad, damit Speichern nie das Original trifft.
+pub fn open_developed(p: &Path, v: Vec<f32>) -> Done {
+    let side = pixelflop_core::meta::Side { develop: Some(v), ..Default::default() };
+    let r = pixelflop_core::shelf::finished(p, Some(&side));
+    let name = file_name(p);
+    Box::new(move |a: &mut App| match r {
+        Ok((px, color, dpi)) => {
+            let depth = px.depth();
+            let mut d = Document::from_layers(px.w, px.h, dpi, vec![Layer::raster(stem(&name), px, 0, 0)]);
+            (d.depth, d.color) = (depth, color);
+            a.add_doc(d, stem(&name), None, t("Öffnen", "Open"));
+        }
+        Err(e) => a.error(format!("{name}: {}", msg(e.message(de())))),
+    })
 }
 
 /// Liest eine Bilddatei als fertiges Bild. Kameradateien bleiben unentwickelt.

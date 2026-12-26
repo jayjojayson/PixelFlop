@@ -2,9 +2,12 @@
 
 use crate::Error;
 use crate::math::*;
+use crate::patch::Patch;
 use crate::solid::{Builder, Name, Op, Solid, Surf, boolean};
 use manifold_rust::linalg::Vec2;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Form eines Randstücks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +74,17 @@ pub fn inside(p: &[V2], q: V2) -> bool {
 pub struct Region {
     pub outer: Loop,
     pub holes: Vec<Loop>,
+    pub sheet: Sheet,
+}
+/// Wird aus dem Rand ein Körper oder nur eine Fläche?
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sheet {
+    #[default]
+    Full,
+    /// Geschlossener Rand ohne Boden und Deckel.
+    Tube,
+    /// Offener Linienzug; der letzte Abschnitt fehlt.
+    Open,
 }
 impl Region {
     pub fn new(mut outer: Loop, mut holes: Vec<Loop>) -> Region {
@@ -78,7 +92,27 @@ impl Region {
             outer.flip();
         }
         holes.iter_mut().filter(|h| h.area() > 0.0).for_each(Loop::flip);
-        Region { outer, holes }
+        Region { outer, holes, sheet: Sheet::Full }
+    }
+    /// Linienzug, aus dem eine Fläche entsteht.
+    pub fn line(outer: Loop, closed: bool) -> Region {
+        Region { outer, holes: vec![], sheet: if closed { Sheet::Tube } else { Sheet::Open } }
+    }
+    /// Teilt gerade Randstücke in so viele Abschnitte, wie `n` für ihre Länge verlangt.
+    pub fn split(&self, n: &dyn Fn(f64) -> usize) -> Region {
+        let cut = |l: &Loop| {
+            let mut o = Loop::default();
+            for i in 0..l.pts.len() {
+                let (a, b) = (l.pts[i], l.pts[(i + 1) % l.pts.len()]);
+                let k = if l.src[i].1 == Trace::Line { n(dist2(a, b)).max(1) } else { 1 };
+                for j in 0..k {
+                    o.pts.push(if j == 0 { a } else { lerp2(a, b, j as f64 / k as f64) });
+                    o.src.push(l.src[i]);
+                }
+            }
+            o
+        };
+        Region { outer: cut(&self.outer), holes: self.holes.iter().map(cut).collect(), sheet: self.sheet }
     }
     pub fn loops(&self) -> impl Iterator<Item = &Loop> {
         std::iter::once(&self.outer).chain(&self.holes)
@@ -149,20 +183,30 @@ impl Skin<'_> {
                 }
             }
         }
+        let mut free: BTreeMap<u32, Cells> = BTreeMap::new();
         for i in 0..if self.ring { m } else { m - 1 } {
             let j = (i + 1) % m;
             let mut at = 0;
             for l in self.region.loops() {
                 let n = l.pts.len();
-                for s in 0..n {
+                for s in 0..if self.region.sheet == Sheet::Open { n - 1 } else { n } {
                     let (p, q) = (at + s, at + (s + 1) % n);
                     let c = [self.rings[i][p], self.rings[i][q], self.rings[j][q], self.rings[j][p]];
                     let (part, surf) = face(i, l.src[s].0, l.src[s].1, c);
                     let f = b.face(name(self.feat, part), surf);
+                    if surf == Surf::Free {
+                        free.entry(f).or_insert_with(|| Cells { at, n, rows: vec![], cols: vec![] }).push(i, s);
+                    }
                     b.quad(f, ids[i][p], ids[i][q], ids[j][q], ids[j][p]);
                 }
                 at += n;
             }
+        }
+        for (f, c) in free {
+            b.faces[f as usize].patch = c.patch(&self.rings, self.ring);
+        }
+        if self.region.sheet != Sheet::Full {
+            return Solid::sheet(b.verts, b.tris, b.of, b.faces);
         }
         if !self.ring {
             let tris = self.region.fill();
@@ -180,6 +224,44 @@ impl Skin<'_> {
         b.done()
     }
 }
+/// Vierecke einer freien Seite: welche Querschnitte und welche Abschnitte ihres Rands sie umfasst.
+struct Cells {
+    at: usize,
+    n: usize,
+    rows: Vec<usize>,
+    cols: Vec<usize>,
+}
+impl Cells {
+    fn push(&mut self, i: usize, s: usize) {
+        if self.rows.last() != Some(&i) {
+            self.rows.push(i);
+        }
+        if self.rows.len() == 1 {
+            self.cols.push(s);
+        }
+    }
+    /// Reihenfolge ohne Lücke; ein Ring darf irgendwo beginnen. Am Ende steht der Abschluss.
+    fn chain(l: &[usize], n: usize, round: bool) -> Option<Vec<usize>> {
+        let gaps: Vec<usize> = (0..l.len()).filter(|k| (l[*k] + 1) % n != l[(k + 1) % l.len()]).collect();
+        let start = match gaps[..] {
+            [] => 0,
+            [k] => (k + 1) % l.len(),
+            _ => return None,
+        };
+        if !round && start != 0 {
+            return None;
+        }
+        let mut out: Vec<usize> = (0..l.len()).map(|k| l[(start + k) % l.len()]).collect();
+        out.push(if round { (out[out.len() - 1] + 1) % n } else { out[out.len() - 1] + 1 });
+        Some(out)
+    }
+    fn patch(&self, rings: &[Vec<V3>], ring: bool) -> Option<Arc<Patch>> {
+        let (rows, cols) = (Self::chain(&self.rows, rings.len(), ring)?, Self::chain(&self.cols, self.n, true)?);
+        // Der erste Abschnitt soll nicht mitten in einer geschlossenen Kurve mit Knick beginnen; das regelt `through`.
+        let g: Vec<V3> = cols.iter().flat_map(|s| rows.iter().map(move |i| rings[*i][self.at + s])).collect();
+        Patch::through(&g, [cols.len(), rows.len()], 1e-3).map(Arc::new)
+    }
+}
 fn flat(c: [V3; 4]) -> Surf {
     let n = cross(sub(c[1], c[0]), sub(c[3], c[0]));
     let n = if len(n) > 1e-12 { n } else { cross(sub(c[2], c[1]), sub(c[3], c[1])) };
@@ -193,7 +275,7 @@ pub fn prism(r: &Region, f: &Frame, h: [f64; 2], taper: f64, feat: u32) -> Resul
         return Err(Error::ZeroHeight);
     }
     let k = taper.to_radians().tan() * up.abs();
-    let top = if taper == 0.0 { r.clone() } else { Region { outer: r.outer.offset(k), holes: r.holes.iter().map(|l| l.offset(k)).collect() } };
+    let top = if taper == 0.0 { r.clone() } else { Region { outer: r.outer.offset(k), holes: r.holes.iter().map(|l| l.offset(k)).collect(), sheet: r.sheet } };
     // Kippt der Rand um, ist die Schräge zu groß.
     if taper != 0.0 {
         for (a, b) in r.loops().zip(top.loops()) {
@@ -224,6 +306,9 @@ pub fn stack(r: &Region, f: &Frame, levels: &[(f64, f64)], turn: bool, feat: u32
     if levels.len() == 2 && levels[0].1 == levels[1].1 {
         return prism(r, f, [levels[0].0, levels[1].0], 0.0, feat);
     }
+    // Gerade Kanten teilen, damit die verwundenen Seiten dazwischen nicht durchhängen.
+    let bend = levels.windows(2).map(|w| (w[1].1 - w[0].1).abs()).fold(0.0, f64::max);
+    let r = &if turn { r.split(&|l| (l * bend / 4.0 / 0.01).ceil().min(64.0) as usize) } else { r.clone() };
     let rings = levels
         .iter()
         .map(|(h, a)| {
@@ -376,9 +461,22 @@ pub fn loft(sections: &[(Region, Frame)], smooth: bool, closed: bool, feat: u32)
     if sections.iter().any(|s| !s.0.holes.is_empty()) {
         return Err(Error::SectionHoles);
     }
+    let sheet = sections[0].0.sheet;
+    if sections.iter().any(|s| s.0.sheet != sheet) {
+        return Err(Error::Pick);
+    }
+    let open = sheet == Sheet::Open;
     let mut loops: Vec<Vec<V3>> = sections.iter().map(|(r, f)| r.outer.pts.iter().map(|p| f.at(*p)).collect()).collect();
     let mid = |l: &[V3]| mul(l.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / l.len() as f64);
     for i in 1..loops.len() {
+        if open {
+            let (p, q) = (&loops[i - 1], &loops[i]);
+            let (a, b, c, d) = (p[0], p[p.len() - 1], q[0], q[q.len() - 1]);
+            if dist(a, c) + dist(b, d) > dist(a, d) + dist(b, c) {
+                loops[i].reverse();
+            }
+            continue;
+        }
         let (a, b) = (mid(&loops[i - 1]), mid(&loops[i]));
         let turn = |l: &[V3], c: V3| l.windows(2).fold([0.0; 3], |s, w| add(s, cross(sub(w[0], c), sub(w[1], c))));
         if dot(turn(&loops[i - 1], a), turn(&loops[i], b)) < 0.0 {
@@ -393,24 +491,42 @@ pub fn loft(sections: &[(Region, Frame)], smooth: bool, closed: bool, feat: u32)
         .iter()
         .map(|l| {
             let mut s = vec![0.0];
-            (0..l.len()).for_each(|i| s.push(s[i] + dist(l[i], l[(i + 1) % l.len()])));
-            let t = s[l.len()];
+            (0..if open { l.len() - 1 } else { l.len() }).for_each(|i| s.push(s[i] + dist(l[i], l[(i + 1) % l.len()])));
+            let t = s[s.len() - 1];
             s.iter().map(|v| v / t).collect()
         })
         .collect();
     // Alle Ecken aller Querschnitte bleiben erhalten.
-    let mut ts: Vec<f64> = lengths.iter().flat_map(|l| l[..l.len() - 1].iter().copied()).collect();
+    let mut ts: Vec<f64> = lengths.iter().flat_map(|l| l[..if open { l.len() } else { l.len() - 1 }].iter().copied()).collect();
     ts.sort_by(f64::total_cmp);
     ts.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
     let at = |i: usize, t: f64| {
         let (l, s) = (&loops[i], &lengths[i]);
-        let k = s.partition_point(|v| *v <= t + 1e-9).clamp(1, l.len()) - 1;
+        let k = s.partition_point(|v| *v <= t + 1e-9).clamp(1, s.len() - 1) - 1;
         lerp(l[k], l[(k + 1) % l.len()], ((t - s[k]) / (s[k + 1] - s[k]).max(1e-12)).clamp(0.0, 1.0))
     };
-    let base: Vec<Vec<V3>> = (0..loops.len()).map(|i| ts.iter().map(|t| at(i, *t)).collect()).collect();
-    let m = base.len();
+    let m = loops.len();
+    // In sich verwundene Seiten so fein teilen, dass die Dreiecke ihnen folgen.
+    let sag = (0..if closed { m } else { m - 1 })
+        .flat_map(|i| (0..ts.len()).map(move |k| (i, k)))
+        .map(|(i, k)| {
+            let (j, a, b) = ((i + 1) % m, ts[k], if k + 1 < ts.len() { ts[k + 1] } else { 1.0 });
+            // Knapp vor dem Umlauf, damit der letzte Abschnitt nicht zum Anfang springt.
+            let b = b - 1e-9;
+            len(add(sub(at(i, a), at(i, b)), sub(at(j, b), at(j, a)))) / 4.0
+        })
+        .fold(0.0, f64::max);
+    let soft = smooth && m > 2;
+    let sag = if soft { sag / 12.0 } else { sag };
+    let fine = (sag / 0.02).sqrt().ceil().clamp(1.0, 24.0) as usize;
+    if fine > 1 && ts.len() * fine <= 4000 {
+        let spans = if open { ts.len() - 1 } else { ts.len() };
+        let end = open.then_some(1.0);
+        ts = (0..spans).flat_map(|k| { let (a, b) = (ts[k], ts.get(k + 1).copied().unwrap_or(1.0)); (0..fine).map(move |j| a + (b - a) * j as f64 / fine as f64) }).chain(end).collect();
+    }
+    let base: Vec<Vec<V3>> = (0..m).map(|i| ts.iter().map(|t| at(i, *t)).collect()).collect();
     let mut rings: Vec<Vec<V3>> = vec![];
-    let steps = if smooth && m > 2 { 12 } else { 1 };
+    let steps = if soft { 12 } else { fine };
     for i in 0..if closed { m } else { m - 1 } {
         let g = |k: isize| {
             let k = i as isize + k;
@@ -424,6 +540,9 @@ pub fn loft(sections: &[(Region, Frame)], smooth: bool, closed: bool, feat: u32)
                     .map(|k| {
                         if s == 0 {
                             return b[k];
+                        }
+                        if !soft {
+                            return lerp(b[k], c[k], t);
                         }
                         let q = |w: [f64; 4]| [a[k], b[k], c[k], d[k]].iter().zip(w).fold([0.0; 3], |s, (p, w)| mad(s, *p, w));
                         q([-0.5 * t + t * t - 0.5 * t * t * t, 1.0 - 2.5 * t * t + 1.5 * t * t * t, 0.5 * t + 2.0 * t * t - 1.5 * t * t * t, -0.5 * t * t + 0.5 * t * t * t])
@@ -447,11 +566,11 @@ pub fn loft(sections: &[(Region, Frame)], smooth: bool, closed: bool, feat: u32)
         }
         outer.src[i].0 = k;
     }
-    let region = Region { outer, holes: vec![] };
+    let region = Region { outer, holes: vec![], sheet };
     Skin { region: &region, rings, ring: closed, feat }.build(&|i, id, _, c| {
         let s = flat(c);
         let even = |p: V3| s.dist(p).is_some_and(|d| d.0.abs() < 1e-7);
-        (side(id, if smooth { 0 } else { i as u32 }), if steps == 1 && c.iter().all(|p| even(*p)) && sections.len() == 2 { s } else { Surf::Free })
+        (side(id, if smooth { 0 } else { (i / steps) as u32 }), if steps == 1 && c.iter().all(|p| even(*p)) && sections.len() == 2 { s } else { Surf::Free })
     })
     .map(|mut s| {
         // Ebene Seiten nur behalten, wenn wirklich alle Dreiecke darauf liegen.
@@ -459,6 +578,7 @@ pub fn loft(sections: &[(Region, Frame)], smooth: bool, closed: bool, feat: u32)
             let surf = s.faces[f].surf;
             if surf != Surf::Free && (0..s.tris.len()).any(|t| s.of[t] == f as u32 && s.tri(t).iter().any(|p| surf.dist(*p).is_some_and(|d| d.0.abs() > 1e-6))) {
                 s.faces[f].surf = Surf::Free;
+                s.faces[f].patch = None;
             }
         }
         s

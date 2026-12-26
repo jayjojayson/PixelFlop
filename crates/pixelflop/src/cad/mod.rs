@@ -4,6 +4,7 @@ pub mod assembly;
 pub mod card;
 pub mod cmd;
 pub mod form;
+pub mod free;
 pub mod looks;
 pub mod panels;
 pub mod paper;
@@ -449,16 +450,17 @@ pub struct Cad {
 impl App {
     /// Aktives Modell, falls der 3D-Bereich zu sehen ist.
     pub fn m(&self) -> Option<&CadDoc> {
-        self.cad.docs.get(self.cad.cur).filter(|_| self.cad.on)
+        self.cad.docs.get(self.cad.cur).filter(|_| self.cad.on && !self.pics.on)
     }
     pub fn mm(&mut self) -> Option<&mut CadDoc> {
-        let on = self.cad.on;
+        let on = self.cad.on && !self.pics.on;
         self.cad.docs.get_mut(self.cad.cur).filter(|_| on)
     }
     pub fn cad_fail(&mut self, e: &Error) {
         self.error(msg(e.message(de())));
     }
     pub fn set_space(&mut self, cad: bool) {
+        self.pics.on = false;
         if self.cad.on != cad {
             self.finish_modes();
             self.act = crate::canvas::Act::None;
@@ -620,8 +622,12 @@ impl App {
         match &mut d.mode {
             Mode::Sketch(s) => s.undo(back),
             // Ein offener Schritt wird verworfen, statt darunter etwas zurückzunehmen.
-            Mode::Form(_) if back => self.form_end(false),
-            Mode::Form(_) => {}
+            // Beim freien Formen geht es Strich für Strich zurück.
+            Mode::Form(f) => {
+                if !free::step(f, back) && back {
+                    self.form_end(false);
+                }
+            }
             _ => {
                 if back {
                     d.design.undo();
@@ -641,6 +647,9 @@ impl App {
         if matches!(d.mode, Mode::Sheet(_)) {
             self.paper_delete();
             return;
+        }
+        if let Mode::Form(f) = &mut d.mode {
+            free::run(f, free::Job::Delete);
         }
         if !matches!(d.mode, Mode::Idle) {
             return;

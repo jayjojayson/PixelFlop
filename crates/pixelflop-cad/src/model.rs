@@ -18,6 +18,7 @@ use crate::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef, PointRef};
 use crate::region::{RegionRef, merge};
 use crate::sketch::{Curve, Id, Shape, Sketch};
 use crate::solid::{Name, Op, Solid, Surf, boolean, unite};
+use crate::surface;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -129,6 +130,12 @@ fn ten() -> Num {
 }
 fn twenty() -> Num {
     "20".into()
+}
+fn tight() -> Num {
+    "0.01".into()
+}
+fn three() -> u8 {
+    3
 }
 fn one() -> Num {
     "1".into()
@@ -694,6 +701,103 @@ pub enum Kind {
         targets: Vec<BodyId>,
     },
     Point { def: PointDef },
+    /// Fläche aus Linien, quer zur Skizze gezogen; `b` ist die Strecke zur anderen Seite.
+    SkinPull {
+        sketch: u32,
+        #[serde(default)]
+        curves: Vec<Id>,
+        a: Num,
+        #[serde(default = "zero")]
+        b: Num,
+        #[serde(default = "zero")]
+        taper: Num,
+    },
+    SkinTurn {
+        sketch: u32,
+        #[serde(default)]
+        curves: Vec<Id>,
+        #[serde(default)]
+        axis: AxisRef,
+        angle: Num,
+    },
+    SkinSweep {
+        sketch: u32,
+        #[serde(default)]
+        curves: Vec<Id>,
+        path: u32,
+        #[serde(default)]
+        way: Vec<Id>,
+        #[serde(default = "zero")]
+        twist: Num,
+    },
+    SkinLoft {
+        /// Skizzen der Reihe nach, jede mit einem Linienzug.
+        sections: Vec<(u32, Vec<Id>)>,
+        #[serde(default)]
+        smooth: bool,
+    },
+    /// Füllt einen geschlossenen Rand aus Linien oder Kanten.
+    SkinFill {
+        #[serde(default)]
+        sketch: Option<u32>,
+        #[serde(default)]
+        curves: Vec<Id>,
+        #[serde(default)]
+        edges: Vec<EdgeRef>,
+        /// Höhe der Wölbung in der Mitte.
+        #[serde(default = "zero")]
+        rise: Num,
+    },
+    SkinCopy { faces: Vec<FaceRef>, #[serde(default = "zero")] d: Num },
+    /// Verbindet Flächen an ihren Rändern; ein geschlossenes Ergebnis wird ein Körper.
+    Stitch { #[serde(default)] bodies: Vec<BodyId>, #[serde(default = "tight")] tol: Num },
+    Extend { edges: Vec<EdgeRef>, d: Num },
+    Thicken {
+        #[serde(default)]
+        bodies: Vec<BodyId>,
+        /// Dicke auf der Vorder- und auf der Rückseite.
+        a: Num,
+        #[serde(default = "zero")]
+        b: Num,
+        #[serde(default)]
+        op: Op,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Schneidet Flächen oder Körper an einer Ebene, einer Fläche oder einem Körper ab.
+    Trim {
+        bodies: Vec<BodyId>,
+        #[serde(default)]
+        by: PlaneRef,
+        /// Fläche oder Körper als Schere statt der Ebene.
+        #[serde(default)]
+        tool: Option<BodyId>,
+        #[serde(default)]
+        keep: Keep,
+        /// Die Schere verschwindet danach.
+        #[serde(default)]
+        drop: bool,
+    },
+    /// Weiche Form aus einem groben Netz.
+    Cage {
+        cage: crate::cage::Cage,
+        #[serde(default = "three")]
+        fine: u8,
+        #[serde(default)]
+        op: Op,
+        #[serde(default)]
+        targets: Vec<BodyId>,
+    },
+    /// Pinselstriche auf einem Körper.
+    Clay {
+        #[serde(default)]
+        body: BodyId,
+        #[serde(default)]
+        strokes: Vec<crate::clay::Stroke>,
+        /// Kantenlänge der Dreiecke unter dem Pinsel; 0 richtet sich nach der Größe.
+        #[serde(default = "zero")]
+        fine: Num,
+    },
     /// Körper aus einer anderen Datei; der letzte Inhalt liegt im Modell.
     Link {
         file: String,
@@ -702,9 +806,19 @@ pub enum Kind {
         blobs: Vec<u32>,
     },
 }
+/// Welche Seite beim Stutzen bleibt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Keep {
+    /// Auf der Seite, in die das Werkzeug zeigt, bei einem Körper außen.
+    #[default]
+    Front,
+    Back,
+    Both,
+}
 impl Kind {
     /// Kennung, deutscher und englischer Name.
-    pub const NAMES: [(&'static str, &'static str, &'static str); 61] = [
+    pub const NAMES: [(&'static str, &'static str, &'static str); 73] = [
         ("sketch", "Skizze", "Sketch"),
         ("extrude", "Extrusion", "Extrusion"),
         ("revolve", "Drehkörper", "Revolved body"),
@@ -766,6 +880,18 @@ impl Kind {
         ("frame", "Rahmen", "Frame"),
         ("route", "Rohr oder Kabel", "Pipe or cable"),
         ("weld", "Schweißnaht", "Weld"),
+        ("skin_pull", "Gezogene Fläche", "Pulled surface"),
+        ("skin_turn", "Gedrehte Fläche", "Revolved surface"),
+        ("skin_sweep", "Geführte Fläche", "Swept surface"),
+        ("skin_loft", "Übergangsfläche", "Lofted surface"),
+        ("skin_fill", "Gefüllte Fläche", "Filled surface"),
+        ("skin_copy", "Kopierte Fläche", "Copied surface"),
+        ("stitch", "Flächen vernäht", "Stitched surfaces"),
+        ("extend", "Fläche verlängert", "Extended surface"),
+        ("thicken", "Fläche verdickt", "Thickened surface"),
+        ("trim", "Gestutzt", "Trimmed"),
+        ("cage", "Freie Form", "Free form"),
+        ("clay", "Mit Ton modelliert", "Sculpted"),
     ];
     pub fn index(&self) -> usize {
         match self {
@@ -830,6 +956,18 @@ impl Kind {
             Kind::Frame { .. } => 58,
             Kind::Route { .. } => 59,
             Kind::Weld { .. } => 60,
+            Kind::SkinPull { .. } => 61,
+            Kind::SkinTurn { .. } => 62,
+            Kind::SkinSweep { .. } => 63,
+            Kind::SkinLoft { .. } => 64,
+            Kind::SkinFill { .. } => 65,
+            Kind::SkinCopy { .. } => 66,
+            Kind::Stitch { .. } => 67,
+            Kind::Extend { .. } => 68,
+            Kind::Thicken { .. } => 69,
+            Kind::Trim { .. } => 70,
+            Kind::Cage { .. } => 71,
+            Kind::Clay { .. } => 72,
         }
     }
 }
@@ -1154,8 +1292,9 @@ impl State {
     /// Legt Teile als Körper ab; der größte behält die Nummer.
     fn put(&mut self, at: Option<usize>, s: Solid, step: u32, count: &mut u32) -> Result<(), Error> {
         let mut parts = s.split_parts()?;
-        parts.retain(|p| p.mass().volume > 1e-7);
-        parts.sort_by(|a, b| b.mass().volume.total_cmp(&a.mass().volume));
+        let size = |s: &Solid| if s.is_open() { s.mass().area } else { s.mass().volume };
+        parts.retain(|p| size(p) > 1e-7);
+        parts.sort_by(|a, b| size(b).total_cmp(&size(a)));
         let mut it = parts.into_iter().map(Arc::new);
         if let Some(i) = at {
             match it.next() {
@@ -1178,7 +1317,8 @@ impl State {
             return self.put(None, (**tool).clone(), step, count);
         }
         let tb = tool.bounds();
-        let list: Vec<usize> = if targets.is_empty() { (0..self.bodies.len()).collect() } else { self.pick(targets)? };
+        // Offene Flächen betrifft ein Werkzeug nur, wenn sie ausdrücklich gewählt sind.
+        let list: Vec<usize> = if targets.is_empty() { (0..self.bodies.len()).filter(|i| !self.bodies[*i].solid.is_open()).collect() } else { self.pick(targets)? };
         let near: Vec<usize> = list.iter().copied().filter(|i| self.bodies[*i].solid.bounds().touches(&tb, 1e-6)).collect();
         let mut hit = false;
         match op {
@@ -1203,7 +1343,8 @@ impl State {
                 for i in near {
                     let s = self.bodies[i].solid.clone();
                     let r = boolean(&s, tool, Op::Cut)?;
-                    if (r.mass().volume - s.mass().volume).abs() > 1e-7 {
+                    let gone = if s.is_open() { r.mass().area - s.mass().area } else { r.mass().volume - s.mass().volume };
+                    if gone.abs() > 1e-7 {
                         self.put(Some(i), r, step, count)?;
                         hit = true;
                     }
@@ -1321,6 +1462,9 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
         st.tools.insert(id, (op, t.clone()));
         st.apply(&t, op, targets, id, &mut count)
     };
+    if needs_solid(st, &step.kind) {
+        return Err(Error::OpenSheet);
+    }
     match &step.kind {
         Kind::Sketch { sketch: s } => {
             let frame = st.plane(&s.on)?;
@@ -1561,6 +1705,170 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }
             Ok(())
         }
+        Kind::SkinPull { sketch: s, curves, a, b, taper } => {
+            let s = sketch(st, *s)?;
+            let (a, b, taper) = (a.get(v)?, b.get(v)?, taper.get(v)?);
+            if taper.abs() >= 89.0 {
+                return Err(Error::Angle);
+            }
+            let r = make::prism(&track(&s, curves)?, &s.frame, [-b, a], taper, id)?;
+            st.put(None, r, id, &mut count)
+        }
+        Kind::SkinTurn { sketch: s, curves, axis, angle } => {
+            let s = sketch(st, *s)?;
+            let (o, d) = st.axis(axis)?;
+            if dot(d, s.frame.n()).abs() > 1e-5 || s.frame.height(o).abs() > 1e-4 {
+                return Err(Error::NoAxis);
+            }
+            let a = angle.get(v)?;
+            if a.abs() > 360.001 {
+                return Err(Error::Angle);
+            }
+            let o2 = s.frame.to2(o);
+            let r = make::revolve(&track(&s, curves)?, &s.frame, o2, sub2(s.frame.to2(add(o, d)), o2), 0.0, a, id)?;
+            st.put(None, r, id, &mut count)
+        }
+        Kind::SkinSweep { sketch: s, curves, path, way: w, twist } => {
+            let (s, p) = (sketch(st, *s)?, sketch(st, *path)?);
+            let (pts, closed) = way(&p, w)?;
+            let r = make::sweep_along(&track(&s, curves)?, &s.frame, &pts, closed, twist.get(v)?, id)?;
+            st.put(None, r, id, &mut count)
+        }
+        Kind::SkinLoft { sections, smooth } => {
+            if sections.len() < 2 {
+                return Err(Error::Sections);
+            }
+            let list = sections.iter().map(|(s, c)| { let s = sketch(st, *s)?; Ok((track(&s, c)?, s.frame)) }).collect::<Result<Vec<_>, Error>>()?;
+            let r = make::loft(&list, *smooth, false, id)?;
+            st.put(None, r, id, &mut count)
+        }
+        Kind::SkinFill { sketch: s, curves, edges, rise } => {
+            let rise = rise.get(v)?;
+            let mut lines = vec![];
+            if let Some(s) = s {
+                let (p, closed) = way(&*sketch(st, *s)?, curves)?;
+                let mut p: Vec<V3> = p.into_iter().map(|p| p.0).collect();
+                if closed {
+                    p.push(p[0]);
+                }
+                lines.push(p);
+            }
+            for e in edges {
+                let (b, e) = st.edge(e)?;
+                let s = &st.bodies[b].solid;
+                let e = &s.edges()[e];
+                let mut p = s.edge_pts(e);
+                if e.closed && dist(p[0], p[p.len() - 1]) > 1e-9 {
+                    p.push(p[0]);
+                }
+                lines.push(p);
+            }
+            for l in surface::loops(&lines)? {
+                let r = surface::fill(&l, rise, id)?;
+                st.put(None, r, id, &mut count)?;
+            }
+            Ok(())
+        }
+        Kind::SkinCopy { faces, d } => {
+            let d = d.get(v)?;
+            for (b, l) in by_body(st, faces)? {
+                let r = surface::lift(&st.bodies[b].solid.clone(), &l, d, id)?;
+                st.put(None, r, id, &mut count)?;
+            }
+            Ok(())
+        }
+        Kind::Stitch { bodies, tol } => {
+            let tol = tol.get(v)?;
+            if tol <= 0.0 {
+                return Err(Error::Size);
+            }
+            let list: Vec<usize> = if bodies.is_empty() { (0..st.bodies.len()).filter(|i| st.bodies[*i].solid.is_open()).collect() } else { st.pick(bodies)? };
+            if list.is_empty() || list.iter().any(|i| !st.bodies[*i].solid.is_open()) {
+                return Err(Error::NotOpen);
+            }
+            let solids: Vec<Arc<Solid>> = list.iter().map(|i| st.bodies[*i].solid.clone()).collect();
+            let r = surface::stitch(&solids.iter().map(|s| &**s).collect::<Vec<_>>(), tol)?;
+            // Der erste Körper behält seine Nummer.
+            st.bodies[list[0]].solid = Arc::default();
+            list[1..].iter().for_each(|i| st.bodies[*i].solid = Arc::default());
+            st.put(Some(list[0]), r, id, &mut count)?;
+            st.bodies.retain(|b| !b.solid.is_empty());
+            Ok(())
+        }
+        Kind::Extend { edges, d } => {
+            let d = d.get(v)?;
+            for (b, l) in edges_of(st, edges)? {
+                st.bodies[b].solid = Arc::new(surface::extend(&st.bodies[b].solid.clone(), &l, d, id)?);
+            }
+            Ok(())
+        }
+        Kind::Thicken { bodies, a, b, op, targets } => {
+            let (a, b) = (a.get(v)?, b.get(v)?);
+            let list: Vec<usize> = if bodies.is_empty() { (0..st.bodies.len()).filter(|i| st.bodies[*i].solid.is_open()).collect() } else { st.pick(bodies)? };
+            if list.is_empty() {
+                return Err(Error::NotOpen);
+            }
+            // Negative Werte zählen zur jeweils anderen Seite.
+            let (up, down) = if a < 0.0 && b == 0.0 { (0.0, -a) } else { (a, b) };
+            let made = list.iter().map(|i| surface::thicken(&st.bodies[*i].solid, up, down, id)).collect::<Result<Vec<_>, _>>()?;
+            if *op == Op::New {
+                // Die Fläche wird selbst zum Körper und behält Name und Farbe.
+                for (i, s) in list.into_iter().zip(made) {
+                    st.tools.insert(id, (*op, Arc::new(s.clone())));
+                    st.bodies[i].solid = Arc::new(s);
+                }
+                return Ok(());
+            }
+            let gone: Vec<BodyId> = list.iter().map(|i| st.bodies[*i].id).collect();
+            st.bodies.retain(|b| !gone.contains(&b.id));
+            tool(st, made, *op, targets)
+        }
+        Kind::Trim { bodies, by, tool: knife, keep, drop } => {
+            if bodies.is_empty() || knife.is_some_and(|k| bodies.contains(&k)) {
+                return Err(Error::Pick);
+            }
+            let k = knife.map(|k| st.body(k).map(|b| b.solid.clone())).transpose()?;
+            let f = if k.is_none() { Some(st.plane(by)?) } else { None };
+            for i in st.pick(bodies)? {
+                let s = st.bodies[i].solid.clone();
+                let own;
+                let k = match (&k, &f) {
+                    (Some(k), _) => &**k,
+                    (_, Some(f)) => { own = surface::blade(f, &s)?; &own }
+                    _ => return Err(Error::NoPlane),
+                };
+                let [a, b] = surface::divide(&s, k)?;
+                let list = match keep { Keep::Front => a, Keep::Back => b, Keep::Both => a.into_iter().chain(b).collect() };
+                let mut it = list.into_iter();
+                st.bodies[i].solid = Arc::new(it.next().ok_or(Error::NoCut)?);
+                for s in it {
+                    st.put(None, s, id, &mut count)?;
+                }
+            }
+            if let (Some(k), true) = (knife, *drop) {
+                st.bodies.retain(|b| b.id != *k);
+            }
+            Ok(())
+        }
+        Kind::Cage { cage, fine, op, targets } => {
+            let s = cage.solid(*fine, id)?;
+            if s.is_open() {
+                return if *op == Op::New { st.put(None, s, id, &mut count) } else { Err(Error::OpenSheet) };
+            }
+            tool(st, vec![s], *op, targets)
+        }
+        Kind::Clay { body, strokes, fine } => {
+            let i = match st.bodies.iter().position(|b| b.id == *body) {
+                Some(i) => i,
+                None if st.bodies.len() == 1 => 0,
+                None => return Err(Error::NoBody),
+            };
+            let s = st.bodies[i].solid.clone();
+            let fine = fine.get(v)?;
+            let fine = if fine == 0.0 { crate::clay::default_fine(&s) } else { fine };
+            st.bodies[i].solid = Arc::new(crate::clay::sculpt(&s, strokes, fine, id)?);
+            Ok(())
+        }
         Kind::Split { bodies, by, pins } => {
             let f = st.plane(by)?;
             let mut hit = false;
@@ -1568,6 +1876,19 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             for i in st.pick(bodies)? {
                 let s = st.bodies[i].solid.clone();
                 let cut = Name { feat: id, part: 1, copy: 0 };
+                if s.is_open() {
+                    let [a, b] = match surface::divide(&s, &surface::blade(&f, &s)?) {
+                        Err(Error::NoCut) => continue,
+                        r => r?,
+                    };
+                    let mut it = a.into_iter().chain(b);
+                    st.bodies[i].solid = Arc::new(it.next().ok_or(Error::Nothing)?);
+                    for s in it {
+                        st.put(None, s, id, &mut count)?;
+                    }
+                    hit = true;
+                    continue;
+                }
                 let [mut a, mut b] = s.cut_plane(&f, cut)?;
                 if a.mass().volume > 1e-6 && b.mass().volume > 1e-6 {
                     if let Some(p) = pins {
@@ -2286,6 +2607,57 @@ fn upright(f: &Frame, p: V2, turn: f64, flip: bool) -> Frame {
     let g = if flip { Frame { y: mul(g.y, -1.0), ..g } } else { g };
     seat(&g, [0.0; 3], turn)
 }
+/// Linienzug einer Skizze, aus dem eine Fläche entsteht.
+fn track(w: &Placed, curves: &[Id]) -> Result<make::Region, Error> {
+    let s = &w.sketch;
+    let (chain, closed) = s.path(&lines(s, curves))?;
+    let (mut pts, mut src): (Vec<V2>, Vec<(Id, make::Trace)>) = (vec![], vec![]);
+    for (i, back) in &chain {
+        let mut t = s.trace(*i);
+        if *back {
+            t.reverse();
+        }
+        if pts.last().is_some_and(|l| dist2(*l, t[0]) < 1e-6) {
+            pts.pop();
+            src.pop();
+        }
+        let kind = match &s.curves[i].shape {
+            Shape::Line { .. } => make::Trace::Line,
+            Shape::Fixed { arc: Some((c, r)), .. } => make::Trace::Arc { c: *c, r: *r },
+            Shape::Fixed { p, .. } if p.len() == 2 => make::Trace::Line,
+            _ => s.round(*i).map_or(make::Trace::Free, |(c, r)| make::Trace::Arc { c, r }),
+        };
+        src.extend(vec![(*i, kind); t.len()]);
+        pts.extend(t);
+    }
+    if closed && pts.len() > 2 && dist2(pts[0], pts[pts.len() - 1]) < 1e-6 {
+        pts.pop();
+        src.pop();
+    }
+    if pts.len() < 2 {
+        return Err(Error::Empty);
+    }
+    let mut l = Loop { pts, src };
+    if closed && l.area() < 0.0 {
+        l.flip();
+    }
+    Ok(Region::line(l, closed))
+}
+/// Steht ein Schritt für Volumen an einer offenen Fläche?
+fn needs_solid(st: &State, k: &Kind) -> bool {
+    let faces: Vec<&FaceRef> = match k {
+        Kind::Shell { open, .. } => open.iter().collect(),
+        Kind::Draft { faces, .. } | Kind::PushPull { faces, .. } | Kind::DeleteFace { faces } | Kind::SplitFace { faces, .. } | Kind::ReplaceFace { faces, .. } | Kind::Dome { faces, .. } | Kind::Lip { faces, .. } => faces.iter().collect(),
+        Kind::Thread { face, .. } | Kind::Emboss { face, .. } | Kind::Tabs { face, .. } | Kind::Fold { face, .. } | Kind::Unfold { face, .. } => vec![face],
+        _ => vec![],
+    };
+    let edges: &[EdgeRef] = match k {
+        Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. } | Kind::Dogbone { edges, .. } | Kind::Flange { edges, .. } => edges,
+        _ => &[],
+    };
+    let open = |b: usize| st.bodies[b].solid.is_open();
+    faces.into_iter().any(|f| st.face(f).is_ok_and(|f| open(f.0))) || edges.iter().any(|e| st.edge(e).is_ok_and(|e| open(e.0))) || matches!(k, Kind::Shell { body, .. } if st.body(*body).is_ok_and(|b| b.solid.is_open()))
+}
 /// Punkte eines Wegs aus einer Skizze mit der Kurve, aus der sie stammen, und ob er geschlossen ist.
 fn way(w: &Placed, curves: &[Id]) -> Result<(Vec<(V3, u32)>, bool), Error> {
     let (chain, closed) = w.sketch.path(&lines(&w.sketch, curves))?;
@@ -2469,7 +2841,7 @@ fn copies(st: &mut State, items: &Items, maps: &[Map], join: bool, id: u32, coun
         let s = st.bodies[i].solid.clone();
         for (k, m) in maps.iter().enumerate() {
             let c = s.mapped(m, copied(k as u32 + 1));
-            if join {
+            if join && !s.is_open() {
                 let j = boolean(&st.bodies[i].solid.clone(), &c, Op::Join)?;
                 if j.parts() < s.parts() * 2 {
                     st.bodies[i].solid = Arc::new(j);
@@ -2818,6 +3190,33 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             v.extend(sketch);
             points.iter().for_each(|p| point(p, &mut v));
         }
+        Kind::SkinPull { sketch, .. } => v.push(*sketch),
+        Kind::SkinTurn { sketch, axis: a, .. } => {
+            v.push(*sketch);
+            axis(a, &mut v);
+        }
+        Kind::SkinSweep { sketch, path, .. } => v.extend([*sketch, *path]),
+        Kind::SkinLoft { sections, .. } => v.extend(sections.iter().map(|s| s.0)),
+        Kind::SkinFill { sketch, edges, .. } => {
+            v.extend(sketch);
+            v.extend(edges.iter().map(|e| e.body.0));
+        }
+        Kind::SkinCopy { faces, .. } => v.extend(faces.iter().map(|f| f.body.0)),
+        Kind::Stitch { bodies, .. } => ids(bodies, &mut v),
+        Kind::Extend { edges, .. } => v.extend(edges.iter().map(|e| e.body.0)),
+        Kind::Thicken { bodies, targets, .. } => {
+            ids(bodies, &mut v);
+            ids(targets, &mut v);
+        }
+        Kind::Trim { bodies, by, tool, .. } => {
+            ids(bodies, &mut v);
+            match tool {
+                Some(t) => v.push(t.0),
+                None => plane(by, &mut v),
+            }
+        }
+        Kind::Cage { targets, .. } => ids(targets, &mut v),
+        Kind::Clay { body, .. } => v.push(body.0),
         Kind::Point { def } => match def {
             PointDef::At(_) => {}
             PointDef::On(p) => point(p, &mut v),
@@ -3158,6 +3557,57 @@ mod tests {
         for s in &d.model.steps {
             assert_eq!(serde_json::to_value(&s.kind).unwrap()["type"], Kind::NAMES[s.kind.index()].0);
         }
+    }
+    #[test]
+    fn surfaces_step_by_step() {
+        let mut d = Design::default();
+        let mut s = Sketch::new(PlaneRef::Xy);
+        s.add_line([0.0, 0.0], [20.0, 0.0]);
+        let s = d.add("", Kind::Sketch { sketch: s }).unwrap();
+        let wall = json(&mut d, &format!(r#"{{"type":"skin_pull","sketch":{s},"a":"10"}}"#));
+        let id = d.state().bodies[0].id;
+        assert!(d.state().bodies[0].solid.is_open());
+        // Ein Werkzeug ohne Ziel lässt offene Flächen in Ruhe, Verrunden geht nicht.
+        assert!(d.add("", Kind::Fillet { edges: vec![EdgeRef { body: id, at: [10.0, 0.0, 10.0], ..EdgeRef::to(id, &d.state().bodies[0].solid.clone(), &d.state().bodies[0].solid.edges()[0]) }], r: "1".into(), r2: None }).is_err());
+        json(&mut d, &format!(r#"{{"type":"extend","edges":[{{"body":[{},0],"at":[10,0,10]}}],"d":"5"}}"#, id.0));
+        near(d.state().bodies[0].solid.mass().area, 300.0, 1e-9);
+        json(&mut d, r#"{"type":"primitive","shape":"box","at":["10","0","5"],"size":["10","10","5"]}"#);
+        // Ein Körper trennt die Fläche: außen bleibt der Rest, innen ein Rechteck.
+        let bx = d.state().bodies[1].id;
+        let t = json(&mut d, &format!(r#"{{"type":"trim","bodies":[[{},0]],"tool":[{},{}],"keep":"back","drop":true}}"#, id.0, bx.0, bx.1));
+        near(d.state().bodies[0].solid.mass().area, 50.0, 1e-6);
+        assert_eq!(d.state().bodies.len(), 1);
+        json(&mut d, r#"{"type":"thicken","a":"2"}"#);
+        near(vol(&d), 100.0, 1e-6);
+        assert!(d.state().bodies[0].id == id && t > wall);
+        // Würfel aus sechs einzeln kopierten Flächen.
+        let mut d = Design::default();
+        json(&mut d, r#"{"type":"primitive","shape":"box","size":["10","10","10"]}"#);
+        for at in ["[5,0,5]", "[-5,0,5]", "[0,5,5]", "[0,-5,5]", "[0,0,0]", "[0,0,10]"] {
+            json(&mut d, &format!(r#"{{"type":"skin_copy","faces":[{{"body":[1,0],"at":{at}}}]}}"#));
+        }
+        json(&mut d, r#"{"type":"stitch"}"#);
+        assert_eq!(d.state().bodies.len(), 2);
+        near(d.state().bodies[1].solid.mass().volume, 1000.0, 1e-9);
+        // Deckel mit Kuppel auf ein Rohr.
+        let mut d = Design::default();
+        let mut s = Sketch::new(PlaneRef::Xy);
+        s.add_circle([0.0, 0.0], 10.0);
+        let s = d.add("", Kind::Sketch { sketch: s }).unwrap();
+        json(&mut d, &format!(r#"{{"type":"skin_pull","sketch":{s},"a":"10"}}"#));
+        json(&mut d, r#"{"type":"skin_fill","edges":[{"at":[10,0,10]}],"rise":"4"}"#);
+        json(&mut d, &format!(r#"{{"type":"skin_fill","sketch":{s}}}"#));
+        json(&mut d, r#"{"type":"stitch"}"#);
+        assert!(d.state().bodies.len() == 1 && vol(&d) > PI * 1000.0 + 400.0, "{} {}", d.state().bodies.len(), vol(&d));
+        // Freie Form und Ton darauf, durch JSON und zurück.
+        let mut d = Design::default();
+        let c = crate::cage::Cage::start(crate::cage::Start::Box, [20.0; 3], [1; 3]);
+        d.add("", Kind::Cage { cage: c, fine: 3, op: Op::New, targets: vec![] }).unwrap();
+        let v = vol(&d);
+        json(&mut d, r#"{"type":"clay","strokes":[{"tool":"pull","r":5,"k":1,"p":[[0,0,7],[1,0,7]]}]}"#);
+        assert!(vol(&d) > v + 5.0);
+        let m: Model = serde_json::from_str(&serde_json::to_string(&d.model).unwrap()).unwrap();
+        assert_eq!(m, d.model);
     }
     #[test]
     fn sweeps_threads_planes() {

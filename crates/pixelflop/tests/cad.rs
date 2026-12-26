@@ -950,7 +950,7 @@ fn graphics_card_draws_the_same_picture() {
     assert!(card.runs > 0, "Die Ansicht nutzt die Grafikkarte nicht");
     let k = pixelflop::theme::tk();
     let size = [700, 500];
-    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true), (5, true, false, false), (6, false, true, false), (7, true, false, false)] {
+    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true), (5, true, false, false), (6, false, true, false), (7, true, false, false), (8, true, false, false), (9, true, true, false)] {
         let d = h.state_mut().mm().unwrap();
         let mut s = view::scene(d, &d.design.state(), &k, false);
         s.items[0].tint = vec![(0, [1.0, 0.0, 0.0], 0.6), (3, [0.0, 1.0, 0.0], 0.4)];
@@ -963,6 +963,14 @@ fn graphics_card_draws_the_same_picture() {
             s.items[0].gloss = 0.9;
         }
         s.zebra = n == 7;
+        // Offene Fläche, von beiden Seiten zu sehen
+        if n > 7 {
+            let b = &s.items[0].solid;
+            let keep: Vec<usize> = (0..b.tris.len()).filter(|i| b.of[*i] % 3 != 1).collect();
+            let open = pixelflop_cad::solid::Solid::sheet(b.verts.clone(), keep.iter().map(|i| b.tris[*i]).collect(), keep.iter().map(|i| b.of[*i]).collect(), b.faces.clone()).unwrap();
+            assert!(open.is_open());
+            s.items[0].solid = open.into();
+        }
         if cut {
             s.clip = Some(([0.0, 0.6, 0.8], 9.0));
         }
@@ -1506,4 +1514,198 @@ fn nesting_and_welds_work_by_clicking() {
     h.state_mut().mm().unwrap().sel = vec![(Pick::Edge(st.bodies[1].id, i), [0.0, -3.0, 6.0])];
     pick(&mut h, CadCmd::Weld, &[], "metal-weld");
     assert_eq!(h.state().m().unwrap().design.state().welds.len(), 1);
+}
+/// Ziehen mit der Maus ohne Klickpause.
+fn drag(h: &mut H, a: Pos2, b: Pos2) {
+    press(h, a, b);
+    calm(h);
+}
+fn form(h: &H) -> &pixelflop::cad::form::Form {
+    let Mode::Form(f) = &h.state().m().unwrap().mode else { panic!("kein Schritt offen") };
+    f
+}
+#[test]
+fn surfaces_work_by_clicking() {
+    use pixelflop_cad::refs::PlaneRef;
+    let area = |h: &H| h.state().m().unwrap().design.state().bodies.iter().map(|b| b.solid.mass().area).sum::<f64>();
+    let mut h = new_model(Theme::Dark);
+    // Rohr aus einem Kreis, Deckel mit Wölbung, Boden, vernähen
+    sketch_of(&mut h, 0.0, |s| _ = s.add_circle([0.0, 0.0], 20.0));
+    pick(&mut h, CadCmd::SkinPull, &[], "skin-pull");
+    assert!(h.state().m().unwrap().design.state().bodies[0].solid.is_open());
+    h.state_mut().cad_run(CadCmd::SkinFill);
+    h.run_steps(3);
+    h.get_by_label("Kanten").click();
+    h.run_steps(3);
+    let s2 = 200f64.sqrt();
+    click(&mut h, [s2, -s2, 20.0]);
+    calm(&mut h);
+    let Mode::Form(f) = &mut h.state_mut().mm().unwrap().mode else { panic!() };
+    let Kind::SkinFill { rise, edges, .. } = &mut f.kind else { panic!() };
+    assert_eq!(edges.len(), 1);
+    *rise = 8.0.into();
+    f.stale = true;
+    calm(&mut h);
+    shot(&mut h, "skin-fill");
+    key(&mut h, Key::Enter);
+    let sk = h.state().m().unwrap().design.model.steps[0].id;
+    add(&mut h, serde_json::json!([{"type": "skin_fill", "sketch": sk}]));
+    assert_eq!(h.state().m().unwrap().design.state().bodies.len(), 3);
+    pick(&mut h, CadCmd::SkinStitch, &[], "skin-stitch");
+    assert_eq!(h.state().m().unwrap().design.state().bodies.len(), 1);
+    assert!(volume(&h) > 25_000.0);
+    // Fläche abnehmen, an einem Körper stutzen, verdicken
+    let mut h = new_model(Theme::Light);
+    sketch_on(&mut h, PlaneRef::Xz, |s| {
+        s.add_arc3([-30.0, 0.0], [30.0, 0.0], [0.0, 14.0]).unwrap();
+    });
+    pick(&mut h, CadCmd::SkinPull, &[], "");
+    let a = area(&h);
+    h.state_mut().cad_run(CadCmd::SkinTrim);
+    h.run_steps(3);
+    click(&mut h, [0.0, -10.0, 14.0]);
+    assert_eq!(form(&h).part, pixelflop::cad::form::Part::Plane);
+    view::feed(h.state_mut().mm().unwrap(), Pick::Plane(PlaneRef::Yz));
+    calm(&mut h);
+    shot(&mut h, "skin-trim");
+    key(&mut h, Key::Enter);
+    sound(&h);
+    assert!((area(&h) - a / 2.0).abs() < 0.01 * a, "{} {a}", area(&h));
+    let mut h = new_model(Theme::Light);
+    sketch_on(&mut h, PlaneRef::Xz, |s| {
+        s.add_arc3([-30.0, 0.0], [30.0, 0.0], [0.0, 14.0]).unwrap();
+    });
+    pick(&mut h, CadCmd::SkinPull, &[], "");
+    pick(&mut h, CadCmd::SkinThick, &[], "skin-thick");
+    assert!(volume(&h) > 2000.0);
+}
+#[test]
+fn free_forms_work_by_dragging() {
+    use pixelflop::cad::free::{Act, Job, Level};
+    let mut h = new_model(Theme::Dark);
+    h.state_mut().cad_run(CadCmd::FreeForm);
+    calm(&mut h);
+    h.state_mut().cad_run(CadCmd::Fit);
+    calm(&mut h);
+    shot(&mut h, "free-start");
+    let v = volume(&h);
+    // Deckfläche wählen und am blauen Pfeil ziehen
+    click(&mut h, [10.0, -10.0, 20.0]);
+    assert_eq!(form(&h).free.grip.faces.len(), 1);
+    let q = at(&h, [10.0, -10.0, 20.0]);
+    let up = (at(&h, [10.0, -10.0, 30.0]) - q).normalized();
+    drag(&mut h, q + up * 30.0, q + up * 130.0);
+    assert!(volume(&h) > v * 1.05, "{} {v}", volume(&h));
+    shot(&mut h, "free-pull");
+    // Rückgängig nimmt genau diesen Zug zurück
+    h.state_mut().run(Cmd::Undo);
+    calm(&mut h);
+    assert!((volume(&h) - v).abs() < 1e-6 && matches!(h.state().m().unwrap().mode, Mode::Form(_)));
+    h.state_mut().run(Cmd::Redo);
+    calm(&mut h);
+    let n = |h: &H| if let Kind::Cage { cage, .. } = &form(h).kind { cage.faces.len() } else { 0 };
+    assert_eq!(n(&h), 24);
+    h.get_by_label("Herausziehen").click();
+    calm(&mut h);
+    assert_eq!(n(&h), 28);
+    h.get_by_label("Einrücken").click();
+    calm(&mut h);
+    assert_eq!(n(&h), 32);
+    sound(&h);
+    // Größe und Drehen über die Griffe
+    for (a, name) in [(Act::Size, "free-size"), (Act::Turn, "free-turn")] {
+        let Mode::Form(f) = &mut h.state_mut().mm().unwrap().mode else { panic!() };
+        f.free.act = a;
+        let Kind::Cage { cage, .. } = &f.kind else { panic!() };
+        let (o, was) = (cage.pivot(&f.free.grip).unwrap().0, cage.clone());
+        h.run_steps(3);
+        let c = at(&h, o);
+        let from = if a == Act::Size { c } else {
+            let eye = h.state().m().unwrap().cam.span / f64::from(h.state().ui.canvas.unwrap().height()) * 62.0;
+            at(&h, [o[0] + eye * 0.8, o[1] - eye * 0.6, o[2]])
+        };
+        drag(&mut h, from, from + vec2(60.0, -30.0));
+        let Kind::Cage { cage, .. } = &form(&h).kind else { panic!() };
+        assert!(*cage != was, "{a:?}");
+        shot(&mut h, name);
+    }
+    sound(&h);
+    // Kante doppelt anklicken nimmt den Zug, Escape löst nur die Auswahl
+    let Mode::Form(f) = &mut h.state_mut().mm().unwrap().mode else { panic!() };
+    (f.free.level, f.free.act) = (Level::Edge, Act::Move);
+    f.free.grip = pixelflop_cad::cage::Grip::default();
+    h.run_steps(3);
+    click(&mut h, [-20.0, -20.0, 10.0]);
+    assert_eq!(form(&h).free.grip.edges.len(), 1);
+    let Mode::Form(f) = &mut h.state_mut().mm().unwrap().mode else { panic!() };
+    pixelflop::cad::free::run(f, Job::Slice);
+    calm(&mut h);
+    assert!(n(&h) > 32);
+    key(&mut h, Key::Escape);
+    assert!(form(&h).free.grip.is_empty());
+    key(&mut h, Key::Escape);
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Form(_)), "Escape verwirft keine Arbeit");
+    key(&mut h, Key::Enter);
+    calm(&mut h);
+    sound(&h);
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Idle));
+    shot(&mut h, "free-done");
+}
+#[test]
+fn clay_works_by_brushing() {
+    use serde_json::json;
+    let mut h = scene(json!([{"type": "primitive", "shape": "sphere", "size": [50, 0, 0]}]));
+    let v = volume(&h);
+    h.state_mut().cad_run(CadCmd::Sculpt);
+    calm(&mut h);
+    let b = h.state().m().unwrap().bounds();
+    let c = b.center();
+    let on = |x: f64, y: f64| { let d: f64 = 25.0f64.powi(2) - x * x - y * y; [c[0] + x, c[1] + y, c[2] + d.sqrt()] };
+    let cam = h.state().m().unwrap().cam;
+    let (a, e) = (at(&h, on(-10.0, -8.0)), at(&h, on(10.0, -8.0)));
+    drag(&mut h, a, e);
+    let s = |h: &H| if let Kind::Clay { strokes, .. } = &form(h).kind { strokes.clone() } else { vec![] };
+    assert!(s(&h).len() == 1 && s(&h)[0].p.len() > 4, "{:?}", s(&h));
+    assert!(volume(&h) > v + 20.0);
+    assert_eq!(h.state().m().unwrap().cam, cam, "Ein Strich dreht die Ansicht nicht");
+    shot(&mut h, "clay-pull");
+    h.get_by_label("Greifen").click();
+    h.run_steps(2);
+    let q = at(&h, on(0.0, 0.0));
+    drag(&mut h, q, q + vec2(0.0, -70.0));
+    h.get_by_label("Glätten").click();
+    h.run_steps(2);
+    let q = at(&h, on(0.0, -10.0));
+    drag(&mut h, q, q + vec2(20.0, 0.0));
+    assert_eq!(s(&h).len(), 3);
+    shot(&mut h, "clay-grab");
+    h.state_mut().run(Cmd::Undo);
+    calm(&mut h);
+    assert_eq!(s(&h).len(), 2);
+    key(&mut h, Key::Enter);
+    calm(&mut h);
+    sound(&h);
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Idle));
+}
+/// Der Umschalter sitzt in jedem Bereich an derselben Stelle, auch im schmalsten Fenster.
+#[test]
+fn area_switch_stays_in_place() {
+    let mut h = new_model(Theme::Dark);
+    let names = ["Zur Bildbearbeitung", "Zu den Fotos", "Zum 3D-Bereich"];
+    for w in [1440.0, 900.0] {
+        h.set_size(vec2(w, 700.0));
+        h.run_steps(4);
+        let mut seen = vec![];
+        for (n, name) in [("Zu den Fotos", "switch-fotos"), ("Zum 3D-Bereich", "switch-3d")] {
+            h.get_by_label(n).click();
+            calm(&mut h);
+            h.run_steps(4);
+            let r = names.map(|n| h.get_by_label(n).rect());
+            assert!(r[0].max.x <= r[1].min.x + 0.5 && r[1].max.x <= r[2].min.x + 0.5 && r[2].max.x < w - 90.0, "{r:?}");
+            assert_eq!(h.state().m().is_some(), n == "Zum 3D-Bereich");
+            seen.push(r);
+            shot(&mut h, &format!("{name}-{w}"));
+        }
+        assert_eq!(seen[0], seen[1]);
+    }
 }

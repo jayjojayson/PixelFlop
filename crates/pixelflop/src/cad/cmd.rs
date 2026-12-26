@@ -23,6 +23,8 @@ pub enum Group {
     Metal,
     /// Bauteile, Gelenke und Bewegung.
     Asm,
+    /// Flächen ohne Dicke, freie Formen und Modellieren.
+    Skin,
     Repeat,
     Build,
     Check,
@@ -41,12 +43,13 @@ pub enum Group {
     Sign,
 }
 impl Group {
-    pub const MENUS: [Group; 14] = [Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
+    pub const MENUS: [Group; 15] = [Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
     pub fn name(self) -> &'static str {
         match self {
             Group::Sketch => t("Skizze", "Sketch"),
             Group::Create => t("Erstellen", "Create"),
             Group::Modify => t("Ändern", "Modify"),
+            Group::Skin => t("Freiform", "Freeform"),
             Group::Kit => t("Bauteile", "Parts"),
             Group::Metal => t("Metallbau", "Metalwork"),
             Group::Asm => t("Baugruppe", "Assembly"),
@@ -124,6 +127,18 @@ cads! {
     Route Metal CadRoute "" false "Rohr oder Kabel" "Pipe or Cable" "Durch Punkte oder entlang einer Skizze verlegen" "Run through points or along a sketch";
     Weld Metal CadWeldBead "" false "Schweißnaht" "Weld" "Naht dort, wo Körper aneinanderstoßen" "Seam where bodies meet";
     CutList Metal CadCutList "" false "Zuschnittliste" "Cut List" "Längen, Schnitte und Biegungen aller Stäbe und Rohre, auf Stangen verteilt" "Lengths, cuts and bends of all bars and pipes, spread over stock lengths";
+    SkinPull Skin SkinPull "" false "Fläche ziehen" "Pull Surface" "Linien einer Skizze zu einer Fläche ohne Dicke ziehen" "Pull sketch lines into a surface without thickness";
+    SkinTurn Skin SkinTurn "" false "Fläche drehen" "Revolve Surface" "Linien um eine Achse zu einer Fläche drehen" "Spin lines around an axis into a surface";
+    SkinSweep Skin SkinSweep "" false "Fläche führen" "Sweep Surface" "Linien an einem Weg entlang zu einer Fläche ziehen" "Pull lines along a path into a surface";
+    SkinLoft Skin SkinLoft "" false "Flächenübergang" "Loft Surface" "Mehrere Linienzüge durch eine Fläche verbinden" "Connect several runs of lines with a surface";
+    SkinFill Skin SkinFill "" false "Fläche füllen" "Fill Surface" "Einen geschlossenen Rand aus Linien oder Kanten mit einer Fläche schließen" "Close a rim of lines or edges with a surface";
+    SkinCopy Skin SkinCopy "" false "Fläche kopieren" "Copy Surface" "Flächen eines Körpers herauslösen, auf Wunsch mit Abstand" "Take faces off a body, with an offset if wanted";
+    SkinStitch Skin SkinStitch "" false "Flächen vernähen" "Stitch Surfaces" "Flächen an ihren Rändern verbinden, rundum geschlossen wird daraus ein Körper" "Join surfaces at their rims, closed all round they become a body";
+    SkinExtend Skin SkinExtend "" false "Fläche verlängern" "Extend Surface" "Eine Fläche an ihren Rändern weiterführen" "Continue a surface beyond its rims";
+    SkinThick Skin SkinThick "" false "Fläche verdicken" "Thicken Surface" "Aus einer Fläche einen Körper mit Wandstärke machen" "Turn a surface into a body with a wall thickness";
+    SkinTrim Skin SkinTrim "" false "Fläche stutzen" "Trim Surface" "Flächen oder Körper an einer Ebene, Fläche oder einem Körper abschneiden" "Cut surfaces or bodies off at a plane, surface or body";
+    FreeForm Skin FreeForm "" true "Freie Form" "Free Form" "Weiche Formen aus einem einfachen Netz ziehen" "Pull soft shapes out of a simple cage";
+    Sculpt Skin Sculpt "" true "Modellieren" "Sculpt" "Einen Körper mit dem Pinsel wie Ton formen" "Shape a body like clay with a brush";
     Relief Create CadRelief "" false "Relief aus Bild" "Relief from Image" "Helligkeit eines Bildes in Höhe umsetzen" "Turn the brightness of an image into height";
     Fillet Modify CadFillet "F" true "Verrunden" "Fillet" "Kanten abrunden" "Round edges";
     Chamfer Modify CadChamfer "" true "Fase" "Chamfer" "Kanten abschrägen" "Bevel edges";
@@ -287,7 +302,7 @@ impl Group {
         match self {
             Group::Sketch | Group::Draw | Group::Output | Group::Sheet => icons::GREEN,
             Group::Build | Group::Check | Group::Kit | Group::Metal => icons::ORANGE,
-            Group::Insert | Group::Rule | Group::Asm | Group::Pick | Group::Sign => icons::VIOLET,
+            Group::Insert | Group::Rule | Group::Asm | Group::Skin | Group::Pick | Group::Sign => icons::VIOLET,
             Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View | Group::Note => icons::BLUE,
         }
     }
@@ -340,7 +355,7 @@ impl CadCmd {
 const MAIN: &[CadCmd] = {
     use CadCmd::*;
     &[
-        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, ImportMesh, ExportStl, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
+        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, FreeForm, Sculpt, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, ImportMesh, ExportStl, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
         DrawPolygon, DrawSlot, DrawText, Dim, Trim, Offset, Round, Aux, RuleFlat, RuleSame, RuleParallel, RulePerp, RuleTangent, RuleEqual,
     ]
 };
@@ -391,7 +406,7 @@ impl App {
     pub fn cad_ribbon(&mut self, ui: &mut Ui) {
         let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
         let paper = matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_)));
-        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
+        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Insert, Group::Output] };
         let mut go = None;
         let k = tk();
         if paper {
@@ -481,7 +496,7 @@ impl App {
         MenuBar::new().ui(ui, |ui| {
             sub(ui, t("Datei", "File"), |ui| {
                 ui.set_min_width(230.0);
-                for (n, c) in [(t("Neues 3D-Modell", "New 3D Model"), X(Extra::NewModel)), (t("Neues Bild …", "New Image…"), New)] {
+                for (n, c) in [(t("Neues 3D-Modell", "New 3D Model"), X(Extra::NewModel)), (t("Neues Bild …", "New Image…"), New), (Extra::Photos.name(), X(Extra::Photos))] {
                     menu_item(ui, c, n.into(), has, None, &mut go);
                 }
                 menu_item(ui, Open, Open.name(), has, None, &mut go);

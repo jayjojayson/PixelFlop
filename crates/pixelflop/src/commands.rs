@@ -446,6 +446,9 @@ impl App {
         if self.dialog.is_some() || ctx.any_popup_open() {
             return;
         }
+        if self.pics.on {
+            return self.photo_keys(ctx);
+        }
         if self.m().is_some() {
             return self.cad_keys(ctx);
         }
@@ -559,7 +562,7 @@ impl App {
         self.nested += 1;
         self.execute(c);
         self.nested -= 1;
-        if self.nested == 0 && !self.cad.on && c.records() && self.d().is_some() && !matches!(self.dialog, Some(Dialog::Tone(_))) {
+        if self.nested == 0 && !self.cad.on && !self.pics.on && c.records() && self.d().is_some() && !matches!(self.dialog, Some(Dialog::Tone(_))) {
             if matches!(c, Cmd::FillFg | Cmd::FillBg | Cmd::FillLayer(_)) {
                 self.note_colors();
             }
@@ -568,7 +571,7 @@ impl App {
     }
     fn execute(&mut self, c: Cmd) {
         use Cmd::*;
-        if self.cad_takes(c) || c.needs_doc() && self.d().is_none() {
+        if self.pics_takes(c) || self.cad_takes(c) || c.needs_doc() && self.d().is_none() {
             return;
         }
         // Befehle, die nur die Ansicht betreffen, lassen laufende Modi in Ruhe.
@@ -1281,6 +1284,9 @@ impl App {
 
     pub fn menu_bar(&mut self, ui: &mut Ui) {
         use Cmd::*;
+        if self.pics.on {
+            return self.photo_bar_menu(ui);
+        }
         if self.m().is_some() {
             return self.cad_menu(ui);
         }
@@ -1322,6 +1328,7 @@ impl App {
                 wide(ui);
                 menu_item(ui, New, New.name(), has, None, &mut go);
                 menu_item(ui, X(Extra::NewModel), X(Extra::NewModel).name(), has, None, &mut go);
+                menu_item(ui, X(Extra::Photos), X(Extra::Photos).name(), has, None, &mut go);
                 menu_item(ui, Open, Open.name(), has, None, &mut go);
                 ui.add_enabled_ui(!self.set.recent.is_empty(), |ui| sub(ui, t("Zuletzt verwendet", "Open Recent"), |ui| recent(ui, self, &mut go)));
                 let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, c.name(), has, None, &mut go);
@@ -1354,7 +1361,7 @@ impl App {
                     item(ui, c);
                 }
                 sub(ui, t("Viele Bilder", "Many Images"), |ui| {
-                    for c in [Batch, X(Extra::Processor), X(Extra::ContactSheet), X(Extra::Panorama), X(Extra::Hdr)] {
+                    for c in [X(Extra::Output), Batch, X(Extra::Processor), X(Extra::ContactSheet), X(Extra::Panorama), X(Extra::Hdr)] {
                         item(ui, c);
                     }
                 });

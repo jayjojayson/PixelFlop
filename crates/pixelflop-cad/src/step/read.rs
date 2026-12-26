@@ -7,6 +7,7 @@ use crate::Error;
 use crate::math::*;
 use crate::solid::{Face, Name, Solid, Surf};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// Ein gelesener Körper.
 #[derive(Clone, Debug)]
@@ -156,7 +157,7 @@ impl File {
         };
         let w = self.part(i, "RATIONAL_B_SPLINE_SURFACE").and_then(|r| r.first()).map_or_else(|| vec![1.0; p.len()], |r| r.list().iter().flat_map(Val::nums).collect());
         let ok = (0..2).all(|d| deg[d] > 0 && n[d] > deg[d] && k[d].len() == n[d] + deg[d] + 1) && p.len() == n[0] * n[1] && w.len() == p.len() && w.iter().all(|w| *w > 0.0);
-        ok.then_some(Skin::Net { deg, k, n, p, w })
+        ok.then(|| Skin::net(deg, k, n, p, w))
     }
     /// Faktoren für Millimeter und Bogenmaß zu einem Zusammenhang.
     fn units(&self, ctx: u32) -> (f64, f64) {
@@ -398,7 +399,8 @@ impl Mesher<'_> {
             }
         };
         self.verts.extend(fresh);
-        self.faces.push(Face { name: Name { feat: self.feat, part, copy: 0 }, surf, tag: 0 });
+        let patch = skin.as_ref().filter(|_| surf == Surf::Free && !self.bad).and_then(|s| s.patch(turned.iter().flatten().map(|d| d.1))).map(|p| Arc::new(if same { p } else { let mut p = p; p.turn(); p }));
+        self.faces.push(Face { patch, ..Face::new(Name { feat: self.feat, part, copy: 0 }, surf) });
         for mut t in tris {
             if same == flip {
                 t.swap(1, 2);
@@ -431,7 +433,7 @@ impl Mesher<'_> {
             self.tris[from..].iter_mut().for_each(|t| t.swap(1, 2));
         }
     }
-    fn done(self, k: f64) -> Result<(Solid, bool), Error> {
+    fn done(self, k: f64, open: bool) -> Result<(Solid, bool), Error> {
         let Mesher { verts, tris, of, faces, bad, feat, .. } = self;
         if tris.is_empty() {
             return Err(Error::Empty);
@@ -453,14 +455,24 @@ impl Mesher<'_> {
             (keep, t, o)
         };
         let big = |s: Surf| s.map(&Map::scale([k; 3], [0.0; 3]));
-        let faces: Vec<Face> = faces.into_iter().map(|f| Face { surf: big(f.surf), ..f }).collect();
+        let faces: Vec<Face> = faces.into_iter().map(|f| Face { surf: big(f.surf), patch: f.patch.map(|p| Arc::new(p.mapped(&Map::scale([k; 3], [0.0; 3])))), ..f }).collect();
         for g in [1e-7, 1e-5, 1e-4] {
             let (v, t, o) = weld(size * g);
             let outward: f64 = t.iter().map(|t| { let p = t.map(|i| v[i as usize]); dot(p[0], cross(p[1], p[2])) }).sum();
+            let raw = open.then(|| (v.clone(), t.clone(), o.clone()));
             let t: Vec<[u32; 3]> = if outward < 0.0 { t.iter().map(|t| [t[0], t[2], t[1]]).collect() } else { t };
             if let Ok(s) = Solid::from_parts(v, t, o, faces.clone()).and_then(|s| s.tidy()) {
                 if !s.is_empty() {
                     return Ok((s, bad));
+                }
+            }
+            // Eine offene Fläche darf Ränder haben, aber keine Kante mit mehr als zwei Seiten.
+            if let Some((v, t, o)) = raw {
+                let mut seen = std::collections::HashSet::new();
+                if t.iter().all(|t| (0..3).all(|k| seen.insert((t[k], t[(k + 1) % 3])))) {
+                    if let Ok(s) = Solid::sheet(v, t, o, faces.clone()) {
+                        return Ok((s, bad));
+                    }
                 }
             }
         }
@@ -644,6 +656,7 @@ pub fn read(data: &[u8], feat: u32) -> Result<Vec<Piece>, Error> {
             let (k, angle) = ctx.get(&r).or_else(|| ctx.values().next()).map_or((1.0, 1.0), |c| f.units(*c));
             let mut x = Mesher { f: &f, feat, angle, tol: 0.01 / k, verts: vec![], dots: HashMap::new(), edges: HashMap::new(), tris: vec![], of: vec![], faces: vec![], bad: false };
             let (n, a) = f.first(i)?;
+            let open = n.ends_with("SURFACE_MODEL") && a.get(1)?.ids().iter().any(|s| f.first(*s).is_some_and(|e| e.0 != "CLOSED_SHELL"));
             match n {
                 "SHELL_BASED_SURFACE_MODEL" | "FACE_BASED_SURFACE_MODEL" => a.get(1)?.ids().into_iter().for_each(|s| x.shell(s, false)),
                 _ => {
@@ -651,7 +664,7 @@ pub fn read(data: &[u8], feat: u32) -> Result<Vec<Piece>, Error> {
                     a.get(2).map(Val::ids).unwrap_or_default().into_iter().for_each(|s| x.closed(s, true));
                 }
             }
-            x.done(k).ok()
+            x.done(k, open).ok()
         });
         if let Some((s, bad)) = made {
             let named = f.first(i).and_then(|e| e.1.first()).map(|v| v.text().trim().to_string()).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
@@ -707,7 +720,6 @@ mod tests {
     use crate::io::Part;
     use crate::make::{self, Prim, primitive};
     use crate::solid::{Op, boolean};
-    use std::sync::Arc;
 
     fn near(a: f64, b: f64, tol: f64) {
         assert!((a - b).abs() <= tol * b.abs().max(1e-9), "{a} statt {b}");
@@ -779,6 +791,51 @@ mod tests {
         round("Halbkugel", boolean(&sphere, &make::slab(&Frame::XY, 50.0, [0.0, 50.0], Name::default()), Op::Intersect).unwrap(), 3e-3);
         let ring = primitive(Prim::Torus, [40.0, 8.0, 0.0], &Frame::XY, 1).unwrap();
         round("Viertelring", boolean(&boolean(&ring, &make::slab(&Frame::XZ, 90.0, [0.0, 90.0], Name::default()), Op::Intersect).unwrap(), &make::slab(&Frame::YZ, 90.0, [0.0, 90.0], Name::default()), Op::Intersect).unwrap(), 3e-3);
+    }
+    /// Freie Formen bleiben Flächen: gleich viele wie vorher und alle mit genauer Form.
+    #[test]
+    fn open_surfaces_stay_open() {
+        use crate::cage::{Cage, Start};
+        let pipe = make::prism(&make::Region::line(make::Loop::circle([0.0; 2], 10.0, 0), true), &Frame::XY, [0.0, 8.0], 0.0, 1).unwrap();
+        let mut c = Cage::start(Start::Sheet, [40.0, 30.0, 0.0], [2, 2, 1]);
+        c.verts[4][2] = 15.0;
+        let soft = c.solid(3, 1).unwrap();
+        for (name, s, n) in [("Rohrwand", pipe, 1), ("Tuch", soft, 4)] {
+            let (a, k) = (s.mass().area, s.faces.len());
+            assert!(s.is_open() && k == n);
+            let d = super::super::write(&[Part { name: name.into(), solid: Arc::new(s), color: [9; 3] }]).unwrap();
+            if let Ok(p) = std::env::var("PIXELFLOP_STEP") {
+                std::fs::write(format!("{p}/{name}.step"), &d).unwrap();
+            }
+            let r = read(&d, 1).unwrap().remove(0);
+            assert!(r.solid.is_open() && !r.mended, "{name}");
+            assert_eq!(r.solid.faces.len(), n);
+            near(r.solid.mass().area, a, 3e-3);
+        }
+    }
+    #[test]
+    fn free_shapes_stay_exact() {
+        use crate::make::{Loop, Region, Trace};
+        let wavy = |k: f64| {
+            let n = 72;
+            let pts: Vec<V2> = (0..n).map(|i| { let a = TAU * f64::from(i) / f64::from(n); polar([0.0; 2], k * (10.0 + 1.5 * (3.0 * a).sin()), a) }).collect();
+            Region::new(Loop { src: vec![(0, Trace::Free); pts.len()], pts }, vec![])
+        };
+        let square = |a: f64| Region::new(Loop::polygon(vec![[-a, -a], [a, -a], [a, a], [-a, a]]), vec![]);
+        let up = |h: f64| Frame::XY.shifted(h);
+        let exact = |s: &Solid| s.faces.iter().filter(|f| f.surf == Surf::Free && f.patch.is_some()).count();
+        let pull = make::prism(&wavy(1.0), &Frame::XY, [0.0, 12.0], 0.0, 1).unwrap();
+        let soft = make::loft(&[(wavy(1.0), up(0.0)), (wavy(1.3), up(10.0)), (wavy(0.7), up(25.0))], true, false, 1).unwrap();
+        let turn = make::stack(&square(8.0), &Frame::XY, &(0..=24).map(|i| (f64::from(i), f64::from(i) * 0.04)).collect::<Vec<_>>(), true, 1).unwrap();
+        let hole = primitive(Prim::Cylinder, [5.0, 60.0, 0.0], &Frame { o: [-30.0, 0.0, 12.0], ..Frame::on([0.0; 3], [1.0, 0.0, 0.0]) }, 9).unwrap();
+        let bored = boolean(&turn, &hole, Op::Cut).unwrap();
+        let hollow = crate::offset::shell(&soft, &[], 1.0, 3).unwrap();
+        for (name, s, n) in [("Welle", pull, 1), ("Vase", soft, 1), ("Verdreht", turn, 4), ("VerdrehtBohrung", bored, 4), ("Hohlvase", hollow, 2)] {
+            assert_eq!(exact(&s), n, "{name}");
+            // Verdrehte Seiten bestehen vorher nur aus groben Dreiecken.
+            let r = round(name, s.clone(), if name.starts_with("Verdreht") { 2.5e-2 } else { 2e-3 });
+            assert_eq!((r.faces.len(), exact(&r)), (s.faces.len(), n), "{name} {:?}", kinds(&r));
+        }
     }
     /// Von Hand geschrieben: Zoll, Grad, Baugruppe mit zwei Exemplaren und eine Fläche aus Kontrollpunkten.
     #[test]

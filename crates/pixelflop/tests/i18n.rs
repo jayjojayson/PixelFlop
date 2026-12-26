@@ -113,6 +113,7 @@ fn texts() -> Texts {
     Adjustment::catalog().iter().for_each(|x| add(x.name(true), x.name(false)));
     color::Mode::ALL.iter().for_each(|x| add(x.title(true), x.title(false)));
     color::Intent::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
+    pixelflop_core::output::Preset::builtin(true).iter().zip(pixelflop_core::output::Preset::builtin(false)).for_each(|(a, b)| add(&a.name, &b.name));
     Bend::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     paint::presets().iter().for_each(|x| add(x.0, x.1));
     tile::patterns().iter().for_each(|x| add(x.0, x.1));

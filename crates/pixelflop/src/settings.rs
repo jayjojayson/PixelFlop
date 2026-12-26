@@ -76,6 +76,7 @@ pub struct Settings {
     pub print3d: Print3d,
     /// Platten, Stangen und Biegen.
     pub shop: crate::cad::shop::Shop,
+    pub photo: crate::photos::PhotoSet,
     /// Druckprogramm für die Übergabe; leer nimmt das erste gefundene.
     pub slicer: PathBuf,
     #[serde(skip_serializing)]
@@ -148,6 +149,7 @@ impl Default for Settings {
             ai: Default::default(),
             print3d: Default::default(),
             shop: Default::default(),
+            photo: Default::default(),
             slicer: PathBuf::new(),
             shapes: vec![],
             dictionary: String::new(),

@@ -371,14 +371,15 @@ pub fn fold(s: &Solid, face: u32, o: V3, d: V3, angle: f64, r: f64, k: f64, feat
         let mut new = face.clone();
         if zone == 2 {
             new.surf = new.surf.map(&turned);
+            new.patch = new.patch.map(|p| std::sync::Arc::new(p.mapped(&turned)));
         } else {
             let level = match new.surf {
                 Surf::Plane { n, d } if dot(n, f.y).abs() > 0.999_999 => Some((d * dot(n, f.y).signum() - dot(f.o, f.y)).abs() < t / 2.0),
                 _ => None,
             };
-            new.surf = Surf::Free;
+            (new.surf, new.patch) = (Surf::Free, None);
             if let Some(inner) = level {
-                new = Face { name: Name { feat, part: 1 + u32::from(inner), copy: 0 }, surf: Surf::Cylinder { o: f.at(c), a: axis, r: if inner { r } else { r + t } }, tag: 0 };
+                new = Face { name: Name { feat, part: 1 + u32::from(inner), copy: 0 }, surf: Surf::Cylinder { o: f.at(c), a: axis, r: if inner { r } else { r + t } }, tag: 0, patch: None };
             }
         }
         b.of[i] = *ids.entry((old, zone)).or_insert_with(|| {

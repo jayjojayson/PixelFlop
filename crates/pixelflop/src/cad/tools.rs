@@ -156,6 +156,11 @@ fn feature(mut v: Value) -> Res<Kind> {
     if !Kind::NAMES.iter().any(|n| n.0 == kind) {
         return Err(format!("Unknown feature type {kind}. See list_options with kind features."));
     }
+    // Ein Netz darf auch als Ausgangsform mit Handgriffen kommen.
+    if let Some(c) = o.get_mut("cage").filter(|c| c.get("shape").is_some()) {
+        let r: pixelflop_cad::cage::Recipe = read(c.clone())?;
+        *c = serde_json::to_value(r.build().map_err(say)?).unwrap_or_default();
+    }
     let given: Vec<String> = o.keys().cloned().collect();
     let k: Kind = serde_json::from_value(v).map_err(|e| format!("Invalid feature: {e}. See list_options with kind features."))?;
     // Verschriebene Angaben fielen sonst still unter den Tisch.
@@ -226,6 +231,20 @@ const FEATURES: &str = r#"[
     {"type": "route", "sketch": 1, "d": 12, "wall": 1, "r": 30},
     {"type": "route", "points": [{"free": [0, 0, 0]}, {"free": [0, 0, 80]}, {"free": [60, 0, 80]}], "d": 6, "wall": 0, "soft": true, "sag": 10},
     {"type": "weld", "edges": [{"at": [20, 0, 10]}], "a": 3, "dash": [30, 30]},
+    {"type": "skin_pull", "sketch": 1, "curves": [], "a": 20, "b": 0, "taper": 0},
+    {"type": "skin_turn", "sketch": 1, "axis": "z", "angle": 360},
+    {"type": "skin_sweep", "sketch": 1, "path": 2, "twist": 0},
+    {"type": "skin_loft", "sections": [[1, []], [2, []]], "smooth": true},
+    {"type": "skin_fill", "sketch": 1, "rise": 0},
+    {"type": "skin_fill", "edges": [{"at": [10, 0, 20]}], "rise": 4},
+    {"type": "skin_copy", "faces": [{"at": [0, 0, 10]}], "d": 0},
+    {"type": "stitch", "bodies": [], "tol": 0.01},
+    {"type": "extend", "edges": [{"at": [10, 0, 20]}], "d": 5},
+    {"type": "thicken", "bodies": [[4, 0]], "a": 2, "b": 0, "op": "new"},
+    {"type": "trim", "bodies": [[4, 0]], "by": "xz", "keep": "front"},
+    {"type": "trim", "bodies": [[4, 0]], "tool": [5, 0], "keep": "back", "drop": true},
+    {"type": "cage", "cage": {"shape": "box", "size": [40, 30, 20], "n": [2, 2, 1], "mirror": [false, false, false], "edits": [{"do": "extrude", "faces": [[10, 0, 10]], "d": 15}, {"do": "move", "faces": [[10, 0, 25]], "by": [5, 0, 0]}, {"do": "scale", "faces": [[15, 0, 25]], "by": [0.5, 0.5, 1]}, {"do": "sharp", "edges": [[0, 0, -10]]}]}, "fine": 3, "op": "new"},
+    {"type": "clay", "body": [2, 0], "strokes": [{"tool": "pull", "r": 6, "k": 0.6, "flip": false, "mirror": [true, false, false], "p": [[0, 0, 10], [2, 0, 10], [4, 0, 10]]}, {"tool": "smooth", "r": 8, "k": 0.5, "p": [[2, 0, 11]]}], "fine": 0},
     {"type": "combine", "target": [2, 0], "tools": [[3, 0]], "op": "join"},
     {"type": "split", "bodies": [[2, 0]], "by": "xz"},
     {"type": "split", "bodies": [[2, 0]], "by": "yz", "pins": {"kind": "loose", "n": 2, "d": 5, "depth": 6, "play": 0.3}},

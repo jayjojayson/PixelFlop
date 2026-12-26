@@ -36,7 +36,7 @@ pub fn grid(r: &Region, f: &Frame, h: [f64; 2], cell: Cell, size: f64, wall: f64
     if size <= 0.05 || wall <= 0.0 || border < 0.0 {
         return Err(Error::Size);
     }
-    let inner = Region { outer: r.outer.offset(-border), holes: r.holes.iter().map(|l| l.offset(-border)).collect() };
+    let inner = Region { outer: r.outer.offset(-border), holes: r.holes.iter().map(|l| l.offset(-border)).collect(), sheet: r.sheet };
     if inner.outer.area() <= 0.0 || inner.area() >= r.area() + 1e-9 {
         return Err(Error::Size);
     }

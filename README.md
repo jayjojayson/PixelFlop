@@ -3,7 +3,7 @@
 # PixelFlop
 
 Kombiniertes Tool für Bildberarbeitung und 3D Objekterstellung, in einem eigenständigen Programm für macOS, Windows und Linux, geschrieben in Rust.
-Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederzeit zwischen „Bild“ und „3D“ wechseln.
+Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jederzeit zwischen „Bild“, „Fotos“ und „3D“ wechseln.
 
 ## Bildbearbeitung
 
@@ -25,10 +25,14 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 
 ![3D-Bereich im Theme Dark](docs/bilder/3d.jpg)
 
+![Freie Form mit Netz und Griffen](docs/bilder/freiform.jpg)
+
 ![Technische Zeichnung mit Schnitt und Einzelheit](docs/bilder/zeichnung.jpg)
 
 - Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
+- Freie Formen aus einem einfachen Netz ziehen und Körper mit dem Pinsel modellieren wie Ton
+- Flächen ohne Dicke ziehen, füllen, vernähen, verlängern, stutzen und verdicken
 - Metallbau: Blechteile mit Abwicklung, Rahmen aus Profilen mit Zuschnittliste, Rohre, Kabel und Schweißnähte
 - Baugruppen mit Gelenken, Bewegungsstudie, Explosionsansicht und Stückliste
 - Technische Zeichnungen mit Schnitten, Bemaßung, Schriftfeld und Stückliste als PDF, DXF oder SVG
@@ -40,7 +44,17 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben links lässt sich jederz
 - Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker und STEP für CAD-Programme, liest STEP, STL, 3MF, OBJ, SVG und DXF
 - Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
 
-## In beiden Bereichen
+## Fotos verwalten
+
+![Fotobereich mit Übersicht und Angaben](docs/bilder/fotos.jpg)
+
+- Ordner mit Vorschau, Sternen, Farben, Stichwörtern, Suche und Filter
+- RAW-Entwicklung auf viele Fotos übertragen, die Originale bleiben unverändert
+- Aufnahmen vergleichen, Serien und Belichtungsreihen erkennen
+- Umbenennen in Serie, Sammlungen und Diaschau
+- Ausgabe für Web und Druck, auf Wunsch mit Wasserzeichen
+
+## In allen Bereichen
 
 - Assistent mit lokalem oder Online-Modell nach Wahl (Ollama, LM Studio, OpenRouter, ChatGPT, Gemini, Claude)
 - Erweiterungen mit eigenen Befehlen und 3D-Bausteinen, [selbst geschrieben](docs/ERWEITERUNGEN.md) oder von anderen
@@ -81,7 +95,6 @@ cargo test --workspace                      # alle Tests, auch die der Oberfläc
 - [Changelog](CHANGELOG.md)
 - [Architektur](docs/ARCHITEKTUR.md)
 - [Funktionsumfang und Annahmen](docs/FUNKTIONSUMFANG.md)
-- [Release veröffentlichen](docs/RELEASE.md)
 
 ---
 

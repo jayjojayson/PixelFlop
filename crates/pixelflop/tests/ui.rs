@@ -176,7 +176,7 @@ fn dialogs_open_and_close() {
     blank(&mut h, 200, 150);
     h.state_mut().run(Cmd::SelAll);
     for c in Cmd::all() {
-        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(Extra::SaveCopy | Extra::ExportLayer | Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartReplace | Extra::SmartRelink | Extra::SmartExport | Extra::FramePlace | Extra::OpenSmart | Extra::LoadPresets)) {
+        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(Extra::PicsFolder | Extra::Photos | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsReload | Extra::PicsShow | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::PicsEdit | Extra::SaveCopy | Extra::ExportLayer | Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartReplace | Extra::SmartRelink | Extra::SmartExport | Extra::FramePlace | Extra::OpenSmart | Extra::LoadPresets)) {
             continue;
         }
         h.state_mut().run(c);

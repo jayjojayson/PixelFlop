@@ -5,6 +5,7 @@
 
 use crate::Error;
 use crate::math::*;
+use crate::patch::Patch;
 use manifold_rust::linalg::Vec3;
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::{MeshGL64, OpType};
@@ -108,6 +109,18 @@ pub struct Face {
     /// Geteilte Flächen tragen verschiedene Zahlen und wachsen deshalb nicht wieder zusammen.
     #[serde(default, skip_serializing_if = "none")]
     pub tag: u32,
+    /// Genaue Form einer freien Fläche.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<Arc<Patch>>,
+}
+impl Face {
+    pub fn new(name: Name, surf: Surf) -> Face {
+        Face { name, surf, tag: 0, patch: None }
+    }
+    /// Abstand mit Vorzeichen und Richtung, auch für freie Flächen mit bekannter Form.
+    pub fn dist(&self, p: V3) -> Option<(f64, V3)> {
+        self.surf.dist(p).or_else(|| self.patch.as_ref().filter(|_| self.surf == Surf::Free).map(|s| s.dist(p)))
+    }
 }
 fn none(t: &u32) -> bool {
     *t == 0
@@ -132,8 +145,15 @@ pub struct Solid {
     /// Fläche jedes Dreiecks.
     pub of: Vec<u32>,
     pub faces: Vec<Face>,
+    open: OnceLock<bool>,
     edges: OnceLock<Vec<Edge>>,
     normals: OnceLock<Vec<[V3; 3]>>,
+}
+impl Edge {
+    /// Freier Rand einer offenen Fläche?
+    pub fn is_rim(&self) -> bool {
+        self.faces[0] == self.faces[1]
+    }
 }
 impl Clone for Solid {
     fn clone(&self) -> Self {
@@ -179,7 +199,7 @@ impl Builder {
     }
     pub fn face(&mut self, name: Name, surf: Surf) -> u32 {
         *self.names.entry(name).or_insert_with(|| {
-            self.faces.push(Face { name, surf, tag: 0 });
+            self.faces.push(Face::new(name, surf));
             self.faces.len() as u32 - 1
         })
     }
@@ -224,6 +244,33 @@ impl Solid {
     pub fn is_empty(&self) -> bool {
         self.tris.is_empty()
     }
+    /// Flächenkörper mit Rand statt geschlossener Hülle?
+    pub fn is_open(&self) -> bool {
+        *self.open.get_or_init(|| {
+            let mut half: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::with_capacity(self.tris.len() * 2);
+            for t in &self.tris {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    if !half.remove(&(b, a)) {
+                        half.insert((a, b));
+                    }
+                }
+            }
+            !half.is_empty()
+        })
+    }
+    /// Offene Flächen übernehmen: Reihenfolge und Namen ordnen, ohne ein geschlossenes Netz zu verlangen.
+    pub fn sheet(verts: Vec<V3>, tris: Vec<[u32; 3]>, of: Vec<u32>, faces: Vec<Face>) -> Result<Solid, Error> {
+        let mut s = Solid { verts: verts.into_iter().map(|p| p.map(tick)).collect(), tris, of, faces, ..Default::default() };
+        if s.tris.is_empty() {
+            return Err(Error::Empty);
+        }
+        if s.verts.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Failed);
+        }
+        s.sort_faces();
+        Ok(s)
+    }
     pub fn bounds(&self) -> Bounds {
         Bounds::of(self.verts.iter().copied())
     }
@@ -238,6 +285,11 @@ impl Solid {
             let v = dot(p, cross(q, r)) / 6.0;
             vol += v;
             c = mad(c, add(add(p, q), r), v / 4.0);
+        }
+        if self.is_open() {
+            // Flächen haben keinen Rauminhalt; ihr Schwerpunkt folgt der Fläche.
+            let c = (0..self.tris.len()).map(|i| self.tri(i)).fold([0.0; 3], |s, [p, q, r]| mad(s, add(add(p, q), r), len(cross(sub(q, p), sub(r, p))) / 6.0));
+            return Mass { volume: 0.0, area, center: mul(c, 1.0 / area.max(1e-300)) };
         }
         Mass { volume: vol, area, center: if vol.abs() > 1e-12 { add(o, mul(c, 1.0 / vol)) } else { o } }
     }
@@ -299,7 +351,7 @@ impl Solid {
         };
         let m = Manifold::from_mesh_gl64(&m);
         if m.status() != manifold_rust::types::Error::NoError {
-            return Err(Error::NotClosed);
+            return Err(if self.is_open() { Error::OpenSheet } else { Error::NotClosed });
         }
         Ok(m)
     }
@@ -399,12 +451,23 @@ impl Solid {
         for (i, t) in self.tris.iter().enumerate() {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
-                let Some(&j) = half.get(&(b, a)) else { continue };
-                if self.of[i] < self.of[j as usize] {
+                let j = half.get(&(b, a)).copied();
+                // Freie Ränder grenzen auf beiden Seiten an dieselbe Fläche.
+                let j = j.unwrap_or(i as u32);
+                if self.of[i] < self.of[j as usize] || j == i as u32 {
                     segs.push((a, b, i, j as usize));
                     *count.entry(a).or_default() += 1;
                     *count.entry(b).or_default() += 1;
                 }
+            }
+        }
+        // An scharfen Ecken eines freien Rands beginnt eine neue Kante.
+        let mut from: HashMap<u32, V3> = HashMap::new();
+        let way = |a: u32, b: u32| unit(sub(self.verts[b as usize], self.verts[a as usize]));
+        segs.iter().filter(|s| s.2 == s.3).for_each(|s| _ = from.insert(s.0, way(s.0, s.1)));
+        for s in segs.iter().filter(|s| s.2 == s.3) {
+            if from.get(&s.1).is_some_and(|d| dot(*d, way(s.0, s.1)) < 0.9) {
+                *count.entry(s.1).or_default() += 1;
             }
         }
         let mut next: HashMap<(u32, u32, u32), usize> = HashMap::new();
@@ -453,7 +516,8 @@ impl Solid {
             let far = self.tris[tj].iter().find(|v| **v != va && **v != vb).map_or(m, |v| self.verts[*v as usize]);
             let convex = dot(sub(far, m), self.tri_normal(ti)) < 0.0;
             let limit = if free(ti) || free(tj) { 0.94 } else { 0.99985 };
-            out.push(Edge { faces: f, pts, closed, convex, smooth: dot(na, nb) > limit });
+            let rim = f[0] == f[1];
+            out.push(Edge { faces: f, pts, closed, convex: convex || rim, smooth: !rim && dot(na, nb) > limit });
         }
         out
     }
@@ -492,6 +556,7 @@ impl Solid {
             s.tris.iter_mut().for_each(|t| t.swap(1, 2));
         }
         for f in &mut s.faces {
+            f.patch = f.patch.take().map(|p| Arc::new(p.mapped(m)));
             f.surf = f.surf.map(m);
             f.name = copy(f.name);
         }
@@ -528,7 +593,34 @@ impl Solid {
     pub fn simplified(&self, tol: f64) -> Result<Solid, Error> {
         Solid::back(&self.manifold()?.simplify(tol), &self.faces, &[])
     }
+    /// Zusammenhängende Teile offener Flächen.
+    fn pieces(&self) -> Vec<Solid> {
+        let mut up: Vec<u32> = (0..self.verts.len() as u32).collect();
+        fn root(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        for t in &self.tris {
+            for k in 1..3 {
+                let (a, b) = (root(&mut up, t[0]), root(&mut up, t[k]));
+                up[a.max(b) as usize] = a.min(b);
+            }
+        }
+        let mut by: std::collections::BTreeMap<u32, (Vec<[u32; 3]>, Vec<u32>)> = std::collections::BTreeMap::new();
+        for (t, f) in self.tris.iter().zip(&self.of) {
+            let l = by.entry(root(&mut up, t[0])).or_default();
+            l.0.push(*t);
+            l.1.push(*f);
+        }
+        by.into_values().filter_map(|(t, o)| Solid::sheet(self.verts.clone(), t, o, self.faces.clone()).ok()).collect()
+    }
     pub fn split_parts(&self) -> Result<Vec<Solid>, Error> {
+        if self.is_open() {
+            return Ok(self.pieces());
+        }
         let list = self.manifold()?.decompose().iter().map(|m| Solid::back(m, &self.faces, &[])).collect::<Result<Vec<_>, _>>()?;
         if list.len() < 2 {
             return Ok(list);
@@ -649,7 +741,7 @@ impl Solid {
             }
         }
         self.of = of;
-        self.faces = faces.into_iter().enumerate().map(|(i, surf)| Face { name: Name { feat, part: i as u32, copy: 0 }, surf, tag: 0 }).collect();
+        self.faces = faces.into_iter().enumerate().map(|(i, surf)| Face::new(Name { feat, part: i as u32, copy: 0 }, surf)).collect();
     }
 }
 
@@ -672,7 +764,12 @@ pub fn boolean(a: &Solid, b: &Solid, op: Op) -> Result<Solid, Error> {
             _ => a.clone(),
         });
     }
-    let r = a.manifold()?.boolean(&b.manifold_from(a.faces.len() as u64)?, op);
+    let m = match a.manifold() {
+        // Offene Flächen lassen sich beschneiden, aber nicht vereinigen.
+        Err(Error::OpenSheet) if op != OpType::Add && !b.is_open() => return crate::surface::clip(a, b, if op == OpType::Subtract { Op::Cut } else { Op::Intersect }),
+        m => m?,
+    };
+    let r = m.boolean(&b.manifold_from(a.faces.len() as u64)?, op);
     Solid::back(&r, &a.faces, &b.faces)
 }
 /// Vereinigt viele Körper in einem Zug.

@@ -34,6 +34,7 @@ pub mod optbar;
 pub mod plus;
 pub mod panels;
 pub mod photo;
+pub mod photos;
 pub mod print;
 pub mod profiles;
 pub mod remote;

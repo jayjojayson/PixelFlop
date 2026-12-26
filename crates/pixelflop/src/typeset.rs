@@ -413,7 +413,7 @@ impl App {
     }
 
     pub fn typeset_ui(&mut self, ctx: &Context) {
-        if !self.typo.open || self.cad.on || self.docs.is_empty() {
+        if !self.typo.open || self.cad.on || self.pics.on || self.docs.is_empty() {
             return;
         }
         let k = tk();

@@ -185,6 +185,24 @@ extras! {
     OpenSmart, false, "Als Smartobjekt öffnen …", "Open as Smart Object…";
     MakeImage, false, "Bild erzeugen …", "Generate Image…";
     MakeFill, false, "Auswahl mit Beschreibung füllen …", "Fill Selection from Description…";
+    Photos, false, "Fotos verwalten", "Manage Photos";
+    PicsFolder, false, "Fotoordner öffnen …", "Open Photo Folder…";
+    PicsReload, false, "Ordner neu einlesen", "Reload Folder";
+    PicsGrid, false, "Übersicht der Fotos", "Photo Overview";
+    PicsSingle, false, "Einzelbild", "Single Photo";
+    PicsCompare, false, "Fotos vergleichen", "Compare Photos";
+    PicsShow, false, "Diaschau", "Slideshow";
+    PicsEdit, false, "Im Editor öffnen", "Open in Editor";
+    PicsRename, false, "In Serie umbenennen …", "Batch Rename…";
+    PicsOutput, false, "Fotos mit Vorgabe ausgeben …", "Output Photos with Preset…";
+    PicsCollect, false, "Zur Sammlung hinzufügen …", "Add to Collection…";
+    PicsCopy, false, "Entwicklung kopieren", "Copy Develop Settings";
+    PicsPaste, false, "Entwicklung übertragen …", "Transfer Develop Settings…";
+    PicsReset, false, "Entwicklung zurücksetzen", "Reset Develop Settings";
+    PicsBest, false, "Bestes jeder Serie markieren", "Select Best of Each Series";
+    PicsHdr, false, "HDR aus Belichtungsreihe", "HDR from Bracket";
+    PicsPano, false, "Panorama aus markierten Fotos", "Panorama from Selected Photos";
+    Output, false, "Mit Vorgabe und Wasserzeichen ausgeben …", "Export with Preset and Watermark…";
     MakeChange, false, "Bild nach Beschreibung ändern …", "Change Image from Description…";
 }
 impl Extra {
@@ -215,7 +233,7 @@ impl Extra {
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -244,6 +262,7 @@ pub enum Ask {
     Anim(crate::timeline::AnimAsk),
     Cad(crate::cad::looks::CadAsk),
     Ext(crate::ext::ExtAsk),
+    Pics(crate::photos::ask::PicsAsk),
     /// Fehlende Schriften mit ihrem Ersatz.
     Fonts(Vec<(String, String)>),
     KeepShape { name: String, path: Vec<pixelflop_core::shape::SubPath> },
@@ -259,6 +278,7 @@ impl Ask {
             Ask::Anim(_) => 350.0,
             Ask::Cad(a) => a.width(),
             Ask::Ext(a) => a.width(),
+            Ask::Pics(a) => a.width(),
             _ => 320.0,
         }
     }
@@ -287,6 +307,7 @@ impl Ask {
             Ask::Serial(p) => p.title(),
             Ask::Cad(a) => a.title(),
             Ask::Ext(a) => a.title(),
+            Ask::Pics(a) => a.title(),
             Ask::Anim(_) => t("Bewegtes Bild exportieren", "Export Animation"),
             Ask::Fonts(_) => t("Fehlende Schriften", "Missing Fonts"),
             Ask::KeepShape { .. } => t("Eigene Form speichern", "Save Custom Shape"),
@@ -316,6 +337,8 @@ impl App {
         let ask = |a: Ask| Some(Dialog::Ask(a));
         match x {
             Extra::NewModel => self.cad_new(),
+            Extra::Photos => self.photos_on(true),
+            Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Output => self.pics_cmd(x),
             Extra::Pane(i) => {
                 if let Some(x) = crate::dock::Pane::ALL.get(i) {
                     self.toggle_pane(*x);
@@ -745,6 +768,7 @@ impl App {
             Ask::Anim(p) => return self.anim_ui(ui, p),
             Ask::Cad(p) => return self.cad_ask_ui(ui, p),
             Ask::Ext(p) => return self.ext_ui(ui, p),
+            Ask::Pics(p) => return self.pics_ask_ui(ui, p),
             Ask::Fade { opacity, blend } => {
                 slider(ui, t("Deckkraft", "Opacity"), opacity, 0.0..=100.0, "%");
                 field(ui, t("Modus", "Mode"), |ui| _ = blend_combo(ui, "fade-blend", blend, false, 160.0));
@@ -806,6 +830,7 @@ impl App {
             Ask::Anim(p) => self.anim_done(p),
             Ask::Cad(p) => self.cad_ask_done(p),
             Ask::Ext(p) => self.ext_done(p),
+            Ask::Pics(p) => self.pics_ask_done(p),
             Ask::Fonts(list) => self.swap_fonts(&list),
             Ask::KeepShape { name, path } => self.keep_shape(name, path),
             Ask::Preset { kind, index, name, group, was } => self.preset_rename(kind, index, &name, &group, &was),

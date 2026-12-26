@@ -30,6 +30,7 @@ const STROKE: usize = 44;
 struct Mesh {
     of: Weak<Solid>,
     mid: V3,
+    open: bool,
     parts: Vec<(Buffer, u32)>,
 }
 /// Ein Körper im Bild.
@@ -78,6 +79,8 @@ struct Target {
 }
 struct Pipes {
     whole: RenderPipeline,
+    /// Wie `whole`, aber mit Rückseiten, für offene Flächen.
+    both: RenderPipeline,
     cut: RenderPipeline,
     ghost: RenderPipeline,
     line: RenderPipeline,
@@ -143,7 +146,7 @@ impl Card {
             })
         };
         let tris = [Some(corner), Some(body)];
-        let pipes = Pipes { whole: make("solid", "whole", &tris, true, Some(Face::Back)), cut: make("solid", "cut", &tris, true, None), ghost: make("solid", "ghost", &tris, false, None), line: make("line", "stroke", &[Some(stroke)], false, None) };
+        let pipes = Pipes { whole: make("solid", "whole", &tris, true, Some(Face::Back)), both: make("solid", "whole", &tris, true, None), cut: make("solid", "cut", &tris, true, None), ghost: make("solid", "ghost", &tris, false, None), line: make("line", "stroke", &[Some(stroke)], false, None) };
         let bind = |layout: &BindGroupLayout, b: &Buffer| d.create_bind_group(&BindGroupDescriptor { label: None, layout, entries: &[BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] });
         let view = d.create_buffer(&BufferDescriptor { label: None, size: 144, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false });
         let empty = d.create_buffer(&BufferDescriptor { label: None, size: 16, usage: BufferUsages::STORAGE, mapped_at_creation: false });
@@ -213,7 +216,7 @@ impl Card {
                 (self.upload(&v, BufferUsages::VERTEX), n as u32)
             })
             .collect();
-        Mesh { of: Arc::downgrade(s), mid, parts }
+        Mesh { of: Arc::downgrade(s), mid, open: s.is_open(), parts }
     }
     /// Führt etwas aus und merkt sich, wenn die Grafikkarte dabei aufgibt.
     fn guard<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> Option<T> {
@@ -357,10 +360,10 @@ impl Card {
             let mut first = 0u32;
             for (buf, n) in &m.parts {
                 let o = sub(m.mid, cam.target);
-                [o[0] as f32, o[1] as f32, o[2] as f32, 0.0, x.color[0], x.color[1], x.color[2], x.gloss].iter().for_each(|v| list.extend(v.to_ne_bytes()));
+                [o[0] as f32, o[1] as f32, o[2] as f32, f32::from(u8::from(m.open)), x.color[0], x.color[1], x.color[2], x.gloss].iter().for_each(|v| list.extend(v.to_ne_bytes()));
                 let (faces, paint, tex) = x.marks.as_ref().map_or((0, 0, 0), |m| (m.1, u32::from(m.2), m.3));
                 [first, faces, paint, tex].iter().for_each(|v| list.extend(v.to_ne_bytes()));
-                calls.push((x, buf, n * 3));
+                calls.push((x, buf, n * 3, m.open));
                 first += n;
             }
         }
@@ -384,7 +387,10 @@ impl Card {
                 } else {
                     &self.pipes.whole
                 });
-                for (i, (x, buf, n)) in calls.iter().enumerate().filter(|c| c.1.0.ghost == ghost) {
+                for (i, (x, buf, n, open)) in calls.iter().enumerate().filter(|c| c.1.0.ghost == ghost) {
+                    if !ghost && self.clip.is_none() {
+                        p.set_pipeline(if *open { &self.pipes.both } else { &self.pipes.whole });
+                    }
                     p.set_bind_group(1, x.marks.as_ref().map_or(&self.none, |m| &m.0), &[]);
                     p.set_vertex_buffer(0, buf.slice(..));
                     p.set_vertex_buffer(1, list.slice(i as u64 * 48..(i as u64 + 1) * 48));

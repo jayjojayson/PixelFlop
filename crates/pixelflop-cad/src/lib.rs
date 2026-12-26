@@ -5,6 +5,8 @@
 pub mod asm;
 pub mod blend;
 pub mod brick;
+pub mod cage;
+pub mod clay;
 pub mod draw;
 pub mod error;
 pub mod expr;
@@ -22,6 +24,7 @@ pub mod model;
 pub mod nest;
 pub mod offset;
 pub mod parts;
+pub mod patch;
 pub mod refs;
 pub mod scan;
 pub mod region;
@@ -32,6 +35,7 @@ pub mod skin;
 pub mod solid;
 pub mod solve;
 pub mod step;
+pub mod surface;
 pub mod trace;
 pub mod view;
 

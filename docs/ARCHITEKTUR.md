@@ -43,6 +43,7 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `io::fx` | Einstellungsebenen, Füllungen und Ebenenstile in PSD |
 | `io::presets` | Vorgabedateien anderer Programme und eigene Sammlungen |
 | `photo` / `io::raw` | RAW-Dateien lesen und entwickeln, Objektiv- und Weitwinkelkorrektur |
+| `shelf` / `output` | Fotos: Vorschau, Angaben neben dem Original, Suche, Serien, Umbenennen; Ausgabevorgaben und Wasserzeichen |
 | `stitch` | Aufnahmen ausrichten und überblenden, Panorama, HDR |
 | `segment` / `scans` | Motiv, Himmel, Schärfe und Haare finden, Fotos auf einem Scan erkennen |
 | `mesh` / `carve` / `calc` | Formgitter und Flächen, inhaltsbasiertes Skalieren, Bild- und Kanalberechnungen |
@@ -80,6 +81,8 @@ die anderen nicht können.
 | `script` / `ext` | Skripte (Rhai) und Erweiterungen, ohne eigenen Zugriff auf Netz oder Programme |
 | `work` | Filter und Pinsel als Rechenprogramme der Grafikkarte |
 | `memory` / `words` | Speichergrenzen und aufgehobene Protokolle; Wörterbücher aus dem Netz |
+| `photos` | Der Fotobereich: Übersicht, Einzelbild, Vergleich, Diaschau und Ausgabe |
+| `cad::free` | Griffe für freie Formen und Pinsel zum Modellieren |
 | `cad::shop` | Zuschnittliste, Abwicklung und Plattenbelegung |
 | `ai` / `assist` / `generate` | Anbieter, Gespräch mit Werkzeugen, Bilder erzeugen |
 
@@ -102,13 +105,15 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 |---|---|
 | `sketch` / `solve` / `region` | Skizzen mit Maßen und Bedingungen lösen, geschlossene Flächen finden |
 | `metal` / `frame` / `route` | Blech und Abwicklung, Rahmen aus Profilen mit Zuschnitt, Rohre, Kabel und Schweißnähte |
+| `patch` / `surface` | Exakte freie Flächen; Flächen füllen, nähen, verlängern, verdicken und stutzen |
+| `cage` / `clay` | Freie Formen aus einem groben Netz; Modellieren mit dem Pinsel, das Netz wird unter ihm feiner |
 | `nest` | Teile platzsparend auf Platten verteilen |
 | `draw` / `parts` | Weitere Kurven und Bearbeitungen in Skizzen, Normteile |
 | `make` | Extrudieren, Drehen, Führen, Übergang, Grundkörper, Gewinde, Relief aus Bild |
 | `blend` / `offset` / `faces` | Verrunden und Fasen, Aushöhlen, Flächen verschieben, löschen, teilen, ersetzen und prägen, Formschräge |
 | `gears` / `joints` | Zahnräder, Riemenscheiben, Keilwellen, Gewindereihen; Laser- und Kunststoffteile, Gitter, Zellen, Hüllen |
 | `scan` | Netze säubern, vereinfachen und glatte Flächen darin erkennen |
-| `solid` | Körper als geschlossenes Dreiecksnetz, jedes Dreieck kennt seine Fläche |
+| `solid` | Körper als geschlossenes oder offenes Dreiecksnetz, jedes Dreieck kennt seine Fläche |
 | `refs` | Findet Flächen und Kanten wieder, wenn sich frühere Schritte ändern |
 | `model` / `expr` | Schritte, Zeitleiste, Rückgängig, Parameter und Formeln mit Einheiten |
 | `asm` | Bauteile, Kopien, Gelenke, Kontakte und Bewegungsstudie |
@@ -120,7 +125,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `step` | STEP lesen und schreiben |
 | `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pixelflop3d`; Zeichnen der Ansicht |
 
-- Körper sind Netze, keine exakten Flächen. Jedes Dreieck kennt aber die Form seiner Fläche, etwa Zylinder oder Kugel. STEP bekommt daraus wieder echte runde Flächen. Rundungen sind so fein geteilt, dass sie glatt gedruckt werden.
+- Körper sind Netze, jedes Dreieck kennt aber die Form seiner Fläche: Zylinder, Kugel oder eine exakte freie Fläche. STEP bekommt daraus wieder echte Flächen. Rundungen sind so fein geteilt, dass sie glatt gedruckt werden.
 - Körper verrechnet die Bibliothek `manifold-rust`. Ihr Ergebnis ist immer ein geschlossenes Netz.
 - `view` zeichnet auf dem Prozessor: für Vorschaubilder, für Assistenten und wenn keine Grafikkarte passt.
 - Lange Berechnungen laufen im Hintergrund, die Oberfläche bleibt bedienbar.

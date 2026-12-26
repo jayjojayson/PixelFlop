@@ -53,18 +53,20 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0 * k.density.max(0.92)), Sense::hover());
                 icons::logo(ui.painter(), r);
                 wordmark(ui, 15.0);
-                ui.add_space(6.0);
-                self.space_switch(ui);
-                ui.add_space(4.0);
+                ui.add_space(10.0);
+                let right = self.top_right(ui);
                 if self.set.window_menu || !pixelflop_sys::HAS_MENU {
-                    self.menu_bar(ui);
+                    // In schmalen Fenstern rollt das Menü, statt unter die Knöpfe rechts zu laufen.
+                    let r = ui.available_rect_before_wrap();
+                    let r = r.with_max_x((right - 8.0).max(r.min.x));
+                    let mut ui = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
+                    ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut ui, |ui| self.menu_bar(ui));
                 }
-                self.top_right(ui);
             });
         });
         line(ui, top.response.rect, true);
         let cad = self.m().is_some();
-        if self.d().is_some() && !cad {
+        if self.d().is_some() && !cad && !self.pics.on {
             let bar = Panel::top("options").resizable(false).show_separator_line(false).exact_size((40.0 * k.density + k.gap * 0.6).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: g / 2, bottom: 0 })).show(ui, |ui| {
                 if busy {
                     ui.disable();
@@ -80,6 +82,9 @@ impl App {
         }
         let st = Panel::bottom("status").resizable(false).show_separator_line(false).exact_size((26.0 * k.density + k.gap).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: 0, bottom: g })).show(ui, |ui| self.status_bar(ui));
         line(ui, st.response.rect, false);
+        if self.pics.on {
+            return self.photos_layout(ui, busy);
+        }
         if cad {
             return self.cad_layout(ui, busy);
         }
@@ -149,10 +154,13 @@ impl App {
         }
     }
 
-    fn top_right(&mut self, ui: &mut Ui) {
+    /// Knöpfe am rechten Rand; gibt an, wo sie links beginnen.
+    fn top_right(&mut self, ui: &mut Ui) -> f32 {
         // Eigene Fläche, damit der Inhalt die Leiste nicht über den Rand hinaus verbreitert.
         let area = ui.max_rect();
-        ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)), |ui| {
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)));
+        {
+            let ui = &mut ui;
             ui.add_space(10.0);
             let mut go = None;
             if icon_button(ui, Icon::Settings, 28.0, false, &Cmd::Prefs.name()).clicked() {
@@ -164,6 +172,10 @@ impl App {
             if icon_button(ui, Icon::Magic, 28.0, self.help.open, &format!("{} ({})", Cmd::X(crate::more::Extra::Assistant).name(), Cmd::X(crate::more::Extra::Assistant).shortcut_text())).clicked() {
                 go = Some(Cmd::X(crate::more::Extra::Assistant));
             }
+            // Direkt neben den festen Knöpfen, damit der Umschalter in jedem Bereich an derselben Stelle steht.
+            ui.add_space(6.0);
+            self.space_switch(ui);
+            ui.add_space(6.0);
             self.update_badge(ui);
             let steps = match self.m() {
                 Some(d) => Some(d.can_undo()),
@@ -181,27 +193,28 @@ impl App {
             if let Some(c) = go {
                 self.run(c);
             }
-        });
+        }
+        ui.min_rect().min.x
     }
 
-    /// Umschalter zwischen Bildbearbeitung und 3D, sobald etwas offen ist.
+    /// Umschalter zwischen Bildbearbeitung, Fotos und 3D, sobald etwas offen ist.
     fn space_switch(&mut self, ui: &mut Ui) {
-        if self.docs.is_empty() && self.cad.docs.is_empty() || self.dialog.is_some() {
+        if self.docs.is_empty() && self.cad.docs.is_empty() && !self.pics.on || self.dialog.is_some() {
             return;
         }
         let k = tk();
-        let on = self.m().is_some();
-        let names = [t("Bild", "Image"), "3D"];
+        let on = if self.pics.on { 1 } else if self.m().is_some() { 2 } else { 0 };
+        let names = [t("Bild", "Image"), t("Fotos", "Photos"), "3D"];
         let g = names.map(|n| ui.painter().layout_no_wrap(n.into(), semibold(12.0), Color32::PLACEHOLDER));
         let h = 26.0 * k.density;
-        let (r, _) = ui.allocate_exact_size(vec2(g[0].size().x + g[1].size().x + 48.0, h), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(g.iter().map(|g| g.size().x + 24.0).sum(), h), Sense::hover());
         ui.painter().rect(r, k.rad(0.8), k.panel3, Stroke::new(1.0, k.border), StrokeKind::Inside);
         let mut x = r.min.x;
         for (i, g) in g.into_iter().enumerate() {
             let b = Rect::from_min_size(pos2(x, r.min.y), vec2(g.size().x + 24.0, h));
             x = b.max.x;
-            let cur = on == (i == 1);
-            let tip = if i == 0 { t("Zur Bildbearbeitung", "To image editing") } else { t("Zum 3D-Bereich", "To the 3D area") };
+            let cur = on == i;
+            let tip = [t("Zur Bildbearbeitung", "To image editing"), t("Zu den Fotos", "To the photos"), t("Zum 3D-Bereich", "To the 3D area")][i];
             let s = ui.interact(b, ui.scope_id().with(("space", i)), Sense::click()).on_hover_text(tip);
             s.widget_info(|| WidgetInfo::selected(Role::Button, true, cur, tip));
             if cur {
@@ -209,12 +222,14 @@ impl App {
             }
             ui.painter().galley_with_override_text_color(b.center() - g.size() / 2.0, g, if cur { k.accent2 } else if s.hovered() { k.text } else { k.muted });
             if s.clicked() && !cur {
-                if i == 1 && self.cad.docs.is_empty() {
+                if i == 1 {
+                    self.photos_on(true);
+                } else if i == 2 && self.cad.docs.is_empty() {
                     self.cad_new();
-                } else if i == 0 && self.docs.is_empty() {
+                } else if i == 0 && self.docs.is_empty() && on != 1 {
                     self.dialog = Some(crate::dialogs::Dialog::new_doc(self));
                 } else {
-                    self.set_space(i == 1);
+                    self.set_space(i == 2);
                 }
             }
         }
@@ -406,6 +421,9 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.add_space(12.0);
             let small = |s: String| RichText::new(s).size(11.5).color(k.muted);
+            if self.pics.on {
+                return self.photo_status(ui);
+            }
             if let Some(s) = self.cad_status() {
                 ui.label(small(s));
                 crate::widgets::vline(ui);
@@ -495,7 +513,7 @@ impl App {
         backdrop(ui.painter(), r);
         let mut go = None;
         let h = 470.0 + 26.0 * self.set.recent.len().min(6) as f32;
-        let area = Rect::from_center_size(r.center(), vec2(620.0f32.min(r.width() - 40.0), h.min(r.height())));
+        let area = Rect::from_center_size(r.center(), vec2(820.0f32.min(r.width() - 40.0), h.min(r.height())));
         let mut ui = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)));
         let (lr, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
         icons::logo(ui.painter(), lr);
@@ -505,10 +523,11 @@ impl App {
         ui.label(RichText::new(t("Was möchtest du machen?", "What would you like to do?")).size(14.0).color(k.muted));
         ui.add_space(18.0);
         let gap = 16.0;
-        let w = (ui.available_width() - gap) / 2.0;
+        let w = (ui.available_width() - gap * 2.0) / 3.0;
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 190.0), Sense::hover());
         let cards = [
             (Icon::Image, t("Bild", "Image"), t("Fotos bearbeiten, malen und gestalten, mit Ebenen, Masken und Filtern", "Edit photos, paint and design with layers, masks and filters"), t("Neues Bild", "New Image"), Cmd::New),
+            (Icon::PhotoCompare, t("Fotos", "Photos"), t("Ordner durchsehen, bewerten, RAW entwickeln und viele Fotos auf einmal ausgeben", "Browse folders, rate, develop RAW and output many photos at once"), t("Fotos verwalten", "Manage Photos"), Cmd::X(crate::more::Extra::Photos)),
             (Icon::CadBox, t("3D-Modell", "3D Model"), t("Skizze zeichnen, in die Höhe ziehen und als STL für den 3D-Druck sichern", "Draw a sketch, pull it into shape and save it as STL for 3D printing"), t("Neues 3D-Modell", "New 3D Model"), Cmd::X(crate::more::Extra::NewModel)),
         ];
         for (i, (icon, title, text, button, c)) in cards.into_iter().enumerate() {
