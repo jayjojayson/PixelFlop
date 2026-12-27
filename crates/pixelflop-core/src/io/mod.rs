@@ -5,6 +5,7 @@ pub mod book;
 pub mod exr;
 pub mod flat;
 mod fx;
+pub mod heif;
 pub mod kra;
 pub mod ora;
 pub mod pdf;
@@ -31,6 +32,8 @@ pub enum Error {
     Damaged(&'static str),
     Unsupported(String),
     TooLarge,
+    /// Dem System fehlt, was HEIC und AVIF liest.
+    NoHeif,
 }
 impl Error {
     pub fn message(&self, de: bool) -> String {
@@ -43,11 +46,23 @@ impl Error {
             (Error::Damaged(w), false) => format!("The file is damaged or incomplete ({}).", english(w)),
             (Error::Unsupported(w), true) => format!("Nicht unterstützt: {w}"),
             (Error::Unsupported(w), false) => format!("Not supported: {}", english(w)),
+            (Error::NoHeif, de) => {
+                let (d, e) = if cfg!(target_os = "windows") { NO_HEIF[0] } else { NO_HEIF[1] };
+                if de { d } else { e }.into()
+            }
             (Error::TooLarge, true) => "Das Bild ist zu groß.".into(),
             (Error::TooLarge, false) => "The image is too large.".into(),
         }
     }
 }
+/// Was für HEIC fehlt, unter Windows und unter Linux (deutsch, englisch).
+pub const NO_HEIF: [(&str, &str); 2] = [
+    (
+        "Für diese Datei braucht Windows die „HEIF-Bilderweiterungen“ aus dem Microsoft Store, für HEIC zusätzlich die „HEVC-Videoerweiterungen“.",
+        "Windows needs the “HEIF Image Extensions” from the Microsoft Store for this file, and for HEIC the “HEVC Video Extensions” as well.",
+    ),
+    ("Für diese Datei fehlt das Programm heif-dec. Es steckt im Paket libheif-examples, libheif-tools oder libheif.", "This file needs the program heif-dec. It comes with the package libheif-examples, libheif-tools or libheif."),
+];
 /// Welche Stelle einer Datei gemeint ist (deutsch, englisch).
 pub const PLACES: &[(&str, &str)] = &[
     ("Bilddaten", "image data"),
@@ -85,7 +100,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub const OPEN_EXT: &[&str] = &[
     "pixelflop", "psd", "psb", "ora", "kra", "xcf", "pdn", "png", "jpg", "jpeg", "jfif", "webp", "tif", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "pbm", "pgm",
-    "ppm", "hdr", "exr", "dds", "ff", "svg", "pdf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef", "srw", "raw", "rwl", "3fr", "fff", "iiq", "erf",
+    "ppm", "heic", "heif", "hif", "avif", "hdr", "exr", "dds", "ff", "svg", "pdf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef", "srw", "raw", "rwl", "3fr", "fff", "iiq", "erf",
     "mef", "mos", "mrw", "dcr", "dcs", "kdc", "x3f", "ari", "crm",
 ];
 

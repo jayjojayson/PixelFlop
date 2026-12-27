@@ -128,7 +128,10 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `brick` | Eigene Bausteine als Skript, mit festen Grenzen für Zeit und Größe |
 | `sheet` | Technische Zeichnungen: sichtbare und verdeckte Linien, Schnitte, Maße und Zeichen, Schriftfeld, Ausgabe als PDF, DXF und SVG |
 | `inspect` | Messen, Gewicht, Überschneidungen, Druckprüfung |
-| `step` | STEP lesen und schreiben |
+| `step` | STEP lesen und schreiben, IGES, BREP und FreeCAD lesen |
+| `cloud` | Aus Punktwolken geschlossene Körper bauen |
+| `house` | Türen und Fenster mit Rahmen, Räume für den Grundriss |
+| `ecad` / `robot` | Leiterplatten aus KiCad und IDF; Roboter-Modell als URDF |
 | `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pixelflop3d`; Zeichnen der Ansicht |
 
 - Körper sind Netze, jedes Dreieck kennt aber die Form seiner Fläche: Zylinder, Kugel oder eine exakte freie Fläche. STEP bekommt daraus wieder echte Flächen. Rundungen sind so fein geteilt, dass sie glatt gedruckt werden.

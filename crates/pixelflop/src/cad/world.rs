@@ -115,12 +115,25 @@ impl CadDoc {
         self.look(b).is_some_and(|l| l.hidden) || a.owner(b).and_then(|c| a.comp(c)).is_some_and(|c| c.hidden)
     }
     pub fn color(&self, b: BodyId) -> [u8; 3] {
-        self.look(b).and_then(|l| l.color).unwrap_or(COLOR)
+        self.look(b).and_then(|l| l.color.or(l.wears())).unwrap_or(COLOR)
+    }
+    /// Wände, Türen und Fenster heißen von selbst passend.
+    fn house_name(&self, b: BodyId) -> Option<String> {
+        use pixelflop_cad::house::{FIRST, Fit, PER};
+        use pixelflop_cad::model::Kind;
+        Some(match self.design.model.step(b.0)?.kind {
+            Kind::Wall { .. } => t("Wände", "Walls").into(),
+            Kind::Opening { fit, .. } if b.1 >= FIRST => {
+                let (name, leaf) = if fit == Fit::Door { (t("Tür", "Door"), t("Blatt", "Leaf")) } else { (t("Fenster", "Window"), t("Scheibe", "Pane")) };
+                format!("{name}: {}", if (b.1 - FIRST).is_multiple_of(PER) { t("Rahmen", "Frame") } else { leaf })
+            }
+            _ => return None,
+        })
     }
     pub fn body_name(&self, b: BodyId) -> String {
         let a = &self.design.model.asm;
         let src = a.source(b);
-        let own = self.look(b).filter(|l| !l.name.is_empty()).map_or_else(|| format!("{} {}", t("Körper", "Body"), self.design.state().bodies.iter().position(|x| x.id == src).unwrap_or(0) + 1), |l| l.name.clone());
+        let own = self.look(b).filter(|l| !l.name.is_empty()).map_or_else(|| self.house_name(src).unwrap_or_else(|| format!("{} {}", t("Körper", "Body"), self.design.state().bodies.iter().position(|x| x.id == src).unwrap_or(0) + 1)), |l| l.name.clone());
         match a.owner(b).filter(|_| b != src) {
             Some(c) => format!("{} · {own}", self.comp_name(c)),
             None => own,

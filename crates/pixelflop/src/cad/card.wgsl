@@ -24,7 +24,7 @@ fn place(p: vec3f) -> vec4f {
 }
 
 struct Solid {
-    @builtin(position) pos: vec4f,
+    @builtin(position) @invariant pos: vec4f,
     @location(0) at: vec3f,
     @location(1) normal: vec3f,
     @location(2) color: vec3f,
@@ -34,9 +34,10 @@ struct Solid {
     @location(6) @interpolate(flat) tex: u32,
     @location(7) @interpolate(flat) gloss: f32,
     @location(8) @interpolate(flat) open: f32, // offene Fläche mit zwei Seiten
+    @location(9) @interpolate(flat) finish: vec2f, // Metall, Durchsicht
 }
 @vertex
-fn solid(@builtin(vertex_index) i: u32, @location(0) p: vec3f, @location(1) n: vec4f, @location(2) face: u32, @location(3) off: vec4f, @location(4) color: vec4f, @location(5) info: vec4u) -> Solid {
+fn solid(@builtin(vertex_index) i: u32, @location(0) p: vec3f, @location(1) n: vec4f, @location(2) face: u32, @location(3) off: vec4f, @location(4) color: vec4f, @location(5) info: vec4u, @location(6) finish: vec4f) -> Solid {
     var o: Solid;
     o.at = p + off.xyz;
     o.pos = place(o.at);
@@ -49,6 +50,7 @@ fn solid(@builtin(vertex_index) i: u32, @location(0) p: vec3f, @location(1) n: v
     o.tex = info.w;
     o.gloss = color.a;
     o.open = off.w;
+    o.finish = finish.xy;
     return o;
 }
 fn part(i: u32) -> f32 {
@@ -84,9 +86,20 @@ fn skin(t: u32, own: vec3f, n: vec3f, step: f32) -> vec3f {
     let k = g / max(g.x + g.y + g.z, 1e-12);
     return texel(at, w, h, q.yz) * k.x + texel(at, w, h, q.xz) * k.y + texel(at, w, h, q.xy) * k.z;
 }
-fn shade(i: Solid, front: bool) -> vec4f {
+/// Helligkeit eines gedachten Raums, der sich in glatten Flächen spiegelt: Himmel, heller Horizont und zwei schmale
+/// Lampen, die mit der Kamera wandern.
+fn room(r: vec3f, gloss: f32) -> f32 {
+    let rough = 1.0 - clamp(gloss, 0.0, 1.0);
+    let w = 0.15 + 0.85 * rough;
+    let x = dot(r, v.right.xyz);
+    let s = 0.13 + 0.55 * rough;
+    let lamps = 0.62 * (1.0 - smoothstep(0.05, s + 0.08, abs(x + 0.62))) + 0.4 * (1.0 - smoothstep(0.05, s + 0.08, abs(x - 0.8)));
+    return 0.34 + 0.42 * smoothstep(-w, w, r.z) + 0.14 * (1.0 - smoothstep(0.0, 0.3 + rough, abs(r.z - 0.1))) + min(0.21 / s, 1.0) * lamps;
+}
+/// Beleuchteter Punkt mit vormultiplizierter Deckkraft. `far`: Innenseite eines durchsichtigen Körpers.
+fn shade(i: Solid, front: bool, far: bool) -> vec4f {
     var c = i.color;
-    let n = normalize(i.normal) * select(1.0, -1.0, !front && i.open > 0.5);
+    let n = normalize(i.normal) * select(1.0, -1.0, far || !front && i.open > 0.5);
     let step = length(max(abs(dpdx(i.own)), abs(dpdy(i.own))));
     if i.tex > 0u {
         c = skin(i.tex - 1u, i.own, n, step);
@@ -106,12 +119,34 @@ fn shade(i: Solid, front: bool) -> vec4f {
         c = vec3f(clamp(sin(asin(clamp(r.z + 0.25 * r.x, -1.0, 1.0)) * 14.0) * 6.0 + 0.5, 0.0, 1.0) * 0.92 + 0.04);
     }
     let key = max(dot(n, v.light.xyz), 0.0);
-    let k = 0.26 + 0.14 * (0.5 + 0.5 * n.z) + 0.16 * max(dot(n, v.back.xyz), 0.0) + 0.52 * key;
-    return vec4f(c * k + pow(max(dot(n, v.half.xyz), 0.0), 4.0 + 250.0 * i.gloss * i.gloss) * 0.38 * i.gloss, 1.0);
+    let cos = max(dot(n, v.back.xyz), 0.0);
+    let k = 0.26 + 0.14 * (0.5 + 0.5 * n.z) + 0.16 * cos + 0.52 * key;
+    if v.lines.w > 0.5 {
+        return vec4f(c * k, 1.0);
+    }
+    let shine = pow(max(dot(n, v.half.xyz), 0.0), 4.0 + 250.0 * i.gloss * i.gloss) * 0.38 * i.gloss;
+    let edge = pow(max(1.0 - cos, 0.0), 5.0);
+    let look = select(-v.back.xyz, normalize(i.at - v.back.xyz * v.back.w), v.light.w > 0.5);
+    let env = room(look - 2.0 * dot(n, look) * n, i.gloss);
+    if i.finish.x > 0.5 {
+        let f = c + (1.0 - c) * edge * 0.7;
+        return vec4f(c * k * 0.3 + f * (env * 0.95 + shine * 1.4), 1.0);
+    }
+    let g = i.gloss * i.gloss;
+    let mirror = env * (0.15 + 0.55 * edge) * g;
+    let a = select(1.0, 1.0 - i.finish.y * (1.0 - 0.35 * edge * g), i.finish.y > 0.0);
+    if far {
+        return vec4f(c * k * a * 0.35 + (shine + mirror) * 0.3, a * 0.35);
+    }
+    return vec4f(c * k * a + shine + mirror, a);
 }
 @fragment
 fn whole(i: Solid, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return shade(i, front);
+    return shade(i, front, false);
+}
+@fragment
+fn inside(i: Solid) -> @location(0) vec4f {
+    return shade(i, false, true);
 }
 struct Cut {
     @location(0) color: vec4f,
@@ -120,7 +155,7 @@ struct Cut {
 @fragment
 fn cut(i: Solid, @builtin(front_facing) front: bool) -> Cut {
     var o: Cut;
-    o.color = shade(i, front);
+    o.color = shade(i, front, false);
     // Jede der vier Abtaststellen für sich, damit die Schnittkante glatt bleibt.
     let h = dot(i.at, v.clip.xyz) - v.clip.w - 1e-5;
     let g = vec2f(dpdx(h), dpdy(h));

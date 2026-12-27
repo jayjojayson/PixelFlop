@@ -22,6 +22,7 @@ pub enum Format {
     Ico,
     Exr,
     Hdr,
+    Heic,
 }
 impl Format {
     pub const ALL: [Format; 11] = [
@@ -37,6 +38,10 @@ impl Format {
         Format::Exr,
         Format::Hdr,
     ];
+    /// Alle, die sich auf diesem System schreiben lassen.
+    pub fn here() -> impl Iterator<Item = Format> {
+        Self::ALL.into_iter().chain(super::heif::can_write().then_some(Format::Heic))
+    }
     pub fn name(self) -> &'static str {
         match self {
             Format::Png => "PNG",
@@ -50,6 +55,7 @@ impl Format {
             Format::Ico => "ICO",
             Format::Exr => "OpenEXR",
             Format::Hdr => "Radiance HDR",
+            Format::Heic => "HEIC",
         }
     }
     pub fn ext(self) -> &'static str {
@@ -65,6 +71,7 @@ impl Format {
             Format::Ico => "ico",
             Format::Exr => "exr",
             Format::Hdr => "hdr",
+            Format::Heic => "heic",
         }
     }
     pub fn from_ext(e: &str) -> Option<Format> {
@@ -80,6 +87,7 @@ impl Format {
             "ico" => Format::Ico,
             "exr" => Format::Exr,
             "hdr" => Format::Hdr,
+            "heic" | "heif" | "hif" => Format::Heic,
             _ => return None,
         })
     }
@@ -103,7 +111,7 @@ impl Format {
     }
     /// Kann ein Farbprofil aufnehmen.
     pub fn has_profile(self) -> bool {
-        matches!(self, Format::Png | Format::Jpeg | Format::Tiff | Format::WebP)
+        matches!(self, Format::Png | Format::Jpeg | Format::Tiff | Format::WebP | Format::Heic)
     }
 }
 
@@ -175,6 +183,9 @@ pub fn decode_pixels(data: &[u8], ext: &str) -> Result<Raster> {
     decode_with(data, ext, &mut None)
 }
 fn decode_with(data: &[u8], ext: &str, tiff: &mut Option<super::tiff::Read>) -> Result<Raster> {
+    if super::heif::is(data) {
+        return super::heif::decode(data);
+    }
     let mut r = ImageReader::new(Cursor::new(data));
     let format = image::guess_format(data).ok().or_else(|| ImageFormat::from_extension(ext));
     match format {
@@ -342,7 +353,7 @@ pub fn open_svg(data: &[u8], name: &str) -> Result<Document> {
 #[derive(Clone, Debug)]
 pub struct ExportOptions {
     pub format: Format,
-    /// Gilt für JPEG, 1 bis 100.
+    /// Gilt für JPEG und HEIC, 1 bis 100.
     pub quality: u8,
     pub transparency: bool,
     /// Farbe unter durchsichtigen Stellen, in sRGB.
@@ -535,6 +546,14 @@ fn encode_raw(p: &PixelBuf, setup: &ColorSetup, o: &ExportOptions) -> Result<Vec
                 e.write_image(&px.data, w, h, Rgba8)
             }
             .map_err(err)?;
+        }
+        Format::Heic => {
+            if !super::heif::can_write() {
+                return Err(Error::Unsupported("HEIC".into()));
+            }
+            // Die Angaben reisen in einem winzigen JPEG mit.
+            let like = encode(&PixelBuf::filled(1, 1, [255; 4]), &Default::default(), &ExportOptions { format: Format::Jpeg, dpi: o.dpi, info: o.info.clone(), ..Default::default() })?;
+            return super::heif::encode(&px, icc.as_deref(), o.quality.clamp(1, 100), &like);
         }
         Format::Tiff => return super::tiff::encode(&px, gray, o.dpi, icc.as_deref(), None),
         Format::Exr => {

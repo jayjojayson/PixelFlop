@@ -39,6 +39,8 @@ struct Drawn {
     color: [f32; 3],
     ghost: bool,
     gloss: f32,
+    metal: bool,
+    clear: f32,
     /// Eigene Farben: Anzahl Flächen, auch je Dreieck, Beginn der Textur plus eins.
     marks: Option<(BindGroup, u32, bool, u32)>,
 }
@@ -82,6 +84,10 @@ struct Pipes {
     /// Wie `whole`, aber mit Rückseiten, für offene Flächen.
     both: RenderPipeline,
     cut: RenderPipeline,
+    /// Glas: Innenseiten, dann nur die Tiefe, dann die Vorderseiten; je geschlossen, offen und geschnitten.
+    inside: RenderPipeline,
+    veil: [RenderPipeline; 3],
+    glass: [RenderPipeline; 3],
     ghost: RenderPipeline,
     line: RenderPipeline,
 }
@@ -125,9 +131,9 @@ impl Card {
         let (look, marks) = (group(ShaderStages::VERTEX_FRAGMENT, BufferBindingType::Uniform), group(ShaderStages::FRAGMENT, BufferBindingType::Storage { read_only: true }));
         let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&look), Some(&marks)], immediate_size: 0 });
         let corner = VertexBufferLayout { array_stride: CORNER as u64, step_mode: VertexStepMode::Vertex, attributes: &vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 2 => Uint32] };
-        let body = VertexBufferLayout { array_stride: 48, step_mode: VertexStepMode::Instance, attributes: &vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Uint32x4] };
+        let body = VertexBufferLayout { array_stride: 64, step_mode: VertexStepMode::Instance, attributes: &vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Uint32x4, 6 => Float32x4] };
         let stroke = VertexBufferLayout { array_stride: STROKE as u64, step_mode: VertexStepMode::Instance, attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32] };
-        let make = |vertex: &str, fragment: &str, buffers: &[Option<VertexBufferLayout>], solid: bool, cull_mode: Option<Face>| {
+        let make = |vertex: &str, fragment: &str, buffers: &[Option<VertexBufferLayout>], solid: bool, cull_mode: Option<Face>, write_mask: ColorWrites| {
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fragment),
                 layout: Some(&layout),
@@ -138,7 +144,7 @@ impl Card {
                 fragment: Some(FragmentState {
                     module: &module,
                     entry_point: Some(fragment),
-                    targets: &[Some(ColorTargetState { format: COLOR, blend: (!solid).then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: ColorWrites::ALL })],
+                    targets: &[Some(ColorTargetState { format: COLOR, blend: (!solid).then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask })],
                     compilation_options: Default::default(),
                 }),
                 multiview_mask: None,
@@ -146,7 +152,18 @@ impl Card {
             })
         };
         let tris = [Some(corner), Some(body)];
-        let pipes = Pipes { whole: make("solid", "whole", &tris, true, Some(Face::Back)), both: make("solid", "whole", &tris, true, None), cut: make("solid", "cut", &tris, true, None), ghost: make("solid", "ghost", &tris, false, None), line: make("line", "stroke", &[Some(stroke)], false, None) };
+        let body = |f: &str, solid: bool, cull: Option<Face>| make("solid", f, &tris, solid, cull, ColorWrites::ALL);
+        let kinds = [("whole", Some(Face::Back)), ("whole", None), ("cut", None)];
+        let pipes = Pipes {
+            whole: body("whole", true, Some(Face::Back)),
+            both: body("whole", true, None),
+            cut: body("cut", true, None),
+            inside: body("inside", false, Some(Face::Front)),
+            veil: kinds.map(|(f, c)| make("solid", f, &tris, true, c, ColorWrites::empty())),
+            glass: kinds.map(|(f, c)| body(f, false, c)),
+            ghost: body("ghost", false, None),
+            line: make("line", "stroke", &[Some(stroke)], false, None, ColorWrites::ALL),
+        };
         let bind = |layout: &BindGroupLayout, b: &Buffer| d.create_bind_group(&BindGroupDescriptor { label: None, layout, entries: &[BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] });
         let view = d.create_buffer(&BufferDescriptor { label: None, size: 144, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false });
         let empty = d.create_buffer(&BufferDescriptor { label: None, size: 16, usage: BufferUsages::STORAGE, mapped_at_creation: false });
@@ -282,7 +299,7 @@ impl Card {
                 let g = self.r.device.create_bind_group(&BindGroupDescriptor { label: None, layout: &self.marks, entries: &[BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] });
                 (g, faces as u32, i.paint.is_some(), tex)
             });
-            self.drawn.push(Drawn { mesh: key, color: i.color, ghost: i.ghost, gloss: i.gloss, marks });
+            self.drawn.push(Drawn { mesh: key, color: i.color, ghost: i.ghost, gloss: i.gloss, metal: i.metal, clear: i.clear, marks });
         }
         for l in &s.lines {
             self.reach.add(l.a);
@@ -363,7 +380,8 @@ impl Card {
                 [o[0] as f32, o[1] as f32, o[2] as f32, f32::from(u8::from(m.open)), x.color[0], x.color[1], x.color[2], x.gloss].iter().for_each(|v| list.extend(v.to_ne_bytes()));
                 let (faces, paint, tex) = x.marks.as_ref().map_or((0, 0, 0), |m| (m.1, u32::from(m.2), m.3));
                 [first, faces, paint, tex].iter().for_each(|v| list.extend(v.to_ne_bytes()));
-                calls.push((x, buf, n * 3, m.open));
+                [f32::from(u8::from(x.metal)), x.clear, 0.0, 0.0].iter().for_each(|v| list.extend(v.to_ne_bytes()));
+                calls.push((x, buf, n * 3, m.open, dot(o, b)));
                 first += n;
             }
         }
@@ -379,30 +397,57 @@ impl Card {
                 ..Default::default()
             });
             p.set_bind_group(0, &self.view.1, &[]);
-            for ghost in [false, true] {
-                p.set_pipeline(if ghost {
-                    &self.pipes.ghost
-                } else if self.clip.is_some() {
+            let extra = extra.as_ref();
+            let strokes = |p: &mut RenderPass| {
+                p.set_pipeline(&self.pipes.line);
+                p.set_bind_group(1, &self.none, &[]);
+                for (buf, n) in extra.into_iter().chain(&self.lines) {
+                    p.set_vertex_buffer(0, buf.slice(..));
+                    p.draw(0..6, 0..*n);
+                }
+            };
+            let body = |p: &mut RenderPass, i: usize| {
+                let (x, buf, n, ..) = &calls[i];
+                p.set_bind_group(1, x.marks.as_ref().map_or(&self.none, |m| &m.0), &[]);
+                p.set_vertex_buffer(0, buf.slice(..));
+                p.set_vertex_buffer(1, list.slice(i as u64 * 64..(i as u64 + 1) * 64));
+                p.draw(0..*n, 0..1);
+            };
+            let cut = self.clip.is_some();
+            for (i, x) in calls.iter().enumerate().filter(|c| !c.1.0.ghost && c.1.0.clear <= 0.0) {
+                p.set_pipeline(if cut {
                     &self.pipes.cut
+                } else if x.3 {
+                    &self.pipes.both
                 } else {
                     &self.pipes.whole
                 });
-                for (i, (x, buf, n, open)) in calls.iter().enumerate().filter(|c| c.1.0.ghost == ghost) {
-                    if !ghost && self.clip.is_none() {
-                        p.set_pipeline(if *open { &self.pipes.both } else { &self.pipes.whole });
-                    }
-                    p.set_bind_group(1, x.marks.as_ref().map_or(&self.none, |m| &m.0), &[]);
-                    p.set_vertex_buffer(0, buf.slice(..));
-                    p.set_vertex_buffer(1, list.slice(i as u64 * 48..(i as u64 + 1) * 48));
-                    p.draw(0..*n, 0..1);
+                body(&mut p, i);
+            }
+            // Glas von hinten nach vorn. Kanten dahinter scheinen hindurch, davor stehen sie voll im Bild.
+            let mut glass: Vec<Vec<usize>> = vec![];
+            for (i, x) in calls.iter().enumerate().filter(|c| !c.1.0.ghost && c.1.0.clear > 0.0) {
+                match glass.last_mut().filter(|g| std::ptr::eq(calls[g[0]].0, x.0)) {
+                    Some(g) => g.push(i),
+                    None => glass.push(vec![i]),
                 }
             }
-            p.set_pipeline(&self.pipes.line);
-            p.set_bind_group(1, &self.none, &[]);
-            for (buf, n) in extra.iter().chain(&self.lines) {
-                p.set_vertex_buffer(0, buf.slice(..));
-                p.draw(0..6, 0..*n);
+            if !glass.is_empty() {
+                strokes(&mut p);
+                glass.sort_by(|a, b| calls[a[0]].4.total_cmp(&calls[b[0]].4));
             }
+            for g in &glass {
+                let open = calls[g[0]].3;
+                let kind = if cut { 2 } else { usize::from(open) };
+                let steps = [(!cut && !open).then_some(&self.pipes.inside), Some(&self.pipes.veil[kind]), Some(&self.pipes.glass[kind])];
+                for pipe in steps.into_iter().flatten() {
+                    p.set_pipeline(pipe);
+                    g.iter().for_each(|i| body(&mut p, *i));
+                }
+            }
+            p.set_pipeline(&self.pipes.ghost);
+            (0..calls.len()).filter(|i| calls[*i].0.ghost).for_each(|i| body(&mut p, i));
+            strokes(&mut p);
         }
         self.r.queue.submit([e.finish()]);
     }

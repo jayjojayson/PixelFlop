@@ -205,7 +205,8 @@ extras! {
     PicsOutput, false, "Fotos mit Vorgabe ausgeben …", "Output Photos with Preset…";
     PicsCollect, false, "Zur Sammlung hinzufügen …", "Add to Collection…";
     PicsCopy, false, "Entwicklung kopieren", "Copy Develop Settings";
-    PicsPaste, false, "Entwicklung übertragen …", "Transfer Develop Settings…";
+    PicsPut, false, "Entwicklung einfügen", "Paste Develop Settings";
+    PicsPaste, false, "Entwicklung mit Auswahl einfügen …", "Paste Selected Develop Settings…";
     PicsReset, false, "Entwicklung zurücksetzen", "Reset Develop Settings";
     PicsBest, false, "Bestes jeder Serie markieren", "Select Best of Each Series";
     PicsHdr, false, "HDR aus Belichtungsreihe", "HDR from Bracket";
@@ -257,7 +258,7 @@ impl Extra {
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -368,7 +369,7 @@ impl App {
         match x {
             Extra::NewModel => self.cad_new(),
             Extra::Photos => self.photos_on(true),
-            Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Output => self.pics_cmd(x),
+            Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Output => self.pics_cmd(x),
             Extra::Pane(i) => {
                 if let Some(x) = crate::dock::Pane::ALL.get(i) {
                     self.toggle_pane(*x);

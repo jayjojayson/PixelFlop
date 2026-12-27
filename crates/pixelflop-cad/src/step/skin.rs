@@ -36,6 +36,40 @@ impl Skin {
             s => s,
         }
     }
+    /// Wie `net`, aber nur mit passenden Zahlen.
+    pub fn checked(deg: [usize; 2], k: [Vec<f64>; 2], n: [usize; 2], p: Vec<V3>, w: Vec<f64>) -> Option<Skin> {
+        let ok = (0..2).all(|d| deg[d] > 0 && n[d] > deg[d] && k[d].len() == n[d] + deg[d] + 1 && k[d].is_sorted() && k[d][n[d]] > k[d][deg[d]]) && p.len() == n[0] * n[1] && w.len() == p.len() && w.iter().all(|w| *w > 0.0);
+        ok.then(|| Skin::net(deg, k, n, p, w))
+    }
+    /// Nichts, wenn die Abbildung runde Formen verzerrt.
+    pub fn mapped(&self, m: &Map) -> Option<Skin> {
+        let k = m.uniform();
+        let f = |f: &Frame| Frame { o: m.at(f.o), x: unit(m.dir(f.x)), y: unit(m.dir(f.y)) };
+        Some(match self {
+            Skin::Plane(p) => {
+                let (x, y) = (unit(m.dir(p.x)), m.dir(p.y));
+                Skin::Plane(Frame { o: m.at(p.o), x, y: unit(sub(y, mul(x, dot(x, y)))) })
+            }
+            Skin::Cylinder(a, r) => Skin::Cylinder(f(a), r * k?),
+            Skin::Cone(a, t) => {
+                k?;
+                // Die Spitze bleibt unten, auch wenn gespiegelt wird.
+                let mut g = f(a);
+                if dot(g.n(), m.dir(a.n())) < 0.0 {
+                    g.y = mul(g.y, -1.0);
+                }
+                Skin::Cone(g, *t)
+            }
+            Skin::Sphere(a, r) => Skin::Sphere(f(a), r * k?),
+            Skin::Torus(a, r, s) => Skin::Torus(f(a), r * k?, s * k?),
+            Skin::Pull(c, d) => Skin::Pull(c.mapped(m), m.dir(*d)),
+            Skin::Spin(c, a) => {
+                k?;
+                Skin::Spin(c.mapped(m), f(a))
+            }
+            Skin::Net { deg, k, n, p, w, shut } => Skin::Net { deg: *deg, k: k.clone(), n: *n, p: p.iter().map(|p| m.at(*p)).collect(), w: w.clone(), shut: *shut },
+        })
+    }
     pub fn at(&self, u: f64, v: f64) -> V3 {
         match self {
             Skin::Plane(f) => f.at([u, v]),
@@ -69,6 +103,84 @@ impl Skin {
                 mul(q, 1.0 / sum)
             }
         }
+    }
+    /// Behält die Fläche ihre Außenseite, obwohl die Abbildung spiegelt? Flächen mit eigener Achse tun das, alle anderen wenden sich mit.
+    pub fn keeps(&self, m: &Map) -> bool {
+        m.det() < 0.0 && matches!(self, Skin::Cylinder(..) | Skin::Cone(..) | Skin::Sphere(..) | Skin::Torus(..))
+    }
+    /// Erkennt Ebenen, Zylinder, Kegel, Kugeln und Ringe, die als Netz, gezogene oder gedrehte Kurve beschrieben sind.
+    /// Zeigt die einfache Form zur anderen Seite, wechselt `turned`.
+    pub fn simple(self, turned: &mut bool) -> Skin {
+        let r = match &self {
+            Skin::Net { .. } => self.range(),
+            Skin::Pull(c, _) | Skin::Spin(c, _) => {
+                let r = if let Curve::Line { .. } = c { [0.0, 1.0] } else { c.range().0 };
+                if let Skin::Pull(..) = self { [r, [0.0, 1.0]] } else { [[0.3, 2.4], r] }
+            }
+            _ => return self,
+        };
+        // Stellen im Inneren, Pole und Nähte bleiben außen vor.
+        let go = |d: usize, t: f64| r[d][0] + (r[d][1] - r[d][0]) * t;
+        let mut l: Vec<(V3, V3)> = vec![];
+        for i in 0..7 {
+            for j in 0..7 {
+                let (s, t) = (0.03 + 0.94 * f64::from(i) / 6.0, 0.03 + 0.94 * f64::from(j) / 6.0);
+                let at = |s: f64, t: f64| self.at(go(0, s), go(1, t));
+                let e = 1e-4;
+                let n = cross(sub(at(s + e, t), at(s - e, t)), sub(at(s, t + e), at(s, t - e)));
+                if len(n) > 0.0 {
+                    l.push((at(s, t), unit(n)));
+                }
+            }
+        }
+        let size = len(Bounds::of(l.iter().map(|p| p.0)).size());
+        if l.len() < 40 || size < 1e-9 {
+            return self;
+        }
+        let (p, n) = l[0];
+        let far = l.iter().max_by(|a, b| dist(a.1, n).total_cmp(&dist(b.1, n))).copied().unwrap_or(l[0]);
+        let mut list: Vec<Skin> = vec![];
+        if dist(far.1, n) < 1e-5 {
+            list.push(Skin::Plane(Frame::on(p, n)));
+        } else {
+            // Kugel: alle Normalen gehen durch die Mitte.
+            let r = dot(sub(far.0, p), sub(far.1, n)) / dot(sub(far.1, n), sub(far.1, n));
+            list.push(Skin::Sphere(Frame { o: mad(p, n, -r), ..Frame::XY }, r.abs()));
+            // Zylinder und Kegel: Alle Normalen haben denselben Winkel zur Achse.
+            let third = l.iter().map(|q| cross(sub(far.1, n), sub(q.1, n))).max_by(|a, b| len(*a).total_cmp(&len(*b))).unwrap_or(n);
+            let a = if len(third) > 1e-6 { unit(third) } else { unit(cross(n, far.1)) };
+            let h = dot(n, a);
+            let flat = |v: V3| sub(v, mul(a, dot(v, a)));
+            if h.abs() < 1e-5 {
+                let r = dot(flat(sub(far.0, p)), sub(far.1, n)) / dot(sub(far.1, n), sub(far.1, n));
+                list.push(Skin::Cylinder(Frame::on(mad(p, n, -r), a), r.abs()));
+            } else if h.abs() < 0.9999 {
+                // Die Spitze liegt auf allen Berührebenen.
+                let q = l.iter().max_by(|x, y| dot(cross(n, far.1), x.1).abs().total_cmp(&dot(cross(n, far.1), y.1).abs())).copied().unwrap_or(far);
+                let det = dot(n, cross(far.1, q.1));
+                if det.abs() > 1e-6 {
+                    let s = add(add(mul(cross(far.1, q.1), dot(p, n)), mul(cross(q.1, n), dot(far.0, far.1))), mul(cross(n, far.1), dot(q.0, q.1)));
+                    let o = mul(s, 1.0 / det);
+                    let a = if dot(sub(p, o), a) < 0.0 { mul(a, -1.0) } else { a };
+                    list.push(Skin::Cone(Frame::on(o, a), h.abs() / (1.0 - h * h).sqrt()));
+                }
+            }
+            if let Skin::Spin(Curve::Round { c, x, y }, f) = &self {
+                let (r, q) = (len(*x), f.to2(*c));
+                if (len(*y) - r).abs() < 1e-6 * r && dot(cross(*x, *y), f.n()).abs() < 1e-6 * r * r && len2(q) > r {
+                    let (e, o) = (unit(sub(f.at(q), f.o)), mad(f.o, f.n(), f.height(*c)));
+                    list.push(Skin::Torus(Frame { o, x: e, y: cross(f.n(), e) }, len2(q), r));
+                }
+            }
+        }
+        for s in list {
+            let f = s.surf();
+            if l.iter().all(|q| f.dist(q.0).is_some_and(|d| d.0.abs() < 1e-6 * size)) {
+                *turned ^= f.dist(p).is_some_and(|d| dot(d.1, n) < 0.0);
+                return s;
+            }
+        }
+        self
     }
     pub fn surf(&self) -> Surf {
         match self {

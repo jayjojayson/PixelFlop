@@ -37,7 +37,7 @@
       <key>CFBundleTypeName</key><string>Bild</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Alternate</string>
-      <key>CFBundleTypeExtensions</key><array><string>psd</string><string>psb</string><string>ora</string><string>kra</string><string>xcf</string><string>pdn</string><string>png</string><string>jpg</string><string>jpeg</string><string>jfif</string><string>webp</string><string>tif</string><string>tiff</string><string>bmp</string><string>gif</string><string>ico</string><string>tga</string><string>qoi</string><string>pnm</string><string>pbm</string><string>pgm</string><string>ppm</string><string>hdr</string><string>exr</string><string>dds</string><string>ff</string><string>svg</string></array>
+      <key>CFBundleTypeExtensions</key><array><string>psd</string><string>psb</string><string>ora</string><string>kra</string><string>xcf</string><string>pdn</string><string>png</string><string>jpg</string><string>jpeg</string><string>jfif</string><string>webp</string><string>heic</string><string>heif</string><string>hif</string><string>avif</string><string>tif</string><string>tiff</string><string>bmp</string><string>gif</string><string>ico</string><string>tga</string><string>qoi</string><string>pnm</string><string>pbm</string><string>pgm</string><string>ppm</string><string>hdr</string><string>exr</string><string>dds</string><string>ff</string><string>svg</string></array>
     </dict>
     <dict>
       <key>CFBundleTypeName</key><string>Kamera-Rohdaten</string>

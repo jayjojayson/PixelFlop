@@ -161,6 +161,10 @@ impl App {
     }
     fn sync_menu(&mut self, ui: &mut Ui, busy: bool) {
         let (mut items, picks) = self.record_menus(ui);
+        if self.at_start() && items.len() > 2 {
+            // Zum Öffnen und für Hilfe reichen das erste und das letzte Menü.
+            items.drain(1..items.len() - 1);
+        }
         if busy {
             fn off(v: &mut [Item]) {
                 for i in v {

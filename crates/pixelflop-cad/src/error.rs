@@ -75,6 +75,8 @@ errors! {
     Count = "Diese Anzahl ist nicht möglich.", "This count is not possible.";
     Damaged = "Die Datei ist beschädigt oder unvollständig.", "The file is damaged or incomplete.";
     Newer = "Die Datei stammt aus einer neueren Version von PixelFlop.", "This file was made with a newer version of PixelFlop.";
+    NoWall = "Dort steht keine senkrechte Wand.", "There is no upright wall there.";
+    NoCloud = "Aus diesen Punkten ergibt sich keine Oberfläche. Eine gröbere Feinheit wählen.", "These points do not form a surface. Choose a coarser detail.";
     NoRoom = "An der Schnittfläche ist kein Platz für die Verbinder. Durchmesser oder Tiefe verkleinern.", "There is no room for the connectors on the cut face. Reduce the diameter or the depth.";
     OpenRib = "Die Linie führt nicht bis an den Körper. Andere Seite wählen oder die Linie anders legen.", "The line does not lead to the body. Choose the other side or draw the line differently.";
     OpenLoop = "Die Gelenke lassen sich so nicht schließen.", "The joints cannot be closed this way.";

@@ -36,6 +36,13 @@ pub enum Curve {
     Spline { deg: usize, k: Vec<f64>, p: Vec<V3>, w: Vec<f64> },
 }
 impl Curve {
+    pub fn mapped(&self, m: &Map) -> Curve {
+        match self {
+            Curve::Line { o, d } => Curve::Line { o: m.at(*o), d: m.dir(*d) },
+            Curve::Round { c, x, y } => Curve::Round { c: m.at(*c), x: m.dir(*x), y: m.dir(*y) },
+            Curve::Spline { deg, k, p, w } => Curve::Spline { deg: *deg, k: k.clone(), p: p.iter().map(|p| m.at(*p)).collect(), w: w.clone() },
+        }
+    }
     pub fn at(&self, t: f64) -> V3 {
         match self {
             Curve::Line { o, d } => mad(*o, *d, t),

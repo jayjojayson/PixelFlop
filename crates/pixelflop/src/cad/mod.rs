@@ -406,6 +406,12 @@ impl CadDoc {
         let st = if self.flat() { self.design.state() } else { self.world.state.clone() };
         st.bodies.iter().filter(|b| if only.is_empty() { !self.hidden(b.id) } else { only.contains(&b.id) }).map(|b| cad_io::Part { name: self.body_name(b.id), solid: b.solid.clone(), color: self.color(b.id) }).collect()
     }
+    /// Bauteile und Gelenke für Roboter-Simulationen.
+    pub fn robot(&self) -> Result<pixelflop_cad::robot::Robot, Error> {
+        let st = self.design.state();
+        let look = |b: BodyId| (self.body_name(b), self.color(b), self.design.model.look(b).map_or(0, |l| l.material));
+        pixelflop_cad::robot::urdf(&self.design.model, &st, &self.design.vars, &cad_stem(&self.title), &|b| self.hidden(b), &look)
+    }
     /// Bild der Ansicht in fester Größe, ohne Hilfslinien.
     pub fn picture(&self, w: usize, h: usize, cam: &Camera) -> Picture {
         let k = crate::theme::Tokens::of(crate::theme::Theme::Light);
@@ -439,6 +445,8 @@ pub struct Cad {
     pub cur: usize,
     /// Beim nächsten Zeichnen aufklappen: 0 Eigenschaften, 1 Parameter.
     pub unfold: Option<usize>,
+    /// Gewählter Reiter der Werkzeugleiste
+    pub tab: usize,
     /// Flächen der schwebenden Boxen über der Ansicht.
     pub cards: Vec<eframe::egui::Rect>,
     /// Zeichnet die Ansicht auf der Grafikkarte, wenn sie dafür taugt.
@@ -501,7 +509,7 @@ impl App {
         }
         let p = p.clone();
         self.spawn(&format!("{} {}", t("Öffne", "Opening"), file_name(&p)), move || {
-            let r = std::fs::read(&p).map_err(|e| Error::File(e.to_string())).and_then(|b| if ext == cad_io::EXT { cad_io::load_all(&b).map(|m| (m.0, m.1, false)) } else { mesh_model(&b, &ext).map(|m| (m.0, vec![], m.1)) });
+            let r = std::fs::read(&p).map_err(|e| Error::File(e.to_string())).and_then(|b| if ext == cad_io::EXT { cad_io::load_all(&b).map(|m| (m.0, m.1, false)) } else { mesh_file(&b, &ext, &p).map(|m| (m.0, vec![], m.1)) });
             Box::new(move |a: &mut App| match r {
                 Ok((m, past, fixed)) => {
                     let own = ext == cad_io::EXT;
@@ -746,7 +754,7 @@ impl App {
             self.cad_similar(c);
             return;
         }
-        if c.paper() || c == CadCmd::Drawing || matches!((&d.mode, c), (Mode::Sheet(_), CadCmd::Fit)) {
+        if c.paper() || matches!(c, CadCmd::Drawing | CadCmd::FloorPlan) || matches!((&d.mode, c), (Mode::Sheet(_), CadCmd::Fit)) {
             self.paper_run(c);
             return;
         }
@@ -837,13 +845,14 @@ impl App {
                     self.toast(s.join("\n"));
                 }
             }
-            CadCmd::ImportMesh | CadCmd::ImportLines | CadCmd::Canvas | CadCmd::Relief => self.cad_import(c),
+            CadCmd::ImportMesh | CadCmd::ImportCloud | CadCmd::ImportBoard | CadCmd::ImportLines | CadCmd::Canvas | CadCmd::Relief => self.cad_import(c),
             CadCmd::ExportStl => self.cad_export("stl", "STL"),
             CadCmd::Export3mf => self.cad_export("3mf", "3MF"),
             CadCmd::ExportObj => self.cad_export("obj", "OBJ"),
             CadCmd::ExportStep => self.cad_export("step", "STEP"),
             CadCmd::ExportPly => self.cad_export("ply", "PLY"),
             CadCmd::ExportSketch => self.cad_export_sketch(),
+            CadCmd::ExportRobot => self.cad_export_robot(),
             CadCmd::ToImage => {
                 let (w, h) = (1920, 1280);
                 let p = d.picture(w, h, &d.cam);
@@ -914,9 +923,11 @@ impl App {
     }
 
     fn cad_import(&mut self, c: CadCmd) {
-        let mesh = c == CadCmd::ImportMesh;
+        let mesh = matches!(c, CadCmd::ImportMesh | CadCmd::ImportCloud | CadCmd::ImportBoard);
         let (title, ext): (&str, &[&str]) = match c {
             CadCmd::ImportMesh => (t("Körper einlesen", "Import Bodies"), &cad_io::IN),
+            CadCmd::ImportCloud => (c.name(), &["ply", "pcd", "xyz", "pts", "asc"]),
+            CadCmd::ImportBoard => (c.name(), &["kicad_pcb", "emn"]),
             CadCmd::ImportLines => (t("Zeichnung einlesen", "Import Drawing"), &["svg", "dxf"]),
             _ => (t("Bild wählen", "Choose Image"), io::OPEN_EXT),
         };
@@ -936,7 +947,7 @@ impl App {
         let r = std::fs::read(&p).map_err(|e| Error::File(e.to_string())).and_then(|b| {
             if mesh {
                 let mut m = d.design.model.clone();
-                let fixed = cad_io::import(&mut m, &b, &ext)?;
+                let fixed = import(&mut m, &b, &ext, &p)?;
                 d.design.edit(t("Körper einlesen", "Import Bodies"), |x| *x = m);
                 Ok(fixed)
             } else {
@@ -951,6 +962,11 @@ impl App {
                     self.toast(mended(&ext));
                 }
                 self.cad_run(CadCmd::Fit);
+                // Bei Punktwolken entscheiden die Angaben über das Ergebnis.
+                let cloud = self.m().and_then(|d| d.design.model.steps.iter().rfind(|s| matches!(s.kind, Kind::Cloud { .. })).map(|s| s.id));
+                if let Some(id) = cloud.filter(|_| mesh && self.m().is_some_and(|d| d.design.model.steps.last().is_some_and(|s| Some(s.id) == cloud))) {
+                    self.form_edit(id);
+                }
             }
             Err(e) => self.cad_fail(&e),
         }
@@ -993,6 +1009,24 @@ impl App {
             })
         });
     }
+    /// Sichert Bauteile und Gelenke für Roboter-Simulationen als ZIP.
+    fn cad_export_robot(&mut self) {
+        let Some(d) = self.m() else { return };
+        let r = match d.robot() {
+            Ok(r) => r,
+            Err(e) => return self.cad_fail(&e),
+        };
+        let Some(p) = self.picker().set_title(CadCmd::ExportRobot.name()).add_filter("ZIP", &["zip"]).set_file_name(format!("{}.zip", cad_stem(&d.title))).save_file() else { return };
+        let p = with_ext(p, "zip");
+        if let Err(e) = write_atomic(&p, &r.data) {
+            return self.error(msg(e.message(de())));
+        }
+        let mut s = format!("{} {}\n{} {}, {} {}", t("Exportiert:", "Exported:"), file_name(&p), t("Bauteile:", "Components:"), r.links, t("Gelenke:", "Joints:"), r.joints);
+        if r.loops > 0 {
+            s += &format!("\n{} {}", t("Weggelassen, weil URDF keine geschlossenen Ketten kennt:", "Left out because URDF has no closed chains:"), r.loops);
+        }
+        self.toast(s);
+    }
     fn cad_export_sketch(&mut self) {
         let Some(d) = self.m() else { return };
         let st = d.design.state();
@@ -1034,14 +1068,32 @@ pub fn backup(m: &Model, past: &[pixelflop_cad::extra::Version], b: &Backup, fil
     write_atomic(file, &data)?;
     write_atomic(info, &serde_json::to_vec(b).unwrap_or_default())
 }
-fn mesh_model(b: &[u8], ext: &str) -> Result<(Model, bool), Error> {
+/// Liest Körper in ein Modell. Zu einer Leiterplatte im IDF-Format gehört eine zweite Datei mit den Bauteilen.
+fn import(m: &mut Model, b: &[u8], ext: &str, p: &std::path::Path) -> Result<bool, Error> {
+    if ext != "emn" {
+        let r = cad_io::import(m, b, ext)?;
+        if ext == "kicad_pcb" {
+            name_board(m);
+        }
+        return Ok(r);
+    }
+    let parts = ["emp", "EMP"].iter().find_map(|e| std::fs::read(p.with_extension(e)).ok());
+    let r = cad_io::board(m, pixelflop_cad::ecad::idf(b, parts.as_deref())?)?;
+    name_board(m);
+    Ok(r)
+}
+/// Platinen ohne Titel heißen wenigstens „Leiterplatte“.
+fn name_board(m: &mut Model) {
+    m.looks.iter_mut().filter(|l| l.name.is_empty() && l.material == pixelflop_cad::ecad::MATERIAL).for_each(|l| l.name = CadCmd::ImportBoard.name().into());
+}
+fn mesh_file(b: &[u8], ext: &str, p: &std::path::Path) -> Result<(Model, bool), Error> {
     let mut m = Model::default();
-    let fixed = cad_io::import(&mut m, b, ext)?;
+    let fixed = import(&mut m, b, ext, p)?;
     Ok((m, fixed))
 }
 /// Hinweis nach dem Einlesen einer Datei, die nicht ganz sauber war.
 fn mended(ext: &str) -> &'static str {
-    if matches!(ext, "step" | "stp") { t("Einige Flächen ließen sich nur annähern.", "Some faces could only be approximated.") } else { t("Das Netz hatte Lücken. Sie wurden geschlossen.", "The mesh had gaps. They were closed.") }
+    if matches!(ext, "step" | "stp" | "iges" | "igs" | "brep" | "brp" | "fcstd") { t("Einige Flächen ließen sich nur annähern.", "Some faces could only be approximated.") } else { t("Das Netz hatte Lücken. Sie wurden geschlossen.", "The mesh had gaps. They were closed.") }
 }
 fn stem_any(p: &std::path::Path) -> String {
     p.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned())
@@ -1063,6 +1115,18 @@ pub fn clashes(d: &CadDoc) -> Vec<(BodyId, BodyId, f64)> {
         }
     }
     v
+}
+/// Gewicht in der passenden Einheit.
+pub fn weight(g: f64) -> String {
+    match g {
+        ..1e4 => format!("{} g", num(g)),
+        1e4..1e7 => format!("{} kg", num(g / 1e3)),
+        _ => format!("{} t", num(g / 1e6)),
+    }
+}
+/// Rauminhalt aus mm³ in der passenden Einheit.
+pub fn space(v: f64) -> String {
+    if v < 1e9 { format!("{} cm³", num(v / 1e3)) } else { format!("{} m³", num(v / 1e9)) }
 }
 /// Masse in Gramm.
 pub fn grams(volume: f64, material: usize) -> f64 {

@@ -164,6 +164,7 @@ pub fn facts(d: &CadDoc, id: u32) -> Facts {
         parts: list.into_iter().map(|l| Item { name: l.name, count: l.count, material: l.material, grams: l.weight, bodies: l.at.into_iter().flatten().collect() }).collect(),
         words: page::WORDS.iter().map(|w| loc(if de() { w.0 } else { w.1 }).to_string()).collect(),
         comma: de(),
+        signs: d.design.state().signs.clone(),
     }
 }
 /// Heutiges Datum, im Deutschen mit Punkten.
@@ -193,6 +194,27 @@ pub fn sheet_new(d: &mut CadDoc, setup: &Setup, scale: Option<f64>) -> u32 {
         id
     });
     d.paper_touch();
+    id
+}
+/// Neues Blatt mit einem Grundriss, in 1 m Höhe geschnitten.
+pub fn sheet_floor(d: &mut CadDoc, setup: &Setup) -> u32 {
+    let mut b = math::Bounds::default();
+    d.bodies().iter().for_each(|x| b.join(&x.1.bounds()));
+    let mut setup = setup.clone();
+    setup.fields.date = today();
+    let name = CadCmd::FloorPlan.name().to_string();
+    let id = d.design.edit(CadCmd::FloorPlan.name(), |m| {
+        let id = m.id();
+        let v = m.id();
+        let views = vec![page::floor(&mut setup, &b, (b.size()[2] * 0.45).min(1000.0), v)];
+        m.sheets.push(Sheet { id, name, setup, center: b.center(), views, marks: vec![], table: false });
+        id
+    });
+    d.paper_touch();
+    if let Some(s) = d.design.model.sheets.iter().find(|s| s.id == id).cloned() {
+        let shown = show_all(d, &s);
+        auto_marks(d, id, None, &[Auto::Size], &shown);
+    }
     id
 }
 /// Neues Blatt mit allen Maßen, die von selbst entstehen.
@@ -269,7 +291,7 @@ impl CadDoc {
         self.rev += 1;
         self.dirty = *self.settled() != self.saved;
     }
-    fn sheet(&self) -> Option<&Sheet> {
+    pub fn sheet(&self) -> Option<&Sheet> {
         let Mode::Sheet(e) = &self.mode else { return None };
         self.design.model.sheets.iter().find(|s| s.id == e.id)
     }
@@ -648,12 +670,13 @@ impl App {
             }
             d.ground();
             let id = match d.design.model.sheets.last() {
-                Some(s) if c != CadCmd::SheetNew => s.id,
+                Some(s) if !matches!(c, CadCmd::SheetNew | CadCmd::FloorPlan) => s.id,
+                _ if c == CadCmd::FloorPlan => sheet_floor(d, &setup),
                 _ => sheet_new(d, &setup, None),
             };
             d.mode = Mode::Sheet(Box::new(SheetEdit::new(id)));
             d.rev += 1;
-            if matches!(c, CadCmd::Drawing | CadCmd::SheetNew) {
+            if matches!(c, CadCmd::Drawing | CadCmd::SheetNew | CadCmd::FloorPlan) {
                 return;
             }
         }
@@ -666,10 +689,10 @@ impl App {
         match c {
             CadCmd::Drawing => self.cad_rest(),
             CadCmd::Fit => e.zoom = 0.0,
-            CadCmd::SheetNew => {
+            CadCmd::SheetNew | CadCmd::FloorPlan => {
                 let mut x = setup.unwrap_or_default();
                 (x.fields.title, x.fields.number) = Default::default();
-                let id = sheet_new(d, &x, None);
+                let id = if c == CadCmd::FloorPlan { sheet_floor(d, &x) } else { sheet_new(d, &x, None) };
                 d.mode = Mode::Sheet(Box::new(SheetEdit::new(id)));
             }
             CadCmd::SheetTable => self.sheet_edit(CadCmd::SheetTable.name(), |s| s.table = !s.table),
@@ -962,6 +985,7 @@ impl App {
                         Look::Plain { .. } => CadCmd::ViewBase,
                         Look::Section { .. } => CadCmd::ViewCut,
                         Look::Detail { .. } => CadCmd::ViewZoom,
+                        Look::Plan { .. } => CadCmd::FloorPlan,
                     };
                     if row(ui, icon, &view_name(v), e.sel == Some(Thing::View(v.id)), 16.0) {
                         (e.sel, e.tool) = (Some(Thing::View(v.id)), None);
@@ -1001,7 +1025,7 @@ impl App {
         let Some(old) = s.view(id) else { return };
         let mut v = old.clone();
         section(ui, &view_name(&v));
-        let named = !matches!(v.look, Look::Plain { .. });
+        let named = !matches!(v.look, Look::Plain { .. } | Look::Plan { .. });
         line(ui, if named { t("Buchstabe", "Letter") } else { t("Beschriftung", "Caption") }, |ui| edit(ui, &mut v.label, 120.0));
         let mut k = v.scale;
         line(ui, t("Maßstab", "Scale"), |ui| scale_ui(ui, "view-scale", &mut k, Some(s.setup.scale)));
@@ -1021,6 +1045,9 @@ impl App {
         }
         if let Look::Section { flip, .. } = &mut v.look {
             ui.checkbox(flip, t("Andere Blickrichtung", "Other viewing direction"));
+        }
+        if let Look::Plan { h } = &mut v.look {
+            line(ui, t("Schnitthöhe", "Cut height"), |ui| _ = ui.add(DragValue::new(h).range(0.1..=1e6).speed(5.0).suffix(" mm").max_decimals(1)));
         }
         if let Look::Detail { r, .. } = &mut v.look {
             line(ui, t("Halbmesser", "Radius"), |ui| _ = ui.add(DragValue::new(r).range(0.01..=1e5).speed(0.1).suffix(" mm").max_decimals(2)));
@@ -1344,7 +1371,8 @@ fn view_name(v: &View) -> String {
     match &v.look {
         Look::Section { .. } => format!("{} {}–{}", t("Schnitt", "Section"), v.label, v.label),
         Look::Detail { .. } => format!("{} {}", t("Einzelheit", "Detail"), v.label),
-        Look::Plain { .. } if !v.label.is_empty() => v.label.clone(),
+        Look::Plain { .. } | Look::Plan { .. } if !v.label.is_empty() => v.label.clone(),
+        Look::Plan { .. } => CadCmd::FloorPlan.name().into(),
         Look::Plain { x, y } => ["front", "back", "left", "right", "top", "bottom", "iso"]
             .into_iter()
             .zip([t("Von vorn", "From the Front"), t("Von hinten", "From the Back"), t("Von links", "From the Left"), t("Von rechts", "From the Right"), t("Von oben", "From Above"), t("Von unten", "From Below"), t("Schräg", "Isometric")])
@@ -1392,6 +1420,7 @@ pub const MARKS: [&str; 8] = ["dimension", "center_line", "note", "roughness", "
 struct NewView {
     direction: Option<String>,
     from: Option<u32>,
+    plan: Option<f64>,
     section: Option<u32>,
     line: Option<Vec<V2>>,
     #[serde(default)]
@@ -1539,6 +1568,8 @@ pub fn sheet_change(d: &mut CadDoc, id: u32, e: Edits) -> Res<()> {
         } else if let Some(of) = n.from {
             let to = sub2(n.at, s.place(is(&s, of)?));
             (v.look, v.tie) = page::derive(&s, of, to).ok_or("No view can be projected from this one.")?;
+        } else if let Some(h) = n.plan {
+            v.look = Look::Plan { h };
         } else if let Some(of) = n.section {
             let line = n.line.filter(|l| l.len() > 1 && l.windows(2).all(|w| math::dist2(w[0], w[1]) > 1e-6)).ok_or("A section needs a line with two or more points in the source view.")?;
             let u = math::unit2(sub2(line[1], line[0]));
@@ -1551,7 +1582,7 @@ pub fn sheet_change(d: &mut CadDoc, id: u32, e: Edits) -> Res<()> {
             let at = inner(&s, of, at);
             (v.look, v.label, v.scale) = (Look::Detail { of, at, r }, s.letter(), Some(SCALES.iter().rev().copied().find(|x| *x >= k * 1.99).unwrap_or(k * 2.0)));
         } else {
-            return Err("A new view needs direction, from, section or detail.".into());
+            return Err("A new view needs direction, from, plan, section or detail.".into());
         }
         if let Some(k) = &n.scale {
             v.scale = Some(scale_in(k)?);
@@ -1636,7 +1667,7 @@ pub fn sheet_json(d: &CadDoc, id: u32) -> Res<Value> {
             match &v.look {
                 Look::Section { of, line, .. } => o["shows"]["section"]["line"] = line.iter().map(|p| json!(from(*of, *p))).collect(),
                 Look::Detail { of, at, .. } => o["shows"]["detail"]["at"] = json!(from(*of, *at)),
-                Look::Plain { .. } => {}
+                Look::Plain { .. } | Look::Plan { .. } => {}
             }
             if let Some(x) = shown.get(&v.id) {
                 (o["min"], o["max"]) = (json!(from(v.id, x.lo)), json!(from(v.id, x.hi)));

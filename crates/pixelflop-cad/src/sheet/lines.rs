@@ -17,6 +17,13 @@ pub enum Src {
     Edge(BodyId, usize),
     Face(BodyId, u32),
 }
+impl Src {
+    pub fn body(self) -> BodyId {
+        match self {
+            Src::Edge(b, _) | Src::Face(b, _) => b,
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Sort {
     Seen,

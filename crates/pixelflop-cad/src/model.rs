@@ -4,6 +4,7 @@ use crate::Error;
 use crate::blend::{Cut, blend};
 use crate::faces;
 use crate::frame::{self, Member, Profile};
+use crate::house::{self, Sign};
 use crate::gears::{self, Belt, Gear, GearKind};
 use crate::joints::{self, Boss, Cell, Snap, Wrap};
 use crate::scan;
@@ -798,6 +799,51 @@ pub enum Kind {
         #[serde(default = "zero")]
         fine: Num,
     },
+    /// Körper aus einer Punktwolke.
+    Cloud {
+        blob: u32,
+        /// Maßstab, etwa 1000 für Wolken in Metern.
+        #[serde(default = "one")]
+        k: Num,
+        /// Feinheit in mm.
+        edge: Num,
+        /// Größte Abweichung beim Verringern der Dreiecke.
+        #[serde(default = "zero")]
+        tol: Num,
+        /// Größte Abweichung, bis zu der Flächen als eben oder rund gelten.
+        #[serde(default = "zero")]
+        smooth: Num,
+    },
+    /// Wände entlang der Linien einer Skizze.
+    Wall {
+        sketch: u32,
+        #[serde(default)]
+        curves: Vec<Id>,
+        t: Num,
+        h: Num,
+        /// -1 links der Linie, 0 mittig, 1 rechts.
+        #[serde(default)]
+        side: i8,
+    },
+    /// Tür, Fenster oder Durchbruch in einer Wand.
+    Opening {
+        spots: Spots,
+        #[serde(default)]
+        fit: crate::house::Fit,
+        w: Num,
+        h: Num,
+        /// Höhe der Unterkante über dem Fuß der Wand.
+        #[serde(default = "zero")]
+        sill: Num,
+        #[serde(default = "one")]
+        panes: Num,
+        #[serde(default)]
+        left: bool,
+        #[serde(default)]
+        away: bool,
+        #[serde(default = "zero")]
+        open: Num,
+    },
     /// Körper aus einer anderen Datei; der letzte Inhalt liegt im Modell.
     Link {
         file: String,
@@ -818,7 +864,7 @@ pub enum Keep {
 }
 impl Kind {
     /// Kennung, deutscher und englischer Name.
-    pub const NAMES: [(&'static str, &'static str, &'static str); 73] = [
+    pub const NAMES: [(&'static str, &'static str, &'static str); 76] = [
         ("sketch", "Skizze", "Sketch"),
         ("extrude", "Extrusion", "Extrusion"),
         ("revolve", "Drehkörper", "Revolved body"),
@@ -892,6 +938,9 @@ impl Kind {
         ("trim", "Gestutzt", "Trimmed"),
         ("cage", "Freie Form", "Free form"),
         ("clay", "Mit Ton modelliert", "Sculpted"),
+        ("cloud", "Punktwolke", "Point cloud"),
+        ("wall", "Wände", "Walls"),
+        ("opening", "Wandöffnung", "Wall opening"),
     ];
     pub fn index(&self) -> usize {
         match self {
@@ -968,6 +1017,9 @@ impl Kind {
             Kind::Trim { .. } => 70,
             Kind::Cage { .. } => 71,
             Kind::Clay { .. } => 72,
+            Kind::Cloud { .. } => 73,
+            Kind::Wall { .. } => 74,
+            Kind::Opening { .. } => 75,
         }
     }
 }
@@ -1004,13 +1056,49 @@ pub struct Look {
     pub gloss: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metal: Option<bool>,
-    #[serde(default, skip_serializing_if = "plain")]
-    pub clear: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<crate::skin::Skin>,
 }
+impl Look {
+    /// Gibt dem Körper einen Werkstoff samt dessen Aussehen. Eine gewählte Farbe bleibt, wo es den Werkstoff in jeder Farbe gibt.
+    pub fn dress(&mut self, material: usize) {
+        let had = self.wears().is_some();
+        self.material = material;
+        (self.gloss, self.metal, self.clear) = (None, None, None);
+        if self.wears().is_some() || had {
+            (self.color, self.skin) = (None, None);
+        }
+        if MATERIALS.get(material).is_some_and(|m| m.0 == "Holz") {
+            self.skin = Some(crate::skin::Skin { grain: crate::skin::Grain::Wood, size: 60.0 });
+        }
+        if MATERIALS.get(material).is_some_and(|m| m.0 == "Beton") {
+            self.skin = Some(crate::skin::Skin { grain: crate::skin::Grain::Concrete, size: 200.0 });
+        }
+    }
+    /// Eigene Farbe des Werkstoffs, falls er eine hat.
+    pub fn wears(&self) -> Option<[u8; 3]> {
+        Some(match self.material {
+            5 => [232, 229, 218],
+            6 => [214, 232, 246],
+            7 => [240, 196, 120],
+            8 => [203, 207, 212],
+            9 => [142, 148, 156],
+            10 => [218, 180, 92],
+            11 => [212, 126, 86],
+            12 => [170, 163, 156],
+            13 => [190, 142, 92],
+            14 => [206, 228, 226],
+            15 => [224, 214, 200],
+            16 => [172, 172, 168],
+            17 => [38, 112, 72],
+            _ => return None,
+        })
+    }
+}
 /// Werkstoffe mit Dichte in g/cm³ (deutsch, englisch).
-pub const MATERIALS: [(&str, &str, f64); 14] = [
+pub const MATERIALS: [(&str, &str, f64); 18] = [
     ("PLA", "PLA", 1.24),
     ("PETG", "PETG", 1.27),
     ("ABS", "ABS", 1.04),
@@ -1025,6 +1113,10 @@ pub const MATERIALS: [(&str, &str, f64); 14] = [
     ("Kupfer", "Copper", 8.96),
     ("Titan", "Titanium", 4.43),
     ("Holz", "Wood", 0.7),
+    ("Glas", "Glass", 2.5),
+    ("Mauerwerk", "Masonry", 1.6),
+    ("Beton", "Concrete", 2.4),
+    ("Leiterplatte", "Circuit board", 1.85),
 ];
 
 /// Größere Daten, die ein Schritt braucht.
@@ -1033,12 +1125,14 @@ pub enum Blob {
     Mesh(Arc<Solid>),
     /// Breite, Höhe, RGBA.
     Image(usize, usize, Arc<Vec<u8>>),
+    Cloud(Arc<crate::cloud::Cloud>),
 }
 impl PartialEq for Blob {
     fn eq(&self, o: &Self) -> bool {
         match (self, o) {
             (Blob::Mesh(a), Blob::Mesh(b)) => Arc::ptr_eq(a, b),
             (Blob::Image(_, _, a), Blob::Image(_, _, b)) => Arc::ptr_eq(a, b),
+            (Blob::Cloud(a), Blob::Cloud(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -1091,7 +1185,7 @@ impl Model {
             .steps
             .iter()
             .flat_map(|s| match &s.kind {
-                Kind::Mesh { blob } | Kind::Relief { blob, .. } | Kind::Canvas { blob, .. } => vec![*blob],
+                Kind::Mesh { blob } | Kind::Cloud { blob, .. } | Kind::Relief { blob, .. } | Kind::Canvas { blob, .. } => vec![*blob],
                 Kind::Link { blobs, .. } => blobs.clone(),
                 _ => vec![],
             })
@@ -1116,11 +1210,33 @@ impl Model {
         id
     }
     pub fn look(&self, b: BodyId) -> Option<&Look> {
-        self.looks.iter().find(|l| l.body == b)
+        self.looks.iter().find(|l| l.body == b).or_else(|| self.usual(b))
+    }
+    /// Aussehen, das ein Körper von sich aus mitbringt.
+    fn usual(&self, b: BodyId) -> Option<&'static Look> {
+        use crate::house::{FIRST, Fit, PER};
+        static ALL: std::sync::OnceLock<[Look; 4]> = std::sync::OnceLock::new();
+        let i = match self.step(b.0)?.kind {
+            Kind::Wall { .. } => 0,
+            Kind::Opening { fit, .. } if b.1 >= FIRST => match (fit, (b.1 - FIRST) % PER) {
+                (_, 0) => 1,
+                (Fit::Door, _) => 2,
+                _ => 3,
+            },
+            _ => return None,
+        };
+        let made = |material: usize, color: Option<[u8; 3]>| {
+            let mut l = Look::default();
+            l.dress(material);
+            l.color = color;
+            l
+        };
+        Some(&ALL.get_or_init(|| [made(15, None), made(13, Some([236, 234, 228])), made(13, None), made(14, None)])[i])
     }
     pub fn look_mut(&mut self, b: BodyId) -> &mut Look {
         let i = self.looks.iter().position(|l| l.body == b).unwrap_or_else(|| {
-            self.looks.push(Look { body: b, ..Default::default() });
+            let l = self.usual(b).cloned().unwrap_or_default();
+            self.looks.push(Look { body: b, ..l });
             self.looks.len() - 1
         });
         &mut self.looks[i]
@@ -1154,6 +1270,8 @@ pub struct State {
     pub members: BTreeMap<BodyId, Member>,
     /// Nahtmaß, Länge und Zahl der Nähte je Schritt.
     pub welds: BTreeMap<u32, (f64, f64, usize)>,
+    /// Türen und Räume für den Grundriss.
+    pub signs: Vec<crate::house::Sign>,
 }
 
 impl State {
@@ -2068,6 +2186,55 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
         Kind::Mesh { blob } => {
             let Some(Blob::Mesh(s)) = m.blobs.get(blob) else { return Err(Error::Damaged) };
             st.bodies.push(Body { id: BodyId(id, 0), solid: s.clone() });
+            Ok(())
+        }
+        Kind::Cloud { blob, k, edge, tol, smooth } => {
+            let Some(Blob::Cloud(c)) = m.blobs.get(blob) else { return Err(Error::Damaged) };
+            let s = c.build(k.get(v)?, edge.get(v)?, tol.get(v)?, smooth.get(v)?, id)?;
+            st.bodies.push(Body { id: BodyId(id, 0), solid: Arc::new(s) });
+            Ok(())
+        }
+        Kind::Wall { sketch: s, curves, t, h, side } => {
+            let s = sketch(st, *s)?;
+            let h = h.get(v)?;
+            let bands = s.sketch.bands(&lines(&s.sketch, curves), t.get(v)?, f64::from(side.signum()))?;
+            let list = bands.iter().enumerate().map(|(i, r)| {
+                let mut p = make::prism(r, &s.frame, [0.0, h], 0.0, id)?;
+                p.faces.iter_mut().for_each(|f| f.name.copy = i as u32);
+                Ok(Arc::new(p))
+            }).collect::<Result<Vec<_>, Error>>()?;
+            let all = if list.len() == 1 { list[0].clone() } else { Arc::new(unite(&list)?) };
+            let own = BodyId(id, 0);
+            st.signs.extend(house::rooms(&all, &s.frame, h).into_iter().map(|(at, area)| Sign::Room { wall: own, at, area }));
+            // Wände, die sich nicht berühren, bleiben zusammen ein Körper.
+            st.bodies.push(Body { id: own, solid: all });
+            Ok(())
+        }
+        Kind::Opening { spots, fit, w, h, sill, panes, left, away, open } => {
+            let (frame, at) = places(st, spots, v)?;
+            let n = frame.n();
+            if n[2].abs() > 0.02 {
+                return Err(Error::NoWall);
+            }
+            let sill = if *fit == house::Fit::Door { 0.0 } else { sill.get(v)? };
+            let o = house::Opening { fit: *fit, w: w.get(v)?, h: h.get(v)?, panes: panes.get(v)?.round().clamp(0.0, 99.0) as usize, left: *left, away: *away, open: open.get(v)? };
+            for (i, p) in at.iter().enumerate() {
+                let p = frame.at(*p);
+                let near = |s: &Solid| (0..s.faces.len() as u32).map(|f| s.face_dist(f, p)).fold(f64::INFINITY, f64::min) < 0.01;
+                let wall = (0..st.bodies.len()).filter(|b| near(&st.bodies[*b].solid)).find_map(|b| Some((b, house::depth(&st.bodies[b].solid, p, n)?)));
+                let Some((b, t)) = wall else { return Err(Error::NoWall) };
+                let foot = st.bodies[b].solid.bounds().min[2];
+                let f = Frame::on([p[0], p[1], foot + sill], n);
+                let made = o.build(&f, t, id)?;
+                let cut = boolean(&st.bodies[b].solid, &made.cut, Op::Cut)?;
+                if cut.is_empty() {
+                    return Err(Error::AllGone);
+                }
+                st.bodies[b].solid = Arc::new(cut);
+                let own = |k: usize| BodyId(id, house::FIRST + i as u32 * house::PER + k as u32);
+                st.signs.extend(made.doors.into_iter().map(|(k, hinge, along, out, w)| Sign::Door { body: own(k), hinge, along, out, w }));
+                st.bodies.extend(made.parts.into_iter().enumerate().map(|(k, s)| Body { id: own(k), solid: Arc::new(s) }));
+            }
             Ok(())
         }
         Kind::Link { blobs, .. } => {
@@ -3276,7 +3443,12 @@ pub fn uses(k: &Kind) -> Vec<u32> {
         },
         Kind::Axis { def } => axis(def, &mut v),
         Kind::Relief { on, .. } | Kind::Canvas { on, .. } => plane(on, &mut v),
-        Kind::Mesh { .. } | Kind::Link { .. } => {}
+        Kind::Mesh { .. } | Kind::Cloud { .. } | Kind::Link { .. } => {}
+        Kind::Wall { sketch, .. } => v.push(*sketch),
+        Kind::Opening { spots, .. } => match spots {
+            Spots::Sketch { sketch, .. } => v.push(*sketch),
+            Spots::On { plane: p, .. } => plane(p, &mut v),
+        },
     }
     v.retain(|i| *i != 0);
     v.sort_unstable();

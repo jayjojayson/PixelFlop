@@ -306,7 +306,10 @@ fn view(s: &Sheet, v: &View, x: &Shown, f: &Facts, out: &mut Vec<Ink>) {
     let crop = if let Look::Detail { at, r, .. } = v.look { Some((at, r)) } else { None };
     let mut p = Pad { ink: out, of: Owner::View(v.id), h };
     let on = |q: V2| add2(mul2(q, k), d);
-    for l in &x.strokes {
+    let plan = matches!(s.root(v.id).map(|v| &v.look), Some(Look::Plan { .. }));
+    // Im Grundriss steht statt des Türblatts sein Zeichen.
+    let leaf = |b: BodyId| plan && f.signs.iter().any(|s| matches!(s, Sign::Door { body, .. } if *body == b));
+    for l in x.strokes.iter().filter(|l| !leaf(l.src.body())) {
         let pen = match l.sort {
             Sort::Seen => Pen::Seen,
             Sort::Hidden if v.hidden => Pen::Hidden,
@@ -318,7 +321,8 @@ fn view(s: &Sheet, v: &View, x: &Shown, f: &Facts, out: &mut Vec<Ink>) {
             None => p.draw(l.path.mapped(k, d), pen),
         }
     }
-    for (i, loops) in &x.caps {
+    // Rahmen und Scheiben sind im Grundriss zu schmal für eine Schraffur.
+    for (i, loops) in x.caps.iter().filter(|c| !plan || x.state.bodies.get(c.0).is_none_or(|b| b.id.1 < crate::house::FIRST)) {
         // Benachbarte Teile bekommen verschiedene Richtungen und Abstände.
         let step = 2.5 * (1.0 + 0.4 * ((i / 2) % 3) as f64);
         let angle = if i % 2 == 0 { PI / 4.0 } else { -PI / 4.0 };
@@ -332,6 +336,9 @@ fn view(s: &Sheet, v: &View, x: &Shown, f: &Facts, out: &mut Vec<Ink>) {
                 None => p.draw(Path::line(on(a), on(b)), Pen::Hatch),
             }
         }
+    }
+    if plan && crop.is_none() {
+        signs(&mut p, x, f, &on);
     }
     let (mut lo, mut hi) = (on(x.lo), on(x.hi));
     if let Some((c, r)) = crop {
@@ -352,11 +359,32 @@ fn view(s: &Sheet, v: &View, x: &Shown, f: &Facts, out: &mut Vec<Ink>) {
     }
     let own = if (k - s.setup.scale).abs() > 1e-9 { format!(" ({})", scale_name(k)) } else { String::new() };
     let title = match &v.look {
-        Look::Plain { .. } => format!("{}{own}", v.label),
+        Look::Plain { .. } | Look::Plan { .. } => format!("{}{own}", v.label),
         Look::Section { .. } => format!("{} {}–{}{own}", word(f, 18), v.label, v.label),
         Look::Detail { .. } => format!("{} {}{own}", word(f, 19), v.label),
     };
     p.text([(lo[0] + hi[0]) / 2.0, hi[1] + h * 1.2], title.trim(), h * 1.2, 0.0, 0);
+}
+/// Türen als Viertelkreis und Räume mit ihrer Fläche.
+fn signs(p: &mut Pad, x: &Shown, f: &Facts, on: &dyn Fn(V2) -> V2) {
+    let there = |b: BodyId| x.state.bodies.iter().any(|q| q.id == b);
+    let flat = |v: V3| [dot(v, x.frame.x), dot(v, x.frame.y)];
+    for s in &f.signs {
+        match s {
+            Sign::Door { body, hinge, along, out, w } if there(*body) => {
+                let (c, a, b) = (x.frame.to2(*hinge), flat(*along), flat(*out));
+                let arc = (0..=24).map(|i| { let (s, c2) = (PI / 48.0 * f64::from(i)).sin_cos(); on(add2(c, add2(mul2(a, c2 * w), mul2(b, s * w)))) }).collect();
+                p.draw(Path::Poly(arc), Pen::Dim);
+                p.draw(Path::line(on(c), on(add2(c, mul2(b, *w)))), Pen::Seen);
+            }
+            Sign::Room { wall, at, area } if there(*wall) => {
+                let t = format!("{:.2} m²", area / 1e6);
+                let q = on(x.frame.to2(*at));
+                p.text([q[0], q[1] - p.h / 2.0], &if f.comma { t.replace('.', ",") } else { t }, p.h, 0.0, 0);
+            }
+            _ => {}
+        }
+    }
 }
 /// Schnittverlauf mit Pfeilen in Blickrichtung.
 pub(super) fn cut(p: &mut Pad, l: &[V2], flip: bool, name: &str) {
@@ -389,6 +417,21 @@ pub(super) fn cut(p: &mut Pad, l: &[V2], flip: bool, name: &str) {
     }
 }
 
+/// Einzelne Ansicht für einen Grundriss, geschnitten in der Höhe `h` über dem Fuß.
+pub fn floor(setup: &mut Setup, b: &Bounds, h: f64, id: u32) -> View {
+    let size = b.size().map(|v| v.max(1.0));
+    let [a, z] = setup.inner();
+    let low = a[1]
+        + match setup.block {
+            Block::Full => 52.0,
+            Block::Small => 22.0,
+            Block::None => 0.0,
+        };
+    let gap = setup.text * 14.0;
+    setup.scale = SCALES.iter().copied().find(|k| k * size[0] <= z[0] - a[0] - gap && k * size[1] <= z[1] - low - gap).unwrap_or(0.002);
+    let at = [(a[0] + z[0]) / 2.0, (low + z[1]) / 2.0];
+    View { id, look: Look::Plan { h }, at, scale: None, tie: None, hidden: false, soft: false, label: String::new(), only: vec![] }
+}
 /// Wählt Maßstab und Anordnung für ein neues Blatt: Vorderansicht, Draufsicht, Seitenansicht und Schrägbild.
 /// `scale` gibt den Maßstab vor.
 pub fn start(setup: &mut Setup, b: &Bounds, scale: Option<f64>, mut id: impl FnMut() -> u32) -> Vec<View> {
@@ -488,7 +531,7 @@ mod tests {
         let mut s = Sheet { id: 1, name: "Blatt 1".into(), setup, center: all.center(), views, marks: vec![], table: true };
         s.views.push(View { look: Look::Section { of: 3, line: vec![[-36.0, 0.0], [36.0, 0.0]], flip: false }, label: "A".into(), hidden: false, ..view(20, "top", [330.0, 250.0]) });
         s.views.push(View { look: Look::Detail { of: 20, at: [15.0, 0.0], r: 7.0 }, label: "B".into(), scale: Some(5.0), hidden: false, ..view(21, "top", [350.0, 190.0]) });
-        let facts = Facts { title: "Platte".into(), date: "25.12.2026".into(), material: "Aluminium".into(), grams: 45.0, page: [1, 1], parts: vec![Item { name: "Platte".into(), count: 1, material: "Aluminium".into(), grams: 45.0, bodies: vec![BodyId(1, 0)] }], words: WORDS.iter().map(|w| w.0.into()).collect(), comma: true };
+        let facts = Facts { title: "Platte".into(), date: "25.12.2026".into(), material: "Aluminium".into(), grams: 45.0, page: [1, 1], parts: vec![Item { name: "Platte".into(), count: 1, material: "Aluminium".into(), grams: 45.0, bodies: vec![BodyId(1, 0)] }], words: WORDS.iter().map(|w| w.0.into()).collect(), comma: true, ..Default::default() };
         let shown: BTreeMap<u32, Arc<Shown>> = s.views.iter().map(|v| (v.id, Arc::new(s.show(v.id, &b).unwrap()))).collect();
         let mut id = 100;
         for (v, what) in [(2, Auto::Size), (3, Auto::Size), (3, Auto::Middle), (3, Auto::Holes), (20, Auto::Middle), (5, Auto::Balloons)] {

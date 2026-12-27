@@ -127,9 +127,13 @@ pub struct Photos {
     undo: Vec<Undo>,
     redo: Vec<Undo>,
     pub clip: Option<Vec<f32>>,
-    /// Regler wirken auf alle markierten Fotos.
-    pub together: bool,
-    drag: Option<Vec<f32>>,
+    /// Bei mehreren markierten Fotos wirken die Regler nur auf das aktuelle.
+    pub alone: bool,
+    /// Regler verschieben die Werte der markierten Fotos, statt überall denselben zu setzen.
+    pub shift: bool,
+    drag: Option<Drag>,
+    /// Kameradatei, deren Startwerte die Regler brauchen.
+    need: Option<PathBuf>,
     pub words: String,
     pub zoom: f32,
     pub pan: Vec2,
@@ -142,6 +146,25 @@ pub struct Photos {
     per_row: usize,
 }
 
+/// Regler in Bewegung: neue Werte, welche davon anders sind, und die Werte davor, wenn sie alle verschieben.
+#[derive(Clone)]
+struct Drag {
+    v: Vec<f32>,
+    which: Vec<usize>,
+    from: Option<Vec<f32>>,
+}
+impl Drag {
+    fn on(&self, mut n: Vec<f32>) -> Vec<f32> {
+        let f = pixelflop_core::filters::find("develop");
+        for i in self.which.iter().copied() {
+            n[i] = match (&self.from, f.as_ref().and_then(|f| f.params.get(i))) {
+                (Some(o), Some(p)) => (n[i] + self.v[i] - o[i]).clamp(p.min, p.max),
+                _ => self.v[i],
+            };
+        }
+        n
+    }
+}
 /// Regler, die nur zusammen einen Sinn ergeben: Name und Plätze.
 pub fn parts() -> [(&'static str, std::ops::Range<usize>); 5] {
     [(t("Weißabgleich", "White Balance"), 0..2), (t("Licht", "Light"), 2..8), (t("Farbe und Zeichnung", "Color and Definition"), 8..11), (t("Schärfe und Rauschen", "Sharpness and Noise"), 11..14), (t("Objektiv", "Lens"), 14..17)]
@@ -182,12 +205,15 @@ fn key(p: &Path, changed: u64, dev: Option<&[f32]>, side: u32) -> u64 {
 
 const SMALL: u32 = 448;
 
+type Bases = Mutex<VecDeque<(u64, Arc<shelf::Base>)>>;
 struct Job {
     path: PathBuf,
     changed: u64,
     dev: Option<Vec<f32>>,
     side: u32,
     key: u64,
+    /// Zwischenstand beim Ziehen, der nicht auf die Platte gehört.
+    live: bool,
 }
 enum Got {
     Small { path: PathBuf, key: u64, facts: Option<Facts>, img: Option<ColorImage> },
@@ -259,7 +285,7 @@ impl Pool {
             std::thread::spawn(move || sweep(&c));
         }
         // Zuletzt gezeigte Grundbilder, damit Regler sofort wirken.
-        let bases: Arc<Mutex<VecDeque<(u64, Arc<shelf::Base>)>>> = Arc::default();
+        let bases: Arc<Bases> = Arc::default();
         let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8) - 1;
         for i in 0..n {
             let (q, tx, ctx, cache, bases) = (q.clone(), tx.clone(), ctx.clone(), cache.clone(), bases.clone());
@@ -291,11 +317,39 @@ impl Pool {
         Pool { q, rx }
     }
 }
-fn work(j: &Job, cache: Option<&Path>, bases: &Mutex<VecDeque<(u64, Arc<shelf::Base>)>>) -> Got {
+/// Grundbild eines Fotos ohne Entwicklung. Von den großen bleiben vier im Speicher, von den kleinen viele.
+fn ground(j: &Job, bases: &Bases) -> Option<Arc<shelf::Base>> {
+    let id = key(&j.path, j.changed, None, j.side);
+    let have = bases.lock().ok()?.iter().find(|b| b.0 == id).map(|b| b.1.clone());
+    if have.is_some() {
+        return have;
+    }
+    let b = Arc::new(std::panic::catch_unwind(|| shelf::base(&j.path, &std::fs::read(&j.path).ok()?, j.side).ok()).ok().flatten()?);
+    if let Ok(mut l) = bases.lock() {
+        l.push_front((id, b.clone()));
+        let (mut big, mut small) = (0, 0);
+        l.retain(|b| {
+            let n = if b.1.px.w.max(b.1.px.h) > SMALL { &mut big } else { &mut small };
+            *n += 1;
+            *n <= if b.1.px.w.max(b.1.px.h) > SMALL { 4 } else { 120 }
+        });
+    }
+    Some(b)
+}
+fn work(j: &Job, cache: Option<&Path>, bases: &Bases) -> Got {
     let safe = |f: &dyn Fn() -> Option<PixelBuf>| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten();
     if j.side <= SMALL {
         let (facts, mut img) = glance(&j.path, j.changed, cache).map_or((None, None), |(f, i)| (Some(f), Some(i)));
-        if let (Some(v), true) = (&j.dev, img.is_some()) {
+        if let (Some(v), true, true) = (&j.dev, img.is_some(), j.live) {
+            let new = ground(j, bases).and_then(|b| {
+                safe(&|| {
+                    let mut p = photo::develop(&b.px, v);
+                    p.set_depth(8);
+                    Some(p)
+                })
+            });
+            img = new.or(img);
+        } else if let (Some(v), true) = (&j.dev, img.is_some()) {
             let n = image_name(cache, j.key);
             let old = n.as_ref().and_then(|n| std::fs::read(n).ok()).and_then(|b| flat::decode_pixels(&b, "jpg").ok()).map(|r| r.pixels);
             let new = old.or_else(|| {
@@ -317,20 +371,7 @@ fn work(j: &Job, cache: Option<&Path>, bases: &Mutex<VecDeque<(u64, Arc<shelf::B
         None
     });
     let img = img.or_else(|| {
-        let id = key(&j.path, j.changed, None, j.side);
-        let have = bases.lock().ok()?.iter().find(|b| b.0 == id).map(|b| b.1.clone());
-        let b = match have {
-            Some(b) => b,
-            None => {
-                let b = std::panic::catch_unwind(|| shelf::base(&j.path, &std::fs::read(&j.path).ok()?, j.side).ok()).ok().flatten()?;
-                let b = Arc::new(b);
-                if let Ok(mut l) = bases.lock() {
-                    l.push_front((id, b.clone()));
-                    l.truncate(4);
-                }
-                b
-            }
-        };
+        let b = ground(j, bases)?;
         start = Some(b.start.clone());
         safe(&|| {
             let mut p = photo::develop(&b.px, j.dev.as_ref().unwrap_or(&b.start));
@@ -410,15 +451,26 @@ impl Photos {
         }
         m.into_values().collect()
     }
+    /// Entwicklung, die ein Foto gerade zeigt, auch während die Regler sich bewegen.
+    fn look(&self, i: usize) -> (Option<Vec<f32>>, bool) {
+        let p = &self.all[i];
+        let own = p.side.as_ref().and_then(|s| s.develop.clone());
+        let Some(d) = self.drag.as_ref().filter(|_| self.cur.as_ref() == Some(&p.path) || !self.alone && self.sel.contains(&p.path)) else { return (own, false) };
+        let start = own.clone().or_else(|| if shelf::is_raw(&p.path) { self.starts.get(&p.path).cloned() } else { Some(vec![0.0; photo::COUNT]) });
+        match start {
+            Some(v) => (Some(d.on(v)), true),
+            None => (own, false),
+        }
+    }
     /// Kleines Bild; fehlt es, kommt es auf die Liste.
     fn small_tex(&mut self, i: usize, want: &mut Vec<Job>) -> Option<TextureId> {
+        let (dev, live) = self.look(i);
         let p = &self.all[i];
-        let dev = p.side.as_ref().and_then(|s| s.develop.clone());
         let k = key(&p.path, p.changed, dev.as_deref(), SMALL);
         let e = self.small.get_mut(&p.path);
         let fresh = e.as_ref().is_some_and(|e| e.0 == k);
         if !fresh {
-            want.push(Job { path: p.path.clone(), changed: p.changed, dev, side: SMALL, key: k });
+            want.push(Job { path: p.path.clone(), changed: p.changed, dev, side: SMALL, key: k, live });
         }
         let e = e?;
         e.2 = self.frame;
@@ -431,10 +483,7 @@ impl Photos {
     fn big_tex(&mut self, p: &Path, side: u32, want: &mut Vec<Job>) -> Option<(TextureId, Vec2, bool)> {
         let i = *self.at.get(p)?;
         let q = &self.all[i];
-        let dev = match (&self.drag, self.cur.as_deref() == Some(p)) {
-            (Some(v), true) => Some(v.clone()),
-            _ => q.side.as_ref().and_then(|s| s.develop.clone()),
-        };
+        let (dev, live) = self.look(i);
         let k = key(p, q.changed, dev.as_deref(), side);
         if let Some(at) = self.big.iter().position(|b| b.0 == k) {
             let b = self.big.remove(at)?;
@@ -442,7 +491,7 @@ impl Photos {
             self.big.push_front(b);
             return Some(r);
         }
-        want.push(Job { path: p.into(), changed: q.changed, dev, side, key: k });
+        want.push(Job { path: p.into(), changed: q.changed, dev, side, key: k, live });
         let id = self.small_tex(i, want)?;
         let e = self.small.get(p)?;
         Some((id, e.1.as_ref()?.resolution_vec2(), false))
@@ -684,13 +733,16 @@ impl App {
     }
     /// Überträgt einzelne Regler auf viele Fotos.
     pub fn photo_develop(&mut self, list: Vec<PathBuf>, v: Vec<f32>, which: Vec<usize>) {
-        if v.len() != photo::COUNT || list.is_empty() {
+        self.photo_change(list, Drag { v, which, from: None });
+    }
+    fn photo_change(&mut self, list: Vec<PathBuf>, d: Drag) {
+        if d.v.len() != photo::COUNT || list.is_empty() {
             return;
         }
-        let whole = which.len() == photo::COUNT;
+        let whole = d.which.len() == photo::COUNT && d.from.is_none();
         let known: HashMap<PathBuf, Vec<f32>> = list.iter().filter_map(|p| Some((p.clone(), self.photo_values(p)?))).collect();
         if whole || known.len() == list.len() {
-            return self.photo_put(&list, &v, &which, &known);
+            return self.photo_put(&list, &d, &known);
         }
         // Bei Kameradateien ohne eigene Werte hängen die Startwerte von der Aufnahme ab.
         self.spawn(t("Rohdaten lesen", "Reading raw data"), move || {
@@ -702,19 +754,15 @@ impl App {
                 }
             }
             Box::new(move |a: &mut App| {
-                a.photo_put(&list, &v, &which, &known);
+                a.photo_put(&list, &d, &known);
                 a.pics.starts.extend(known);
             })
         });
     }
-    fn photo_put(&mut self, list: &[PathBuf], v: &[f32], which: &[usize], known: &HashMap<PathBuf, Vec<f32>>) {
+    fn photo_put(&mut self, list: &[PathBuf], d: &Drag, known: &HashMap<PathBuf, Vec<f32>>) {
         let done: HashMap<&PathBuf, Vec<f32>> = list
             .iter()
-            .map(|p| {
-                let mut n = known.get(p).cloned().unwrap_or_else(|| v.to_vec());
-                which.iter().for_each(|i| n[*i] = v[*i]);
-                (p, n)
-            })
+            .map(|p| (p, d.on(known.get(p).cloned().unwrap_or_else(|| d.v.clone()))))
             .collect();
         // Jedes Foto bekommt eigene Werte, der Schritt bleibt trotzdem einer.
         let before = self.pics.undo.len();
@@ -791,7 +839,9 @@ impl App {
                 if self.pics.view == View::Grid { self.set.photo.thumb = (self.set.photo.thumb * k).clamp(90.0, 400.0) } else { self.pics.zoom = (self.pics.zoom * k).clamp(1.0, 32.0) }
             }
             Cmd::Fit => (self.pics.zoom, self.pics.pan) = (1.0, Vec2::ZERO),
-            Cmd::Copy | Cmd::Paste | Cmd::Cut => {}
+            Cmd::Copy => self.pics_cmd(Extra::PicsCopy),
+            Cmd::Paste => self.pics_cmd(Extra::PicsPut),
+            Cmd::Cut => {}
             c => return c.needs_doc(),
         }
         true
@@ -844,8 +894,17 @@ impl App {
             Extra::PicsCopy => {
                 if let Some(v) = self.pics.cur.clone().and_then(|p| self.photo_values(&p)) {
                     self.pics.clip = Some(v);
-                    self.toast(t("Entwicklung kopiert.", "Develop settings copied."));
+                    self.toast(t("Entwicklung kopiert. Jetzt andere Fotos markieren und einfügen.", "Develop settings copied. Now select other photos and paste."));
                 }
+            }
+            Extra::PicsPut => {
+                let Some(v) = self.pics.clip.clone() else {
+                    return self.toast(t("Kopiere zuerst die Entwicklung eines Fotos.", "Copy the develop settings of a photo first."));
+                };
+                if sel.is_empty() {
+                    return few(self);
+                }
+                self.photo_develop(sel, v, (0..photo::COUNT).collect());
             }
             Extra::PicsPaste => self.ask_paste(),
             Extra::PicsReset => self.photo_mark(&sel, |s| s.develop = None),
@@ -876,6 +935,11 @@ impl App {
         }
         let events = ctx.input(|i| i.events.clone());
         for e in events {
+            match e {
+                Event::Copy => self.run(Cmd::Copy),
+                Event::Paste(_) | Event::PasteImage(_) => self.run(Cmd::Paste),
+                _ => {}
+            }
             let Event::Key { key, pressed: true, modifiers: m, .. } = e else { continue };
             if self.pics.show.is_some() {
                 self.show_key(key);

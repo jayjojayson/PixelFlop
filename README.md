@@ -17,7 +17,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Sehr große Bilder bis eine Milliarde Pixel, Filter und Pinsel auf der Grafikkarte
 - Pinsel mit Druck, Neigung und Drehung des Stifts, Stabilisierung, Gesten für Trackpad und Touchbildschirm
 - RAW-Entwicklung, Panorama, HDR, Korrekturpinsel und Auswahl von Motiv, Himmel und Schärfe
-- Öffnet PSD, PNG, JPEG, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
+- Öffnet PSD, PNG, JPEG, HEIC, AVIF, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
 - RGB, CMYK, Lab und Graustufen, bis 32 Bit je Kanal, Farbprofile und Farbproof
 - Vorgaben für Pinsel, Verläufe, Muster, Stile und Formen in Gruppen, auch aus Dateien anderer Programme
 - Zeitleiste mit Schlüsselbildern, Videoebenen, Tonspuren und Zwiebelhaut, Ausgabe als MP4, AVI, GIF, WebP oder PNG
@@ -35,6 +35,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 
 ![Spannung in einem belasteten Teil](docs/bilder/belastung.jpg)
 
+![Haus mit Wänden, Tür und Fenster](docs/bilder/haus.jpg)
+
 - Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
 - Freie Formen aus einem einfachen Netz ziehen und Körper mit dem Pinsel modellieren wie Ton
@@ -50,7 +52,9 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Eigene Schichtvorschau und Druckdatei für 3D-Drucker, mit Stützen und Füllung
 - Laser und Schneidplotter mit Schnittbreite, Reihenfolge und Gravur, Teile platzsparend auf Platten verteilt
 - Belastung, Verformung, Wärme und Eigenfrequenzen berechnen, Material sparen
-- Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker und STEP für CAD-Programme, liest STEP, STL, 3MF, OBJ, SVG und DXF
+- Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker und STEP für CAD-Programme, liest STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, SVG und DXF
+- Gebäude mit Wänden, Türen und Fenstern, dazu der Grundriss mit Raumflächen
+- Punktwolken und Scans nachbauen, Leiterplatten einlesen, Roboter-Modelle als URDF ausgeben
 - Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
 
 ## Fotos verwalten
@@ -58,7 +62,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 ![Fotobereich mit Übersicht und Angaben](docs/bilder/fotos.jpg)
 
 - Ordner mit Vorschau, Sternen, Farben, Stichwörtern, Suche und Filter
-- RAW-Entwicklung auf viele Fotos übertragen, die Originale bleiben unverändert
+- Viele Fotos gemeinsam einstellen, RAW-Entwicklung kopieren und einfügen, die Originale bleiben unverändert
 - Aufnahmen vergleichen, Serien und Belichtungsreihen erkennen
 - Umbenennen in Serie, Sammlungen und Diaschau
 - Ausgabe für Web und Druck, auf Wunsch mit Wasserzeichen

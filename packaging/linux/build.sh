@@ -38,7 +38,7 @@ Section: graphics
 Priority: optional
 Homepage: https://github.com/jayjojayson/PixelFlop
 Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
-Recommends: mesa-vulkan-drivers, libgl1, xdg-desktop-portal, fontconfig, pkexec | policykit-1
+Recommends: mesa-vulkan-drivers, libgl1, xdg-desktop-portal, fontconfig, libheif-examples, pkexec | policykit-1
 Description: image editor with layers
  PixelFlop edits photos and graphics with layers, masks, adjustment layers,
  layer styles, filters, vector shapes and text.

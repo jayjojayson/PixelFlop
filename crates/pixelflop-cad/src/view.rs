@@ -110,16 +110,56 @@ pub struct Item {
     pub tex: Option<(Arc<Tex>, Map)>,
     /// Glanz, 0 bis 1.
     pub gloss: f32,
+    pub metal: bool,
+    /// Durchsicht, 0 bis 1.
+    pub clear: f32,
 }
 impl Item {
     pub fn new(solid: Arc<Solid>, color: [f32; 3]) -> Item {
-        Item { solid, color, tint: vec![], paint: None, ghost: false, tex: None, gloss: 0.42 }
+        Item { solid, color, tint: vec![], paint: None, ghost: false, tex: None, gloss: 0.42, metal: false, clear: 0.0 }
     }
 }
 /// Glanzlicht der Ansicht: Schärfe und Stärke.
 pub fn glint(gloss: f32) -> (f32, f32) {
     let g = gloss.clamp(0.0, 1.0);
     (4.0 + 250.0 * g * g, 0.38 * g)
+}
+fn soft(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+/// Helligkeit eines gedachten Raums, der sich in glatten Flächen spiegelt: Himmel, heller Horizont und zwei schmale
+/// Lampen, die mit der Kamera wandern. `side` zeigt im Bild nach rechts.
+pub fn room(r: V3, side: V3, gloss: f32) -> f32 {
+    let rough = 1.0 - gloss.clamp(0.0, 1.0);
+    let w = 0.15 + 0.85 * rough;
+    let (z, x) = (r[2] as f32, dot(r, side) as f32);
+    let mut e = 0.34 + 0.42 * soft(-w, w, z) + 0.14 * (1.0 - soft(0.0, 0.3 + rough, (z - 0.1).abs()));
+    for (at, k) in [(-0.62, 0.62), (0.8, 0.4)] {
+        let s = 0.13 + 0.55 * rough;
+        e += k * (0.21 / s).min(1.0) * (1.0 - soft(0.05, s + 0.08, (x - at).abs()));
+    }
+    e
+}
+/// Farbe eines beleuchteten Punkts mit vormultiplizierter Deckkraft. `far`: Innenseite eines durchsichtigen Körpers.
+fn lit(c: [f32; 3], n: V3, look: V3, [side, b, light, half]: [V3; 4], item: &Item, far: bool) -> [f32; 4] {
+    let key = dot(n, light).max(0.0) as f32;
+    let cos = dot(n, b).max(0.0) as f32;
+    let k = 0.26 + 0.14 * (0.5 + 0.5 * n[2]) as f32 + 0.16 * cos + 0.52 * key;
+    let (sharp, strong) = glint(item.gloss);
+    let shine = (dot(n, half).max(0.0) as f32).powf(sharp) * strong;
+    let edge = (1.0 - cos).powi(5);
+    let env = room(sub(look, mul(n, 2.0 * dot(n, look))), side, item.gloss);
+    if item.metal {
+        let f = c.map(|c| c + (1.0 - c) * edge * 0.7);
+        let o = [0, 1, 2].map(|i| c[i] * k * 0.3 + f[i] * (env * 0.95 + shine * 1.4));
+        return [o[0], o[1], o[2], 1.0];
+    }
+    let g = item.gloss * item.gloss;
+    let mirror = env * (0.15 + 0.55 * edge) * g;
+    let a = if item.clear <= 0.0 { 1.0 } else { 1.0 - item.clear * (1.0 - 0.35 * edge * g) };
+    let (a, s) = if far { (a * 0.35, 0.3) } else { (a, 1.0) };
+    [c[0] * k * a + (shine + mirror) * s, c[1] * k * a + (shine + mirror) * s, c[2] * k * a + (shine + mirror) * s, a]
 }
 /// Streifen für die Prüfung mit Zebramuster: hell oder dunkel je nach gespiegelter Richtung.
 pub fn zebra(n: V3, back: V3) -> f32 {
@@ -209,7 +249,17 @@ struct Tri {
     cut: [f32; 3],
     id: u32,
     back: bool,
+    /// Innenseite eines durchsichtigen Körpers.
+    far: bool,
 }
+/// Vorderste Fläche je Bildpunkt.
+struct Layer {
+    depth: Vec<f32>,
+    ids: Vec<u32>,
+    back: Vec<u8>,
+}
+const CAP: u8 = 1;
+const FAR_SIDE: u8 = 2;
 const BAND: usize = 32;
 
 pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> Picture {
@@ -226,11 +276,11 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
     let clip = scene.clip;
     let height = |p: V3| clip.map_or(-1.0, |(n, d)| dot(n, p) - d);
     let bands = fh.div_ceil(BAND);
-    let mut depth = vec![f32::NEG_INFINITY; fw * fh];
-    let mut ids = vec![NONE; fw * fh];
-    let mut back = vec![false; fw * fh];
+    // Alle Dreiecke im Bild, von durchsichtigen Körpern auch die Innenseiten.
+    let mut tris: Vec<Tri> = vec![];
+    let mut bins: Vec<Vec<u32>> = vec![vec![]; bands];
     if !scene.wire {
-        let tris: Vec<Tri> = scene
+        tris = scene
             .items
             .iter()
             .zip(&first)
@@ -239,6 +289,7 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
                 let s = &item.solid;
                 // Offene Flächen haben zwei Seiten und kein Inneres.
                 let open = s.is_open();
+                let glass = item.clear > 0.0;
                 let pts: Vec<Option<([f64; 2], f64)>> = s.verts.par_iter().map(|p| cam.project(*p, fw as f64, fh as f64)).collect();
                 (0..s.tris.len())
                     .into_par_iter()
@@ -252,11 +303,11 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
                             let (y0, y1) = (p[0][1].min(p[1][1]).min(p[2][1]), p[0][1].max(p[1][1]).max(p[2][1]));
                             // Im Bild zeigt y nach unten, deshalb sind Vorderseiten negativ.
                             let back = area > 0.0;
-                            if area == 0.0 || (back && clip.is_none() && !open) || x1 < 0.0 || y1 < 0.0 || x0 > fw as f32 || y0 > fh as f32 {
+                            if area == 0.0 || (back && clip.is_none() && !open && !glass) || x1 < 0.0 || y1 < 0.0 || x0 > fw as f32 || y0 > fh as f32 {
                                 return None;
                             }
                             let f = |z: f64| if cam.persp { z } else { 1.0 };
-                            Some(Tri { p, z: c.map(|c| c.1 as f32), cut: c.map(|c| (height(c.2) * f(c.1)) as f32), id: first + i as u32, back: back && !open })
+                            Some(Tri { p, z: c.map(|c| c.1 as f32), cut: c.map(|c| (height(c.2) * f(c.1)) as f32), id: first + i as u32, back: back && !open && clip.is_some(), far: back && glass && !open })
                         };
                         if let [Some(a), Some(b), Some(c)] = t.map(|v| pts[v]) {
                             let q = t.map(|v| s.verts[v]);
@@ -289,18 +340,29 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
                     .collect::<Vec<_>>()
             })
             .collect();
-        let mut bins: Vec<Vec<u32>> = vec![vec![]; bands];
         for (i, t) in tris.iter().enumerate() {
             let lo = t.p.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min).max(0.0) as usize / BAND;
             let hi = (t.p.iter().map(|p| p[1]).fold(0.0, f32::max) as usize / BAND).min(bands - 1);
             (lo..=hi).for_each(|b| bins[b].push(i as u32));
         }
-        depth.par_chunks_mut(fw * BAND).zip(ids.par_chunks_mut(fw * BAND)).zip(back.par_chunks_mut(fw * BAND)).zip(&bins).enumerate().for_each(|(b, (((depth, ids), back), bin))| {
+    }
+    // Zeichnet alles, was hinter der vorigen Lage liegt.
+    let raster = |before: Option<&Layer>| {
+        let mut l = Layer { depth: vec![f32::NEG_INFINITY; fw * fh], ids: vec![NONE; fw * fh], back: vec![0; fw * fh] };
+        l.depth.par_chunks_mut(fw * BAND).zip(l.ids.par_chunks_mut(fw * BAND)).zip(l.back.par_chunks_mut(fw * BAND)).zip(&bins).enumerate().for_each(|(b, (((depth, ids), back), bin))| {
             let (top, rows) = (b * BAND, depth.len() / fw);
+            let most = before.map(|p| &p.depth[top * fw..top * fw + depth.len()]);
             for i in bin {
-                fill(&tris[*i as usize], top, rows, fw, clip.is_some(), cam.persp, depth, ids, back);
+                fill(&tris[*i as usize], top, rows, fw, clip.is_some(), cam.persp, depth, ids, back, most);
             }
         });
+        l
+    };
+    // Durch Glas hindurch zählen auch die Lagen dahinter.
+    let mut layers = vec![raster(None)];
+    let glass = |l: &Layer| l.ids.par_iter().zip(&l.back).any(|(id, back)| *id != NONE && *back != CAP && scene.items[first.partition_point(|f| *f <= *id) - 1].clear > 0.0);
+    while layers.len() < 8 && layers.last().is_some_and(glass) {
+        layers.push(raster(layers.last()));
     }
     // Beleuchten: nur einmal je sichtbarem Punkt.
     let [r, u, b] = cam.axes();
@@ -317,6 +379,7 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
         .collect();
     scene.items.iter().filter(|i| !i.ghost && !scene.wire).for_each(|i| _ = i.solid.normals());
     let mut col: Vec<[f32; 4]> = vec![[0.0; 4]; fw * fh];
+    for (nr, Layer { depth, ids, back }) in layers.iter().enumerate().rev() {
     col.par_chunks_mut(fw).enumerate().for_each(|(y, row)| {
         for (x, px) in row.iter_mut().enumerate() {
             let k = y * fw + x;
@@ -324,7 +387,7 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
             if id == NONE {
                 continue;
             }
-            if back[k] {
+            if back[k] == CAP {
                 // Schnittfläche mit Schraffur.
                 let line = ((x + y) / fine.max(1)).is_multiple_of(9);
                 let k = if line { 0.72 } else { 1.0 };
@@ -347,8 +410,11 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
                 let (v, w) = if det.abs() < 1e-14 { (0.3, 0.3) } else { ((dot(q, h) / det).clamp(0.0, 1.0), (dot(d, cross(q, e)) / det).clamp(0.0, 1.0)) };
                 unit(add(add(mul(ns[0], 1.0 - v - w), mul(ns[1], v)), mul(ns[2], w)))
             };
-            // Die Rückseite einer offenen Fläche leuchtet zum Betrachter hin.
-            let n = if s.is_open() {
+            // Die Rückseite einer offenen Fläche leuchtet zum Betrachter hin, ebenso die Innenseite von Glas.
+            let far = back[k] == FAR_SIDE;
+            let n = if far {
+                mul(n, -1.0)
+            } else if s.is_open() {
                 let (_, d) = cam.ray([x as f64 + 0.5, y as f64 + 0.5], fw as f64, fh as f64);
                 if dot(s.tri_normal(t), d) > 0.0 { mul(n, -1.0) } else { n }
             } else {
@@ -368,20 +434,23 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
             if let Some((t, k)) = tints[i][s.of[t] as usize] {
                 c = std::array::from_fn(|j| c[j] + (t[j] - c[j]) * k);
             }
-            let key = dot(n, light).max(0.0) as f32;
-            let sky = (0.5 + 0.5 * n[2]) as f32;
-            let rim = dot(n, b).max(0.0) as f32;
             if scene.zebra {
                 c = [zebra(n, b); 3];
+                let k = 0.26 + 0.14 * (0.5 + 0.5 * n[2]) as f32 + 0.16 * dot(n, b).max(0.0) as f32 + 0.52 * dot(n, light).max(0.0) as f32;
+                *px = [c[0] * k, c[1] * k, c[2] * k, 1.0];
+                continue;
             }
-            let (sharp, strong) = glint(item.gloss);
-            let glint = (dot(n, half).max(0.0) as f32).powf(sharp) * strong;
-            let k = 0.26 + 0.14 * sky + 0.16 * rim + 0.52 * key;
-            *px = [c[0] * k + glint, c[1] * k + glint, c[2] * k + glint, 1.0];
+            let (_, d) = cam.ray([x as f64 + 0.5, y as f64 + 0.5], fw as f64, fh as f64);
+            let c = lit(c, n, unit(d), [r, b, light, half], item, far);
+            *px = std::array::from_fn(|i| c[i] + px[i] * (1.0 - c[3]));
         }
     });
-    draw_ghosts(scene, cam, fw, fh, &depth, &mut col);
-    draw_lines(scene, cam, fw, fh, fine, &depth, &mut col);
+    if nr == 0 {
+        draw_ghosts(scene, cam, fw, fh, depth, &mut col);
+    }
+    draw_lines(scene, cam, fw, fh, fine, depth, &mut col);
+    }
+    let Layer { depth, ids, .. } = layers.swap_remove(0);
     // Verkleinern und in 8 Bit ablegen.
     let mut rgba = vec![0u8; w * h * 4];
     let k = 1.0 / (fine * fine) as f32;
@@ -400,7 +469,7 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
     Picture { w, h, rgba, fine, depth, ids, first }
 }
 #[allow(clippy::too_many_arguments)]
-fn fill(t: &Tri, top: usize, rows: usize, w: usize, clip: bool, persp: bool, depth: &mut [f32], ids: &mut [u32], back: &mut [bool]) {
+fn fill(t: &Tri, top: usize, rows: usize, w: usize, clip: bool, persp: bool, depth: &mut [f32], ids: &mut [u32], back: &mut [u8], most: Option<&[f32]>) {
     let [a, b, c] = t.p;
     let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
     let inv = 1.0 / area;
@@ -436,7 +505,7 @@ fn fill(t: &Tri, top: usize, rows: usize, w: usize, clip: bool, persp: bool, dep
             let u = [ea.0 * fx + ea.1 * fy + ea.2, eb.0 * fx + eb.1 * fy + eb.2, ec.0 * fx + ec.1 * fy + ec.2];
             let z = u[0] * t.z[0] + u[1] * t.z[1] + u[2] * t.z[2];
             let k = (y - top) * w + x;
-            if z <= depth[k] {
+            if z <= depth[k] || most.is_some_and(|m| z >= m[k] - z.abs() * 1e-6) {
                 continue;
             }
             if clip {
@@ -447,7 +516,7 @@ fn fill(t: &Tri, top: usize, rows: usize, w: usize, clip: bool, persp: bool, dep
             }
             depth[k] = z;
             ids[k] = t.id;
-            back[k] = t.back;
+            back[k] = if t.back { CAP } else if t.far { FAR_SIDE } else { 0 };
         }
     }
 }

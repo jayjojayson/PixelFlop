@@ -8,8 +8,8 @@ use crate::icons::{self, Icon};
 use crate::lang::{Lang, lang, t};
 use crate::more::Extra;
 use crate::system::{Pick, note, recent, recording, sub};
-use crate::theme::{Theme, tk};
-use crate::widgets::{primary, vline};
+use crate::theme::{Theme, semibold, tk};
+use crate::widgets::primary;
 use eframe::egui::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,6 +21,8 @@ pub enum Group {
     Kit,
     /// Blech, Profile, Rohre und Nähte.
     Metal,
+    /// Wände, Türen, Fenster und Grundriss.
+    House,
     /// Bauteile, Gelenke und Bewegung.
     Asm,
     /// Flächen ohne Dicke, freie Formen und Modellieren.
@@ -47,7 +49,7 @@ pub enum Group {
     Sign,
 }
 impl Group {
-    pub const MENUS: [Group; 17] = [Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Make, Group::Calc, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
+    pub const MENUS: [Group; 18] = [Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::House, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Make, Group::Calc, Group::Insert, Group::Output, Group::Sheet, Group::Pick, Group::View];
     pub fn name(self) -> &'static str {
         match self {
             Group::Sketch => t("Skizze", "Sketch"),
@@ -56,6 +58,7 @@ impl Group {
             Group::Skin => t("Freiform", "Freeform"),
             Group::Kit => t("Bauteile", "Parts"),
             Group::Metal => t("Metallbau", "Metalwork"),
+            Group::House => t("Gebäude", "Building"),
             Group::Asm => t("Baugruppe", "Assembly"),
             Group::Pick => t("Auswahl", "Select"),
             Group::Repeat => t("Muster", "Pattern"),
@@ -133,6 +136,11 @@ cads! {
     Route Metal CadRoute "" false "Rohr oder Kabel" "Pipe or Cable" "Durch Punkte oder entlang einer Skizze verlegen" "Run through points or along a sketch";
     Weld Metal CadWeldBead "" false "Schweißnaht" "Weld" "Naht dort, wo Körper aneinanderstoßen" "Seam where bodies meet";
     CutList Metal CadCutList "" false "Zuschnittliste" "Cut List" "Längen, Schnitte und Biegungen aller Stäbe und Rohre, auf Stangen verteilt" "Lengths, cuts and bends of all bars and pipes, spread over stock lengths";
+    Wall House CadWall "" false "Wände" "Walls" "Aus den Linien einer Skizze Wände mit Dicke und Höhe bauen" "Turn the lines of a sketch into walls with thickness and height";
+    Door House CadDoor "" false "Tür" "Door" "Tür mit Rahmen und Blatt in eine Wand setzen" "Put a door with frame and leaf into a wall";
+    Window House CadWindow "" false "Fenster" "Window" "Fenster mit Rahmen und Scheibe in eine Wand setzen" "Put a window with frame and pane into a wall";
+    Gap House CadGap "" false "Durchbruch" "Wall Opening" "Eine Wand ohne Rahmen öffnen" "Open up a wall without a frame";
+    FloorPlan House CadFloor "" false "Grundriss" "Floor Plan" "Zeichnungsblatt mit Wänden, Türen, Fenstern und Raumflächen" "Drawing sheet with walls, doors, windows and room areas";
     SkinPull Skin SkinPull "" false "Fläche ziehen" "Pull Surface" "Linien einer Skizze zu einer Fläche ohne Dicke ziehen" "Pull sketch lines into a surface without thickness";
     SkinTurn Skin SkinTurn "" false "Fläche drehen" "Revolve Surface" "Linien um eine Achse zu einer Fläche drehen" "Spin lines around an axis into a surface";
     SkinSweep Skin SkinSweep "" false "Fläche führen" "Sweep Surface" "Linien an einem Weg entlang zu einer Fläche ziehen" "Pull lines along a path into a surface";
@@ -212,7 +220,9 @@ cads! {
     Lighten Calc CadLean "" false "Material sparen" "Save Material" "Eine leichtere Form finden, die dieselbe Last trägt" "Find a lighter shape that carries the same load";
     Link Insert Link "" false "Verknüpfte Datei" "Linked File" "Ein anderes Modell einfügen, das seiner Datei folgt" "Insert another model that follows its file";
     Relink Insert Update "" false "Verknüpfungen aktualisieren" "Update Links" "Verknüpfte Dateien neu einlesen" "Read linked files again";
-    ImportMesh Insert CadMesh "" true "STEP, STL, 3MF oder OBJ" "STEP, STL, 3MF or OBJ" "Fertige Körper aus einer Datei einlesen" "Read finished bodies from a file";
+    ImportMesh Insert CadMesh "" true "Körper aus Datei" "Bodies from File" "STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ und weitere einlesen" "Read STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ and more";
+    ImportCloud Insert CadCloud "" false "Punktwolke oder Scan" "Point Cloud or Scan" "Aus gemessenen Punkten einen Körper nachbauen" "Rebuild a body from measured points";
+    ImportBoard Insert CadBoard "" false "Leiterplatte" "Circuit Board" "Platine mit Bauteilen aus KiCad oder IDF einlesen" "Read a board with components from KiCad or IDF";
     ImportLines Insert Curve "" false "SVG oder DXF als Skizze" "SVG or DXF as Sketch" "Linien einer Zeichnung übernehmen" "Take over the lines of a drawing";
     Canvas Insert Image "" false "Bildvorlage" "Reference Image" "Ein Bild zum Nachzeichnen auf eine Ebene legen" "Put an image on a plane to trace it";
     ExportStl Output CadPrinter "" true "STL für den 3D-Druck" "STL for 3D Printing" "Sichtbare oder gewählte Körper als STL sichern" "Save visible or selected bodies as STL";
@@ -221,6 +231,7 @@ cads! {
     ExportStep Output CadBox "" false "STEP für CAD-Programme" "STEP for CAD Programs" "Mit runden Flächen, Namen und Farben" "With round faces, names and colors";
     ExportObj Output CadMesh "" false "OBJ" "OBJ" "Netz für andere 3D-Programme" "Mesh for other 3D programs";
     ExportPly Output CadMesh "" false "PLY mit Farben" "PLY with Colors" "Netz mit den Farben der Körper" "Mesh with the colors of the bodies";
+    ExportRobot Output CadRobot "" false "Roboter-Modell (URDF)" "Robot Model (URDF)" "Bauteile und Gelenke für Simulationen wie ROS und Gazebo" "Components and joints for simulators such as ROS and Gazebo";
     Drawing Output CadSheet "" false "Technische Zeichnung" "Technical Drawing" "Blatt mit Ansichten, Maßen, Schriftfeld und Stückliste" "Sheet with views, dimensions, title block and parts list";
     ExportSketch Output Curve "" false "Skizze als DXF oder SVG" "Sketch as DXF or SVG" "Für Laser, Fräse oder Plotter" "For laser cutters, mills or plotters";
     Render Output CadRender "" true "Rendern" "Render" "Bild mit Licht, Schatten und Spiegelungen berechnen" "Calculate an image with light, shadows and reflections";
@@ -314,7 +325,7 @@ impl Group {
     fn tone(self) -> Color32 {
         match self {
             Group::Sketch | Group::Draw | Group::Output | Group::Sheet => icons::GREEN,
-            Group::Build | Group::Check | Group::Kit | Group::Metal | Group::Make | Group::Calc => icons::ORANGE,
+            Group::Build | Group::Check | Group::Kit | Group::Metal | Group::House | Group::Make | Group::Calc => icons::ORANGE,
             Group::Insert | Group::Rule | Group::Asm | Group::Skin | Group::Pick | Group::Sign => icons::VIOLET,
             Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View | Group::Note => icons::BLUE,
         }
@@ -325,19 +336,21 @@ impl CadCmd {
     pub fn paint(self, p: &Painter, r: Rect, fade: f32) {
         icons::paint_color(p, r, self.icon(), self.group().tone(), fade);
     }
-    /// Knopf mit farbigem Symbol.
-    fn button(self, ui: &mut Ui, on: bool) -> Response {
+    /// Knopf mit farbigem Symbol und Namen darunter.
+    fn button(self, ui: &mut Ui, r: Rect, name: &std::sync::Arc<Galley>, on: bool) -> Response {
         let k = tk();
-        let (r, x) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+        let x = ui.interact(r, Id::unique(("cad-tool", self)), Sense::click());
         let able = ui.is_enabled();
         x.widget_info(|| WidgetInfo::selected(Role::Button, able, on, self.name()));
         if on || x.hovered() && able {
-            ui.painter().rect_filled(r, k.rad(0.9), if on { k.soft } else { k.panel3 });
+            ui.painter().rect_filled(r.shrink(1.0), k.rad(0.9), if on { k.soft } else { k.panel3 });
         }
         if on {
-            ui.painter().rect_stroke(r, k.rad(0.9), Stroke::new(1.0, k.accent), StrokeKind::Inside);
+            ui.painter().rect_stroke(r.shrink(1.0), k.rad(0.9), Stroke::new(1.0, k.accent), StrokeKind::Inside);
         }
-        self.paint(ui.painter(), r.shrink(4.0), if able { 1.0 } else { 0.4 });
+        let c = pos2(r.center().x, r.min.y + 15.0);
+        self.paint(ui.painter(), Rect::from_center_size(c, Vec2::splat(24.0)), if able { 1.0 } else { 0.4 });
+        ui.painter().galley_with_override_text_color(pos2(r.center().x, r.min.y + 29.0), name.clone(), if able { k.text } else { k.muted });
         x
     }
     pub fn shortcut(self) -> Option<Key> {
@@ -368,10 +381,31 @@ impl CadCmd {
 const MAIN: &[CadCmd] = {
     use CadCmd::*;
     &[
-        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, FreeForm, Sculpt, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, Mill, Slice, Stress, ImportMesh, ExportStl, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
+        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, FreeForm, Sculpt, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, Mill, Slice, Stress, ImportMesh, ImportCloud, ImportBoard, ExportStl, Wall, Door, Window, Gap, FloorPlan, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
         DrawPolygon, DrawSlot, DrawText, Dim, Trim, Offset, Round, Aux, RuleFlat, RuleSame, RuleParallel, RulePerp, RuleTangent, RuleEqual,
     ]
 };
+
+/// Höhe der Reiterzeile.
+const TAB_ROW: f32 = 28.0;
+type Tab = (&'static str, &'static [Group]);
+const TABS: [&[Group]; 10] = [
+    &[Group::Sketch, Group::Create, Group::Modify, Group::Repeat, Group::Build],
+    &[Group::Skin],
+    &[Group::Kit],
+    &[Group::Metal],
+    &[Group::House],
+    &[Group::Asm],
+    &[Group::Check, Group::Calc],
+    &[Group::Make, Group::Output],
+    &[Group::Insert],
+    &[Group::View, Group::Pick],
+];
+/// Reiter der Leiste mit ihren Gruppen.
+fn tabs() -> [Tab; 10] {
+    let n = [t("Modell", "Model"), Group::Skin.name(), Group::Kit.name(), Group::Metal.name(), Group::House.name(), Group::Asm.name(), Group::Check.name(), t("Fertigen und Ausgeben", "Make and Export"), Group::Insert.name(), Group::View.name()];
+    std::array::from_fn(|i| (n[i], TABS[i]))
+}
 
 impl App {
     pub fn cad_shows(&self, c: CadCmd) -> bool {
@@ -416,71 +450,167 @@ impl App {
         })
     }
 
-    /// Leiste unter dem Menü: Gruppen mit den wichtigsten Befehlen und einem Aufklappmenü für den Rest.
+    /// Leiste unter dem Menü: oben Reiter, darunter je Gruppe die Werkzeuge mit Namen. Der Gruppenname öffnet die ganze Liste.
     pub fn cad_ribbon(&mut self, ui: &mut Ui) {
         let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
         let paper = matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_)));
-        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { &[Group::Sketch, Group::Create, Group::Modify, Group::Skin, Group::Kit, Group::Metal, Group::Asm, Group::Repeat, Group::Build, Group::Check, Group::Make, Group::Calc, Group::Insert, Group::Output] };
-        let mut go = None;
         let k = tk();
-        if paper {
-            if primary(ui, t("Zurück zum Modell", "Back to Model")).clicked() {
-                self.cad_rest();
-                return;
-            }
-            vline(ui);
-        }
-        if sketching {
-            if primary(ui, t("Skizze fertig", "Finish Sketch")).clicked() {
-                self.sketch_done(true);
-                return;
-            }
-            if ui.button(t("Verwerfen", "Discard")).clicked() {
-                self.sketch_done(false);
-                return;
-            }
-            vline(ui);
-        }
-        let list: Vec<(Group, Vec<CadCmd>)> = groups.iter().map(|g| (*g, CadCmd::ALL.iter().copied().filter(|c| c.group() == *g && self.cad_shows(*c)).collect())).collect();
-        // Wird es eng, zeigen die hinteren Gruppen nur noch ihr Menü.
-        let label = |ui: &Ui, g: Group| ui.painter().layout_no_wrap(g.name().into(), FontId::proportional(11.5), Color32::PLACEHOLDER);
-        let mut need: f32 = list.iter().map(|(g, all)| label(ui, *g).size().x + 38.0 + 30.0 * all.iter().filter(|c| MAIN.contains(c)).count() as f32).sum();
-        let mut full = list.len();
-        while full > 0 && need > ui.available_width() {
-            full -= 1;
-            need -= 30.0 * list[full].1.iter().filter(|c| MAIN.contains(c)).count() as f32;
-        }
-        for (i, (g, all)) in list.iter().enumerate() {
-            if i > 0 {
-                vline(ui);
-            }
+        let slim_id = Id::unique("cad-ribbon-slim");
+        let slim = ui.data_mut(|d| *d.get_persisted_mut_or(slim_id, false));
+        let mut tab = self.cad.tab.min(TABS.len() - 1);
+        let fold = std::cell::Cell::new(false);
+        let head = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), TAB_ROW * k.density));
+        let mut top = ui.new_child(UiBuilder::new().id_salt("cad-tabs").max_rect(head).layout(Layout::left_to_right(Align::Center)));
+        {
+            let ui = &mut top;
             ui.spacing_mut().item_spacing.x = 2.0;
-            for c in all.iter().filter(|c| i < full && MAIN.contains(c)) {
+            ui.add_space(8.0);
+            let entry = |ui: &mut Ui, name: &str, on: bool| {
+                let text = ui.painter().layout_no_wrap(name.into(), if on { semibold(12.5) } else { FontId::proportional(12.5) }, Color32::PLACEHOLDER);
+                let (r, x) = ui.allocate_exact_size(vec2(text.size().x + 20.0, head.height()), Sense::click());
+                x.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, name));
+                ui.painter().galley_with_override_text_color(r.center() - text.size() / 2.0, text, if on { k.accent2 } else if x.hovered() { k.text } else { k.muted });
+                if on {
+                    ui.painter().hline(r.x_range().shrink(8.0), r.max.y - 1.0, Stroke::new(2.0, k.accent));
+                }
+                fold.set(fold.get() | x.double_clicked());
+                x.clicked()
+            };
+            if paper {
+                entry(ui, Group::Sheet.name(), true);
+            } else if sketching {
+                entry(ui, Group::Sketch.name(), true);
+            } else {
+                for (i, (name, groups)) in tabs().into_iter().enumerate() {
+                    if CadCmd::ALL.iter().any(|c| groups.contains(&c.group()) && self.cad_shows(*c)) && entry(ui, name, i == tab) {
+                        tab = i;
+                        // Bei eingeklappter Leiste zeigt ein Klick auf einen anderen Reiter sie wieder.
+                        fold.set(slim || fold.get());
+                    }
+                }
+            }
+            let r = Rect::from_center_size(pos2(head.max.x - 18.0, head.center().y), Vec2::splat(22.0));
+            let x = ui.interact(r, slim_id.with("knopf"), Sense::click());
+            let name = if slim { t("Werkzeuge zeigen", "Show tools") } else { t("Werkzeuge einklappen", "Collapse tools") };
+            x.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+            super::panels::fold(ui.painter(), r.center(), !slim, if x.hovered() { k.text } else { k.muted });
+            fold.set(fold.get() | x.on_hover_text(name).clicked());
+        }
+        self.cad.tab = tab;
+        if fold.get() {
+            ui.data_mut(|d| d.insert_persisted(slim_id, !slim));
+        }
+        if slim {
+            return;
+        }
+        let body = Rect::from_min_max(head.left_bottom(), ui.max_rect().max);
+        let mut low = ui.new_child(UiBuilder::new().id_salt("cad-tools").max_rect(body).layout(Layout::left_to_right(Align::Min)));
+        let ui = &mut low;
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(8.0);
+        if paper || sketching {
+            let mut done = None;
+            ui.allocate_ui_with_layout(vec2(108.0, body.height()), Layout::top_down(Align::Min), |ui| {
+                ui.add_space(6.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                if primary(ui, if paper { t("Zurück zum Modell", "Back to Model") } else { t("Skizze fertig", "Finish Sketch") }).clicked() {
+                    done = Some(true);
+                }
+                if sketching && ui.button(t("Verwerfen", "Discard")).clicked() {
+                    done = Some(false);
+                }
+            });
+            match done {
+                Some(_) if paper => return self.cad_rest(),
+                Some(keep) => return self.sketch_done(keep),
+                None => ui.add_space(8.0),
+            }
+        }
+        let groups: &[Group] = if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { tabs()[tab].1 };
+        // Wichtige Werkzeuge zuerst; die übrigen folgen, solange Platz ist.
+        let list: Vec<(Group, Vec<CadCmd>, Vec<(CadCmd, std::sync::Arc<Galley>, f32)>)> = groups
+            .iter()
+            .map(|g| {
+                let all: Vec<CadCmd> = CadCmd::ALL.iter().copied().filter(|c| c.group() == *g && self.cad_shows(*c)).collect();
+                let (first, rest): (Vec<CadCmd>, Vec<CadCmd>) = all.iter().partition(|c| MAIN.contains(c));
+                let show = first.into_iter().chain(rest).map(|c| {
+                    let mut job = text::LayoutJob::simple(c.name().into(), FontId::proportional(10.5), Color32::PLACEHOLDER, 78.0);
+                    (job.halign, job.wrap.max_rows) = (Align::Center, 2);
+                    let g = ui.painter().layout_job(job);
+                    let w = (g.size().x + 8.0).max(50.0);
+                    (c, g, w)
+                });
+                (*g, all.clone(), show.collect())
+            })
+            .filter(|g: &(Group, Vec<CadCmd>, _)| !g.1.is_empty())
+            .collect();
+        let names: Vec<_> = list.iter().map(|g| ui.painter().layout_no_wrap(g.0.name().into(), FontId::proportional(11.0), Color32::PLACEHOLDER)).collect();
+        let wide = |i: usize, n: usize| list[i].2[..n].iter().map(|c| c.2).sum::<f32>().max(names[i].size().x + 24.0) + 13.0;
+        let room = ui.available_width() - 8.0;
+        let mut count = vec![0; list.len()];
+        for main in [true, false] {
+            let mut full = vec![false; list.len()];
+            while full.contains(&false) {
+                for i in 0..list.len() {
+                    let next = count[i];
+                    if list[i].2.get(next).is_none_or(|c| main && !MAIN.contains(&c.0)) {
+                        full[i] = true;
+                    }
+                    if full[i] {
+                        continue;
+                    }
+                    count[i] += 1;
+                    if (0..list.len()).map(|i| wide(i, count[i])).sum::<f32>() > room {
+                        count[i] = next;
+                        full[i] = true;
+                    }
+                }
+            }
+        }
+        let mut go = None;
+        let foot = 20.0;
+        for (i, (g, all, show)) in list.iter().enumerate() {
+            let w = wide(i, count[i]);
+            let (area, _) = ui.allocate_exact_size(vec2(w, body.height()), Sense::hover());
+            let mut x = area.min.x;
+            for (c, name, w) in &show[..count[i]] {
+                let r = Rect::from_min_size(pos2(x, area.min.y + 3.0), vec2(*w, area.height() - foot - 4.0));
+                x += w;
                 let on = self.cad_marked(*c) == Some(true);
-                if c.button(ui, on).on_hover_ui(c.hover()).clicked() {
+                if c.button(ui, r, name, on).on_hover_ui(c.hover()).clicked() {
                     go = Some(*c);
                 }
             }
-            let rest: Vec<CadCmd> = all.iter().copied().filter(|c| !MAIN.contains(c)).collect();
-            if rest.is_empty() && i < full {
-                continue;
-            }
-            let text = label(ui, *g);
-            let (r, b) = ui.allocate_exact_size(vec2(text.size().x + 20.0, 26.0), Sense::click());
+            let r = Rect::from_min_max(pos2(area.min.x, area.max.y - foot), pos2(area.max.x - 13.0, area.max.y - 2.0));
+            let b = ui.interact(r, Id::unique(("cad-group", g.name())), Sense::click());
             b.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} …", g.name())));
+            if b.hovered() {
+                ui.painter().rect_filled(r, k.rad(0.6), k.panel3);
+            }
             let col = if b.hovered() { k.text } else { k.muted };
-            ui.painter().galley_with_override_text_color(pos2(r.min.x + 4.0, r.center().y - text.size().y / 2.0), text, col);
-            super::panels::fold(ui.painter(), pos2(r.max.x - 8.0, r.center().y), true, col);
+            let left = r.center().x - (names[i].size().x + 13.0) / 2.0;
+            ui.painter().galley_with_override_text_color(pos2(left, r.center().y - names[i].size().y / 2.0), names[i].clone(), col);
+            super::panels::fold(ui.painter(), pos2(left + names[i].size().x + 8.0, r.center().y), true, col);
+            if i + 1 < list.len() {
+                ui.painter().vline(area.max.x - 6.5, (area.min.y + 8.0)..=(area.max.y - 6.0), Stroke::new(1.0, k.border));
+            }
             Popup::menu(&b).show(|ui| {
                 ui.set_min_width(210.0);
-                for c in all {
-                    self.cad_item(ui, *c, &mut go);
-                }
+                ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                    for c in all {
+                        self.cad_item(ui, *c, &mut go);
+                    }
+                });
             });
         }
         if let Some(c) = go {
             self.cad_run(c);
         }
+    }
+    /// Höhe der Leiste, eingeklappt nur die Reiter.
+    pub fn ribbon_height(ui: &Ui) -> f32 {
+        let slim = ui.data_mut(|d| *d.get_persisted_mut_or(Id::unique("cad-ribbon-slim"), false));
+        TAB_ROW * tk().density + if slim { 0.0 } else { 82.0 }
     }
     fn cad_item(&self, ui: &mut Ui, c: CadCmd, go: &mut Option<CadCmd>) {
         let k = tk();
@@ -541,7 +671,7 @@ impl App {
                     menu_item(ui, c, c.name(), true, None, &mut go);
                 }
             });
-            for g in Group::MENUS.into_iter().filter(|g| !matches!(g, Group::Insert | Group::Output | Group::Pick) && (*g != Group::Sheet || !self.set.simple)) {
+            for g in Group::MENUS.into_iter().filter(|g| !matches!(g, Group::House | Group::Insert | Group::Output | Group::Pick) && (*g != Group::Sheet || !self.set.simple)) {
                 ui.add_enabled_ui(has, |ui| {
                     sub(ui, g.name(), |ui| {
                         if g == Group::Sheet {
@@ -551,6 +681,10 @@ impl App {
                         CadCmd::ALL.iter().filter(|c| c.group() == g && self.cad_shows(**c)).for_each(|c| self.cad_item(ui, *c, &mut act));
                         for more in [Group::Note, Group::Sign].into_iter().filter(|_| g == Group::Sheet) {
                             sub(ui, more.name(), |ui| CadCmd::ALL.iter().filter(|c| c.group() == more).for_each(|c| self.cad_item(ui, *c, &mut act)));
+                        }
+                        if g == Group::Create && !self.set.simple {
+                            crate::custom::line(ui);
+                            sub(ui, Group::House.name(), |ui| CadCmd::ALL.iter().filter(|c| c.group() == Group::House).for_each(|c| self.cad_item(ui, *c, &mut act)));
                         }
                         if g == Group::View {
                             crate::custom::line(ui);

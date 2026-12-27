@@ -9,6 +9,7 @@ pub mod page;
 pub mod pick;
 
 use crate::Error;
+use crate::house::Sign;
 use crate::make::{Loop, Region, prism};
 use crate::math::*;
 use crate::model::{Body, State};
@@ -158,6 +159,8 @@ pub struct Ink {
 pub enum Look {
     /// Richtungen nach rechts und nach oben.
     Plain { x: V3, y: V3 },
+    /// Grundriss: waagerechter Schnitt in dieser Höhe über dem tiefsten Punkt, von oben gesehen.
+    Plan { h: f64 },
     /// Schnitt entlang einer Linie in einer anderen Ansicht; `flip` schaut zur anderen Seite.
     Section { of: u32, line: Vec<V2>, #[serde(default)] flip: bool },
     /// Vergrößerter Ausschnitt einer anderen Ansicht.
@@ -302,6 +305,8 @@ pub struct Facts {
     /// Nummer dieses Blatts und Anzahl aller.
     pub page: [usize; 2],
     pub parts: Vec<Item>,
+    /// Türen und Räume, die ein Grundriss zeigt.
+    pub signs: Vec<Sign>,
     /// Beschriftungen in der Sprache des Programms, siehe [`page::WORDS`].
     pub words: Vec<String>,
     pub comma: bool,
@@ -476,6 +481,7 @@ impl Sheet {
                 let y = unit(sub(*y, mul(x, dot(*y, x))));
                 (len(x) > 0.5 && len(y) > 0.5).then_some([x, y])
             }
+            Look::Plan { .. } => Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
             Look::Detail { of, .. } => self.dirs(*of, depth + 1),
             Look::Section { of, line, flip } => {
                 let [x, y] = self.dirs(*of, depth + 1)?;
@@ -570,9 +576,19 @@ impl Sheet {
         let frame = Frame { o, x, y };
         let mut state = State::default();
         let mut caps = vec![];
-        if let Look::Section { of, line, flip } = &v.look {
-            let [px, py] = self.dirs(*of, 0)?;
-            let knife = knife(&Frame { o, x: px, y: py }, line, *flip, len(all.size()) * 2.0 + 10.0)?;
+        let knife = match &v.look {
+            Look::Section { of, line, flip } => {
+                let [px, py] = self.dirs(*of, 0)?;
+                Some(knife(&Frame { o, x: px, y: py }, line, *flip, len(all.size()) * 2.0 + 10.0)?)
+            }
+            Look::Plan { h } => {
+                let r = len(all.size()) + 10.0;
+                let f = Frame { o: [o[0], o[1], a[2] + h.max(1e-3)], ..Frame::XY };
+                Some(prism(&Region::new(Loop::polygon(vec![[-r, -r], [r, -r], [r, r], [-r, r]]), vec![]), &f, [0.0, r * 2.0], 0.0, KNIFE).ok()?)
+            }
+            _ => None,
+        };
+        if let Some(knife) = knife {
             for (id, s) in list {
                 match boolean(s, &knife, Op::Cut) {
                     Ok(c) if !c.is_empty() => state.bodies.push(Body { id: *id, solid: Arc::new(c) }),

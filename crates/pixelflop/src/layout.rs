@@ -32,6 +32,10 @@ pub fn backdrop(p: &Painter, r: Rect) {
 }
 
 impl App {
+    /// Startseite: Weder Bild noch Modell offen, auch nicht der Fotobereich.
+    pub fn at_start(&self) -> bool {
+        self.d().is_none() && self.m().is_none() && !self.pics.on
+    }
     pub fn layout(&mut self, ui: &mut Ui) {
         let k = tk();
         let g = k.gap as i8;
@@ -55,7 +59,8 @@ impl App {
                 wordmark(ui, 15.0);
                 ui.add_space(10.0);
                 let right = self.top_right(ui);
-                if self.set.window_menu || !pixelflop_sys::HAS_MENU {
+                // Auf der Startseite steht noch nicht fest, welches Menü passt.
+                if !self.at_start() && (self.set.window_menu || !pixelflop_sys::HAS_MENU) {
                     // In schmalen Fenstern rollt das Menü, statt unter die Knöpfe rechts zu laufen.
                     let r = ui.available_rect_before_wrap();
                     let r = r.with_max_x((right - 8.0).max(r.min.x));

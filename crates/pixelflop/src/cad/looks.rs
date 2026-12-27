@@ -263,7 +263,7 @@ fn legend(ui: &mut Ui, c: [u8; 4], name: &str, v: &str) {
 fn read_model(p: &Path) -> Result<Model, Error> {
     let b = std::fs::read(p).map_err(|e| Error::File(e.to_string()))?;
     let ext = io::extension(p);
-    if ext == cad_io::EXT { cad_io::load(&b) } else { super::mesh_model(&b, &ext).map(|m| m.0) }
+    if ext == cad_io::EXT { cad_io::load(&b) } else { super::mesh_file(&b, &ext, p).map(|m| m.0) }
 }
 
 impl App {
@@ -431,7 +431,7 @@ impl App {
             change(d, t("Glanz", "Gloss"), &|l| l.gloss = Some(gloss / 100.0));
         }
         if slider(ui, t("Durchsicht", "Transparency"), &mut clear, 0.0..=100.0, "%").changed() {
-            change(d, t("Durchsicht", "Transparency"), &|l| l.clear = clear / 100.0);
+            change(d, t("Durchsicht", "Transparency"), &|l| l.clear = Some(clear / 100.0));
         }
         if ui.checkbox(&mut metal, t("Metallisch", "Metallic")).changed() {
             change(d, t("Metallisch", "Metallic"), &|l| l.metal = Some(metal));
@@ -517,7 +517,7 @@ impl App {
         let Some(d) = self.mm() else { return };
         if let Some((c, g)) = d.world.center.filter(|_| d.mass) {
             section(ui, CadCmd::Mass.name());
-            ui.label(RichText::new(format!("X {}  Y {}  Z {} mm · {} g", num(c[0]), num(c[1]), num(c[2]), num(g))).size(12.0));
+            ui.label(RichText::new(format!("X {}  Y {}  Z {} mm · {}", num(c[0]), num(c[1]), num(c[2]), super::weight(g))).size(12.0));
         }
         let mut again = None;
         if let Some(p) = &d.probe {

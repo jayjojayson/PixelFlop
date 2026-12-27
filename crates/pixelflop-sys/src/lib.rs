@@ -3,6 +3,7 @@
 //!
 //! Auf Systemen ohne die jeweilige Funktion tun die Aufrufe nichts.
 
+pub mod heif;
 pub mod sound;
 pub mod swap;
 pub mod video;

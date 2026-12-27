@@ -64,14 +64,10 @@ pub struct Finish {
 impl Finish {
     pub fn of(l: Option<&Look>) -> Finish {
         let m = l.map_or(0, |l| l.material);
-        let metal = (8..=12).contains(&m);
-        let usual = match m {
-            _ if metal => 0.68,
-            7 => 0.85,
-            4 | 13 => 0.2,
-            _ => 0.42,
-        };
-        Finish { gloss: l.and_then(|l| l.gloss).unwrap_or(usual), metal: l.and_then(|l| l.metal).unwrap_or(metal), clear: l.map_or(0.0, |l| l.clear) }
+        // Glanz und Durchsicht je Werkstoff, in der Reihenfolge der Liste.
+        const USUAL: [(f32, f32); 18] = [(0.42, 0.0), (0.72, 0.12), (0.34, 0.0), (0.26, 0.0), (0.16, 0.0), (0.24, 0.0), (0.9, 0.62), (0.88, 0.35), (0.7, 0.0), (0.8, 0.0), (0.84, 0.0), (0.82, 0.0), (0.56, 0.0), (0.2, 0.0), (0.95, 0.72), (0.08, 0.0), (0.12, 0.0), (0.6, 0.0)];
+        let (gloss, clear) = USUAL.get(m).copied().unwrap_or(USUAL[0]);
+        Finish { gloss: l.and_then(|l| l.gloss).unwrap_or(gloss), metal: l.and_then(|l| l.metal).unwrap_or((8..=12).contains(&m)), clear: l.and_then(|l| l.clear).unwrap_or(clear) }
     }
 }
 

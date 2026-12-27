@@ -329,13 +329,19 @@ impl Net<'_> {
         let size = |t: &[u32]| t.iter().map(|i| self.area[*i as usize]).sum::<f64>();
         let mut f = Surf::plane(self.s.tri(seed as usize)[0], self.n[seed as usize]);
         let mut t = self.grow(&f, seed, free);
-        // Über alle gefundenen Dreiecke gemittelt trifft die Ebene besser.
-        let n = t.iter().fold([0.0; 3], |s, i| mad(s, self.n[*i as usize], self.area[*i as usize]));
-        let v = self.verts(&t);
-        let g = Surf::plane(mul(v.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / v.len() as f64), n);
-        let u = self.grow(&g, seed, free);
-        if size(&u) >= size(&t) * 0.999 {
-            (f, t) = (g, u);
+        // Über alle gefundenen Dreiecke gemittelt trifft die Ebene besser; bei unruhigen Netzen wächst sie so Runde um Runde.
+        for _ in 0..12 {
+            let n = t.iter().fold([0.0; 3], |s, i| mad(s, self.n[*i as usize], self.area[*i as usize]));
+            let v = self.verts(&t);
+            let g = Surf::plane(mul(v.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / v.len() as f64), n);
+            let u = self.grow(&g, seed, free);
+            let (old, new) = (size(&t), size(&u));
+            if new >= old * 0.999 {
+                (f, t) = (g, u);
+            }
+            if new <= old * 1.001 {
+                break;
+            }
         }
         let mut best = size(&t);
         let most = size(&t);
@@ -375,6 +381,10 @@ impl Net<'_> {
 
 /// Erkennt Ebenen, Zylinder, Kegel und Kugeln mit höchstens `tol` Abweichung und legt die Ecken genau darauf.
 pub fn recognize(s: &Solid, tol: f64, feat: u32) -> Result<Solid, Error> {
+    sharpen(s, tol, 0.0, feat)
+}
+/// Wie `recognize`; schmale Reste, die höchstens `reach` neben einer erkannten Fläche liegen, gehen in ihr auf. Verwaschene Kanten werden dadurch wieder scharf.
+pub fn sharpen(s: &Solid, tol: f64, reach: f64, feat: u32) -> Result<Solid, Error> {
     if tol <= 0.0 {
         return Err(Error::Size);
     }
@@ -391,10 +401,10 @@ pub fn recognize(s: &Solid, tol: f64, feat: u32) -> Result<Solid, Error> {
     let mut free = vec![true; count];
     let mut of = vec![u32::MAX; count];
     let mut faces: Vec<Face> = vec![];
-    let mut add_face = |surf: Surf| {
+    fn add_face(faces: &mut Vec<Face>, feat: u32, surf: Surf) -> u32 {
         faces.push(Face::new(Name { feat, part: faces.len() as u32, copy: 0 }, surf));
         faces.len() as u32 - 1
-    };
+    }
     let total: f64 = net.area.iter().sum();
     for seed in order {
         if !free[seed as usize] {
@@ -406,16 +416,58 @@ pub fn recognize(s: &Solid, tol: f64, feat: u32) -> Result<Solid, Error> {
         if t.len() < 2 && share < 0.002 || t.len() < 6 && share < 0.0002 {
             continue;
         }
-        let k = add_face(f);
+        let k = add_face(&mut faces, feat, f);
         for i in t {
             free[i as usize] = false;
             of[i as usize] = k;
         }
     }
+    if reach > 0.0 {
+        for _ in 0..4 {
+            let mut more = vec![];
+            for i in (0..count).filter(|i| of[*i] == u32::MAX) {
+                let p = s.tri(i);
+                let far = |f: u32| p.iter().map(|p| faces[f as usize].surf.dist(*p).map_or(f64::INFINITY, |d| d.0.abs())).fold(0.0, f64::max);
+                let near = net.next[i].iter().filter(|t| **t != u32::MAX && of[**t as usize] != u32::MAX).map(|t| of[*t as usize]).map(|f| (far(f), f)).filter(|n| n.0 <= reach);
+                more.extend(near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|n| (i, n.1)));
+            }
+            if more.is_empty() {
+                break;
+            }
+            more.into_iter().for_each(|(i, f)| of[i] = f);
+        }
+        // Kleine Flächen, die ganz an einer größeren Nachbarin anliegen, sind ein Teil von ihr.
+        for _ in 0..6 {
+            let mut parts: BTreeMap<u32, (f64, Vec<u32>)> = BTreeMap::new();
+            for (i, f) in of.iter().enumerate().filter(|f| *f.1 != u32::MAX) {
+                let p = parts.entry(*f).or_default();
+                p.0 += net.area[i];
+                p.1.push(i as u32);
+            }
+            let mut list: Vec<(f64, u32)> = parts.iter().map(|p| (p.1.0, *p.0)).collect();
+            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut moved: HashMap<u32, ()> = HashMap::new();
+            for (a, f) in list {
+                let t = &parts[&f].1;
+                let v = net.verts(t);
+                let mut to: Vec<u32> = t.iter().flat_map(|i| net.next[*i as usize]).filter(|n| *n != u32::MAX).map(|n| of[n as usize]).filter(|g| *g != u32::MAX && *g != f).collect();
+                to.sort_unstable();
+                to.dedup();
+                let good = |g: u32| parts.get(&g).is_some_and(|p| p.0 > a) && !moved.contains_key(&g) && v.iter().all(|p| faces[g as usize].surf.dist(*p).is_some_and(|d| d.0.abs() <= reach * 0.7));
+                if let Some(g) = to.into_iter().filter(|g| good(*g)).max_by(|x, y| parts[x].0.total_cmp(&parts[y].0)) {
+                    t.iter().for_each(|i| of[*i as usize] = g);
+                    moved.insert(f, ());
+                }
+            }
+            if moved.is_empty() {
+                break;
+            }
+        }
+    }
     // Reste nach glattem Zusammenhang ordnen.
     for seed in 0..count as u32 {
         if of[seed as usize] == u32::MAX {
-            let k = add_face(Surf::Free);
+            let k = add_face(&mut faces, feat, Surf::Free);
             let mut list = vec![seed];
             of[seed as usize] = k;
             while let Some(i) = list.pop() {
@@ -442,7 +494,7 @@ pub fn recognize(s: &Solid, tol: f64, feat: u32) -> Result<Solid, Error> {
     for (v, l) in on {
         let old = verts[v as usize];
         let p = onto(old, l.iter().map(|f| faces[*f as usize].surf));
-        if dist(p, old) <= tol * 4.0 {
+        if dist(p, old) <= (tol * 4.0).max(reach * 2.0) {
             verts[v as usize] = p;
         }
     }

@@ -813,12 +813,12 @@ impl App {
                 }
             });
         }
-        let mut formats: Vec<(BatchFormat, &str)> = flat::Format::ALL.iter().filter(|f| **f != flat::Format::Ico).map(|f| (BatchFormat::Flat(*f), f.name())).collect();
+        let mut formats: Vec<(BatchFormat, &str)> = flat::Format::here().filter(|f| *f != flat::Format::Ico).map(|f| (BatchFormat::Flat(f), f.name())).collect();
         formats.extend([(BatchFormat::Psd, "PSD"), (BatchFormat::Project, "PixelFlop")]);
         let mut format = s.formats.first().copied().unwrap_or(BatchFormat::Flat(flat::Format::Jpeg));
         row(ui, "Format", &mut |ui| _ = choice(ui, "batch-format", &mut format, &formats, 160.0));
         s.formats = vec![format];
-        if format == BatchFormat::Flat(flat::Format::Jpeg) {
+        if matches!(format, BatchFormat::Flat(flat::Format::Jpeg | flat::Format::Heic)) {
             slider(ui, t("Qualität", "Quality"), &mut s.quality, 1.0..=100.0, "");
         }
         let n = s.from.as_ref().map(|d| images(d).len());

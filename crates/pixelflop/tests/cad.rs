@@ -190,7 +190,7 @@ fn every_command_opens_and_closes() {
     assert!((v - 80.0 * 50.0 * 24.0).abs() < 1e-6);
     use CadCmd::*;
     // `Send` öffnet ein echtes Programm und hat einen eigenen Test mit einem Ersatz dafür.
-    let files = [ImportMesh, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportSketch, ToImage, Send, Link, SheetOut];
+    let files = [ImportMesh, ImportCloud, ImportBoard, ExportRobot, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportSketch, ToImage, Send, Link, SheetOut];
     let around = |h: &mut H, c: CadCmd| {
         h.state_mut().cad_run(c);
         h.run_steps(3);
@@ -377,6 +377,68 @@ fn floating_boxes_catch_clicks_and_fold() {
     h.state_mut().cad_run(CadCmd::Params);
     h.run_steps(3);
     assert!(h.state().cad.cards[2].height() > low + 40.0);
+
+    // An der Kopfzeile gezogen, geht jede Box mit. Unten rechts klappt sie nach oben auf, die Kopfzeile bleibt stehen.
+    h.get_by_label("Browser").click();
+    h.run_steps(3);
+    let grab = |h: &H, i: usize| h.state().cad.cards[i].min + vec2(60.0, 16.0);
+    let a = grab(&h, 0);
+    press(&mut h, a, a + vec2(420.0, 60.0));
+    let b = h.state().cad.cards[0];
+    assert!((b.min - boxes[0].min - vec2(420.0, 60.0)).length() < 2.0 && b.height() > 100.0, "{b:?}");
+    let a = grab(&h, 1);
+    press(&mut h, a, a + vec2(-120.0, 250.0));
+    // Die Parameter rücken nach, weil ihr Nachbar weg ist.
+    let c = h.state().cad.cards.clone();
+    assert!((c[2].min.y - boxes[1].min.y).abs() < 2.0, "{c:?}");
+    let a = grab(&h, 2);
+    press(&mut h, a, view.max - vec2(100.0, 24.0));
+    shot(&mut h, "cad-boxen");
+    let c = h.state().cad.cards[2];
+    assert!(c.height() > 100.0 && (c.max.y - view.max.y + 10.0).abs() < 2.0, "{c:?}");
+    let q = c.left_bottom() + vec2(60.0, -16.0);
+    press(&mut h, q, q);
+    let shut = h.state().cad.cards[2];
+    assert!(shut.height() < 45.0 && (shut.max.y - c.max.y).abs() < 2.0, "{shut:?} {c:?} {q:?}");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    press(&mut h, q, q);
+    assert!((h.state().cad.cards[2].min.y - c.min.y).abs() < 2.0);
+    // Ein Doppelklick stellt sie zurück.
+    let a = shut.center();
+    h.run_steps(6);
+    h.event(Event::PointerMoved(a));
+    h.step();
+    for _ in 0..2 {
+        // Beide in einem Bild, sonst liegt zwischen den Klicks zu viel Zeit.
+        h.input_mut().events.extend([true, false].map(|pressed| Event::PointerButton { pos: a, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
+        h.step();
+    }
+    h.run_steps(3);
+    assert!((h.state().cad.cards[2].min.y - boxes[1].min.y).abs() < 2.0);
+}
+
+#[test]
+fn toolbar_tabs_start_tools_with_one_click() {
+    let mut h = new_model(Theme::Dark);
+    // Ohne aufgeklapptes Menü: Quader liegt offen und fragt sofort nach seinen Maßen.
+    let top = h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Quader").min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).unwrap();
+    assert!(top.rect().max.y < 150.0);
+    top.click();
+    h.run_steps(3);
+    assert!(matches!(h.state().m().unwrap().mode, pixelflop::cad::Mode::Form(_)));
+    h.state_mut().cad_rest();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Grundriss").is_none());
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "Gebäude").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Grundriss").is_some());
+    // Eingeklappt bleiben nur die Reiter, ein Klick auf einen anderen holt die Werkzeuge zurück.
+    h.get_by_label("Werkzeuge einklappen").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Grundriss").is_none());
+    h.get_by_label("Werkzeuge zeigen").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Grundriss").is_some());
 }
 
 /// Halter mit Skizze, Bohrungen und Rundungen für die Bilder.
@@ -950,7 +1012,7 @@ fn graphics_card_draws_the_same_picture() {
     assert!(card.runs > 0, "Die Ansicht nutzt die Grafikkarte nicht");
     let k = pixelflop::theme::tk();
     let size = [700, 500];
-    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true), (5, true, false, false), (6, false, true, false), (7, true, false, false), (8, true, false, false), (9, true, true, false)] {
+    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true), (5, true, false, false), (6, false, true, false), (7, true, false, false), (8, true, false, false), (9, true, true, false), (10, true, false, false), (11, false, false, false)] {
         let d = h.state_mut().mm().unwrap();
         let mut s = view::scene(d, &d.design.state(), &k, false);
         s.items[0].tint = vec![(0, [1.0, 0.0, 0.0], 0.6), (3, [0.0, 1.0, 0.0], 0.4)];
@@ -962,9 +1024,15 @@ fn graphics_card_draws_the_same_picture() {
             s.items[0].tex = Some((d.tex(&skin, [180, 120, 70]).unwrap(), pixelflop_cad::math::Map::shift([3.0, 0.0, 1.0])));
             s.items[0].gloss = 0.9;
         }
+        s.items[0].metal = n == 1 || n == 6;
+        // Glas vor und hinter einem festen Körper
+        if n > 9 {
+            s.items[0].clear = if n == 10 { 0.2 } else { 0.7 };
+            s.items.push(pixelflop_cad::view::Item::new(pixelflop_cad::make::primitive(pixelflop_cad::make::Prim::Sphere, [30.0; 3], &pixelflop_cad::math::Frame::XY, 1).unwrap().into(), [0.9, 0.3, 0.1]));
+        }
         s.zebra = n == 7;
         // Offene Fläche, von beiden Seiten zu sehen
-        if n > 7 {
+        if matches!(n, 8 | 9) {
             let b = &s.items[0].solid;
             let keep: Vec<usize> = (0..b.tris.len()).filter(|i| b.of[*i] % 3 != 1).collect();
             let open = pixelflop_cad::solid::Solid::sheet(b.verts.clone(), keep.iter().map(|i| b.tris[*i]).collect(), keep.iter().map(|i| b.of[*i]).collect(), b.faces.clone()).unwrap();
@@ -988,7 +1056,9 @@ fn graphics_card_draws_the_same_picture() {
                 std::fs::write(std::path::Path::new(&dir).join(n + ".rgba"), v).unwrap();
             }
         }
-        assert!(far < 0.004 && mean < 0.8, "Bild {n}: {far:.4} weit daneben, im Mittel {mean:.2}");
+        // Verdeckte Vorderseiten im Glas zeigt nur der Prozessor.
+        let (most, usual) = if n > 9 { (0.03, 3.0) } else { (0.004, 0.8) };
+        assert!(far < most && mean < usual, "Bild {n}: {far:.4} weit daneben, im Mittel {mean:.2}");
     }
 }
 
@@ -1841,4 +1911,146 @@ fn laser_cuts_parts_and_sketches() {
     h.state_mut().set.shop.stock.size = [400.0, 250.0];
     window(&mut h, CadCmd::Laser, "work-laser");
     assert!(h.query_by_label_contains("Schnitte: 3").is_some());
+}
+
+/// Jeder Werkstoff sieht in der Zeichenansicht anders aus, und die Durchsicht wächst mit dem Regler.
+#[test]
+fn materials_show_in_the_drawing() {
+    use pixelflop_cad::model::MATERIALS;
+    use pixelflop_cad::view::render;
+    use serde_json::json;
+    let mut steps = vec![];
+    for i in 0..MATERIALS.len() {
+        let (x, y) = ((i % 6) as f64 * 34.0, (i / 6) as f64 * -40.0);
+        steps.push(boxed([x, y, 0.0], [24.0, 24.0, 6.0]));
+        steps.push(json!({"type": "primitive", "shape": "cylinder", "at": [x, y, 6.0], "size": [18, 18, 14], "op": "join"}));
+    }
+    let mut h = scene(json!(steps));
+    let ids: Vec<_> = h.state().m().unwrap().design.state().bodies.iter().map(|b| b.id).collect();
+    assert_eq!(ids.len(), MATERIALS.len());
+    let d = h.state_mut().mm().unwrap();
+    d.design.edit("x", |m| ids.iter().enumerate().for_each(|(i, b)| m.look_mut(*b).dress(i)));
+    d.touch();
+    shot(&mut h, "cad-werkstoffe");
+    let k = pixelflop::theme::tk();
+    let mean = |h: &mut H, b: usize| {
+        let d = h.state_mut().mm().unwrap();
+        let mut s = view::scene(d, &d.design.state(), &k, true);
+        s.items = vec![s.items[b].clone()];
+        s.lines.clear();
+        let mut c = d.cam;
+        c.fit(&s.items[0].solid.bounds(), 1.0);
+        let p = render(&s, &c, 160, 160, 1).rgba;
+        (0..4).map(|i| p.iter().skip(i).step_by(4).map(|v| *v as f64).sum::<f64>() / 25_600.0).collect::<Vec<_>>()
+    };
+    let all: Vec<_> = (0..MATERIALS.len()).map(|i| mean(&mut h, i)).collect();
+    for (a, b) in [(0, 8), (8, 9), (9, 10), (10, 11), (8, 12), (0, 13), (0, 6), (0, 1), (13, 14), (15, 16), (16, 17)] {
+        let far: f64 = all[a].iter().zip(&all[b]).map(|(a, b)| (a - b).abs()).sum();
+        assert!(far > 4.0, "{} und {} sehen gleich aus: {far:.1}", MATERIALS[a].0, MATERIALS[b].0);
+    }
+    // Stufenlos: Jeder Schritt am Regler lässt mehr hindurch.
+    let mut last = f64::MAX;
+    for p in 0..=10 {
+        let d = h.state_mut().mm().unwrap();
+        d.design.edit("x", |m| m.look_mut(ids[0]).clear = Some(p as f32 / 10.0));
+        d.touch();
+        let a = mean(&mut h, 0)[3];
+        assert!(a < last - 2.0, "{p}: {a} nach {last}");
+        last = a;
+    }
+    // Der Haken allein ändert schon das Bild.
+    let was = mean(&mut h, 2);
+    let d = h.state_mut().mm().unwrap();
+    d.design.edit("x", |m| m.look_mut(ids[2]).metal = Some(true));
+    d.touch();
+    let now = mean(&mut h, 2);
+    assert!(was.iter().zip(&now).map(|(a, b)| (a - b).abs()).sum::<f64>() > 4.0);
+}
+
+fn rooms(h: &mut H) {
+    sketch_of(h, 0.0, |s| {
+        s.add_rect([0.0, 0.0], [7000.0, 5000.0]);
+        s.add_line([4000.0, 0.0], [4000.0, 5000.0]);
+    });
+    h.state_mut().cad_run(CadCmd::Wall);
+    calm(h);
+    shot(h, "cad-waende");
+    key(h, Key::Enter);
+    calm(h);
+    sound(h);
+}
+#[test]
+fn a_house_from_sketch_to_floor_plan() {
+    use pixelflop_cad::house::Sign;
+    use pixelflop_cad::sheet::Look;
+    let mut h = new_model(Theme::Dark);
+    rooms(&mut h);
+    let v = volume(&h);
+    pick(&mut h, CadCmd::Door, &[[1500.0, -120.0, 1200.0]], "cad-tuer");
+    assert!(volume(&h) < v);
+    pick(&mut h, CadCmd::Window, &[[5500.0, -120.0, 1500.0]], "cad-fenster");
+    let d = h.state().m().unwrap();
+    assert_eq!(d.bodies().iter().map(|b| d.body_name(b.0)).collect::<Vec<_>>().len(), 6);
+    let signs = &d.design.state().signs;
+    assert_eq!(signs.iter().filter(|s| matches!(s, Sign::Door { .. })).count(), 1);
+    assert_eq!(signs.iter().filter(|s| matches!(s, Sign::Room { .. })).count(), 2);
+    h.state_mut().cad_run(CadCmd::Home);
+    calm(&mut h);
+    shot(&mut h, "cad-haus");
+    h.state_mut().cad_run(CadCmd::FloorPlan);
+    calm(&mut h);
+    shot(&mut h, "cad-grundriss");
+    let d = h.state().m().unwrap();
+    let s = d.sheet().unwrap();
+    assert!(matches!(s.views[..], [ref v] if matches!(v.look, Look::Plan { h } if h == 1000.0)));
+    assert!(s.marks.len() >= 2, "{}", s.marks.len());
+    let id = s.id;
+    let svg = String::from_utf8(pixelflop::cad::tools::encode(d, "svg", &[], Some(id)).unwrap()).unwrap();
+    assert!(svg.contains("m²"));
+}
+
+#[test]
+fn clouds_boards_and_robots() {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("pixelflop-cad-in-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = |h: &mut H, name: &str, data: &[u8]| {
+        std::fs::write(dir.join(name), data).unwrap();
+        pixelflop::cad::tools::run(h.state_mut(), "open_model", json!({"path": dir.join(name)})).map_err(|e| e.to_string()).unwrap();
+        calm(h);
+    };
+    // Eine Kugel aus 20 000 Messpunkten, in Metern gemessen
+    let mut xyz = String::new();
+    for i in 0..20_000 {
+        let z = 1.0 - (2 * i + 1) as f64 / 20_000.0;
+        let (r, a) = ((1.0 - z * z).sqrt(), i as f64 * 2.399_963);
+        xyz += &format!("{} {} {}\n", 0.02 * r * a.cos(), 0.02 * r * a.sin(), 0.02 * z);
+    }
+    let mut h = new_model(Theme::Dark);
+    let t0 = std::time::Instant::now();
+    open(&mut h, "kugel.xyz", xyz.as_bytes());
+    eprintln!("Wolke: {:?}", t0.elapsed());
+    let want = 4.0 / 3.0 * std::f64::consts::PI * 8000.0;
+    assert!((volume(&h) - want).abs() < want * 0.03, "{} {want}", volume(&h));
+    let id = h.state().m().unwrap().design.model.steps[0].id;
+    h.state_mut().form_edit(id);
+    calm(&mut h);
+    shot(&mut h, "cad-wolke");
+    key(&mut h, Key::Escape);
+    calm(&mut h);
+
+    let pcb = r#"(kicad_pcb (version 20240108) (general (thickness 1.6))
+  (gr_rect (start 100 100) (end 160 140) (layer "Edge.Cuts"))
+  (footprint "Package_SO:SOIC-8" (layer "F.Cu") (at 115 115) (property "Reference" "U1") (fp_rect (start -2 -2.5) (end 2 2.5) (layer "F.Fab")) (pad "1" smd rect (at -2.7 0) (size 1.5 0.6) (layers "F.Cu")))
+  (footprint "Capacitor_THT:CP_Radial" (layer "F.Cu") (at 140 120 90) (property "Reference" "C1") (fp_circle (center 0 0) (end 4 0) (layer "F.Fab")) (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu")))
+)"#;
+    open(&mut h, "lampe.kicad_pcb", pcb.as_bytes());
+    shot(&mut h, "cad-platine");
+    assert_eq!(h.state().m().unwrap().bodies().len(), 3);
+    h.get_by_label("U1");
+
+    let h = hinge();
+    let z = pixelflop::cad::tools::encode(h.state().m().unwrap(), "zip", &[], None).unwrap();
+    assert_eq!(&z[..2], b"PK");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

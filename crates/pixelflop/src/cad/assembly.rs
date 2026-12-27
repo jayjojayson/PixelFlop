@@ -849,14 +849,14 @@ impl App {
                     });
                     ui.label(l.count.to_string());
                     ui.label(&l.material);
-                    ui.label(format!("{} g", num(l.weight)));
+                    ui.label(super::weight(l.weight));
                     ui.label(format!("{} × {} × {}", num(l.size[0]), num(l.size[1]), num(l.size[2])));
                     ui.end_row();
                 }
             });
         });
         let all: f64 = list.iter().map(|l| l.weight * l.count as f64).sum();
-        section(ui, &format!("{} {} · {} g", list.iter().map(|l| l.count).sum::<usize>(), t("Teile", "parts"), num(all)));
+        section(ui, &format!("{} {} · {}", list.iter().map(|l| l.count).sum::<usize>(), t("Teile", "parts"), super::weight(all)));
         if ui.checkbox(&mut d.numbers, t("Nummern in der Ansicht zeigen", "Show numbers in the view")).changed() {
             d.rev += 1;
         }

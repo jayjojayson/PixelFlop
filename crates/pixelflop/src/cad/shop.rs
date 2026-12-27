@@ -510,7 +510,7 @@ impl App {
                     ui.label(format!("{} mm", num(round(r.member.len))));
                     ui.label(cuts(&r.member));
                     ui.label(r.bodies.len().to_string());
-                    ui.label(format!("{} g", num(r.weight)));
+                    ui.label(super::weight(r.weight));
                     ui.end_row();
                 }
             });
@@ -573,7 +573,7 @@ impl App {
             }
         });
         let g: f64 = list.iter().map(|r| r.weight * r.bodies.len() as f64).sum();
-        section(ui, &format!("{} {} · {} g", list.iter().map(|r| r.bodies.len()).sum::<usize>(), t("Teile", "parts"), num(g)));
+        section(ui, &format!("{} {} · {}", list.iter().map(|r| r.bodies.len()).sum::<usize>(), t("Teile", "parts"), super::weight(g)));
         self.shop_keep(shop);
         footer(ui, t("Als CSV sichern …", "Save as CSV…"), true)
     }

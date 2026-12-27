@@ -63,6 +63,18 @@ fn shot(h: &mut H, name: &str) {
     std::fs::create_dir_all(&dir).unwrap();
     h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
 }
+#[test]
+fn start_page_has_no_menu_until_an_area_is_open() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().set.window_menu = true;
+    h.run_steps(3);
+    assert!(h.state().at_start() && h.query_by_label("Datei").is_none());
+    for c in [Cmd::X(pixelflop::more::Extra::Photos), Cmd::X(pixelflop::more::Extra::NewModel)] {
+        h.state_mut().run(c);
+        h.run_steps(4);
+        assert!(!h.state().at_start() && h.query_by_label("Datei").is_some());
+    }
+}
 fn scr(h: &H, p: [f32; 2]) -> Pos2 {
     let a = h.state();
     let (r, v) = (a.ui.canvas.unwrap(), a.d().unwrap().view.unwrap());

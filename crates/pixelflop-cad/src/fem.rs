@@ -32,7 +32,7 @@ const fn stuff(e: f64, nu: f64, density: f64, strength: f64, grow: f64, conduct:
     Stuff { e, nu, density, strength, grow, conduct }
 }
 /// Übliche Richtwerte, in der Reihenfolge von `model::MATERIALS`. Gedruckte Teile halten quer zur Schicht deutlich weniger.
-pub const STUFF: [Stuff; 14] = [
+pub const STUFF: [Stuff; 18] = [
     stuff(3300.0, 0.36, 1.24, 50.0, 68.0, 0.13),
     stuff(2100.0, 0.38, 1.27, 47.0, 60.0, 0.2),
     stuff(2200.0, 0.37, 1.04, 40.0, 90.0, 0.17),
@@ -47,6 +47,10 @@ pub const STUFF: [Stuff; 14] = [
     stuff(120000.0, 0.34, 8.96, 70.0, 16.8, 390.0),
     stuff(114000.0, 0.34, 4.43, 880.0, 8.6, 6.7),
     stuff(11000.0, 0.3, 0.7, 40.0, 5.0, 0.15),
+    stuff(70000.0, 0.22, 2.5, 45.0, 9.0, 1.0),
+    stuff(5000.0, 0.2, 1.6, 5.0, 6.0, 0.6),
+    stuff(30000.0, 0.2, 2.4, 25.0, 10.0, 2.1),
+    stuff(22000.0, 0.15, 1.85, 300.0, 15.0, 0.3),
 ];
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

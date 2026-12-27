@@ -23,5 +23,5 @@ run -p pixelflop-core -p pixelflop-cad -p pixelflop-sys -p pixelflop-update
 run -p pixelflop --lib --bins --test remote --test ai
 # Jeder Oberflächentest öffnet ein eigenes Grafikgerät. Nacheinander, denn der Vulkan-Treiber
 # ohne Grafikkarte belegt für jedes alle Kerne und viel Speicher.
-for t in ui cad i18n gpu; do run -p pixelflop --test "$t" -- --test-threads=1; done
+for t in ui cad photos i18n gpu; do run -p pixelflop --test "$t" -- --test-threads=1; done
 exit "$fail"

@@ -232,6 +232,58 @@ fn browse_rate_filter_and_compare() {
 }
 
 #[test]
+fn many_photos_are_developed_together() {
+    let d = folder("batch");
+    let mut h = app(Theme::Dark);
+    h.state_mut().photo_folder(d.clone());
+    settle(&mut h);
+    let names = ["DSC_0107.jpg", "DSC_0108.jpg", "DSC_0109.jpg", "DSC_0110.jpg"];
+    let dev = |n: &str| shelf::side(&d.join(n)).and_then(|s| s.develop).unwrap_or(vec![0.0; photo::COUNT]);
+    pick(&mut h, &names);
+    h.state_mut().set.photo.thumb = 150.0;
+    h.get_by_label("4 Fotos gemeinsam einstellen");
+    // Ein Zug am Regler gilt für alle, die Vorschauen gehen schon dabei mit.
+    let s = h.get_by_label("Temperatur").rect();
+    let a = s.center() + vec2(-115.0, 20.0);
+    let b = a + vec2(40.0, 0.0);
+    let hold = |h: &mut H, p: Pos2, down: bool| {
+        h.event(Event::PointerMoved(p));
+        h.run_steps(2);
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    };
+    hold(&mut h, a, true);
+    h.event(Event::PointerMoved(b));
+    settle(&mut h);
+    assert!(names.iter().all(|n| dev(n)[0] == 0.0), "erst beim Loslassen in die Datei");
+    shot(&mut h, "fotos-stapel");
+    hold(&mut h, b, false);
+    settle(&mut h);
+    let v = dev(names[0])[0];
+    assert!(v != 0.0 && names.iter().all(|n| dev(n)[0] == v), "{v}");
+    assert_eq!(dev("DSC_0111.jpg")[0], 0.0);
+    // Mit Unterschieden wandert jedes Foto um denselben Betrag.
+    h.state_mut().photo_develop(vec![d.join(names[1])], { let mut n = vec![0.0; photo::COUNT]; n[0] = v / 2.0; n }, vec![0]);
+    h.get_by_label("Unterschiede behalten").click();
+    settle(&mut h);
+    hold(&mut h, b, true);
+    hold(&mut h, b + vec2(10.0, 0.0), false);
+    settle(&mut h);
+    let (x, y) = (dev(names[0])[0], dev(names[1])[0]);
+    assert!(x != v && (x - y - v / 2.0).abs() < 0.02, "{v} {x} {y}");
+    // Kopieren und mit einem Schritt in andere einfügen
+    pick(&mut h, &names[..1]);
+    h.state_mut().run(Cmd::Copy);
+    pick(&mut h, &["DSC_0111.jpg", "DSC_0112.jpg"]);
+    h.state_mut().run(Cmd::Paste);
+    settle(&mut h);
+    assert!(dev("DSC_0111.jpg") == dev(names[0]) && dev("DSC_0112.jpg") == dev(names[0]));
+    h.state_mut().run(Cmd::Undo);
+    settle(&mut h);
+    assert!(dev("DSC_0111.jpg")[0] == 0.0 && dev("DSC_0112.jpg")[0] == 0.0);
+}
+
+#[test]
 fn develop_transfers_and_opens() {
     let d = folder("develop");
     std::fs::write(d.join("RAW_1.dng"), dng::dng(600, 400, 1, |x, y| [0.1 + x as f32 / 1500.0, 0.25, 0.1 + y as f32 / 1200.0])).unwrap();
@@ -339,4 +391,24 @@ fn rename_collect_and_output() {
     h.state_mut().run(Cmd::X(Extra::Output));
     h.run_steps(3);
     assert!(matches!(h.state().dialog, Some(Dialog::Ask(Ask::Pics(PicsAsk::Output(_))))));
+}
+
+#[test]
+fn heic_photos_show_up_and_develop() {
+    if !pixelflop_core::io::heif::can_write() {
+        eprintln!("Dieses System schreibt kein HEIC.");
+        return;
+    }
+    let d = home().join("heic");
+    std::fs::create_dir_all(&d).unwrap();
+    let o = flat::ExportOptions { format: flat::Format::Heic, quality: 90, info: FileInfo { shot: Some(Box::new(Shot { iso: 640, ..Default::default() })), ..Default::default() }, ..Default::default() };
+    std::fs::write(d.join("Handy.heic"), flat::encode(&land(4, 1.0, 0.0), &Default::default(), &o).unwrap()).unwrap();
+    let mut h = app(Theme::Dark);
+    h.state_mut().photo_folder(d.clone());
+    settle(&mut h);
+    assert_eq!(h.state().pics.shown.len(), 1);
+    shot(&mut h, "fotos-heic");
+    let f = h.state().pics.all[0].facts.clone().expect("gelesen");
+    assert_eq!(f.info.shot.as_ref().map(|s| s.iso), Some(640));
+    assert_eq!((f.w, f.h), (land(4, 1.0, 0.0).w, land(4, 1.0, 0.0).h));
 }

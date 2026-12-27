@@ -18,7 +18,7 @@ use std::sync::Arc;
 pub const EXT: &str = "pixelflop3d";
 /// Formate, die Körper aufnehmen.
 pub const OUT: [&str; 5] = ["stl", "3mf", "obj", "ply", "step"];
-pub const IN: [&str; 5] = ["stl", "3mf", "obj", "step", "stp"];
+pub const IN: [&str; 18] = ["stl", "3mf", "obj", "ply", "off", "step", "stp", "iges", "igs", "brep", "brp", "fcstd", "pcd", "xyz", "pts", "asc", "emn", "kicad_pcb"];
 
 /// Körper zum Ausgeben: Name, Netz, Farbe.
 pub struct Part {
@@ -52,7 +52,7 @@ pub fn write(parts: &[Part], ext: &str) -> Result<Vec<u8>, Error> {
         _ => Err(Error::Format),
     }
 }
-fn stl(parts: &[Part]) -> Vec<u8> {
+pub(crate) fn stl(parts: &[Part]) -> Vec<u8> {
     let n: usize = parts.iter().map(|p| p.solid.tris.len()).sum();
     let mut o = vec![0u8; 80];
     o[..18].copy_from_slice(b"PixelFlop 3D (mm) ");
@@ -137,8 +137,27 @@ fn threemf(parts: &[Part]) -> Result<Vec<u8>, Error> {
 pub fn import(m: &mut Model, data: &[u8], ext: &str) -> Result<bool, Error> {
     // Der nächste Schritt bekommt die übernächste Nummer, davor kommt die seines Netzes.
     let feat = m.next + 2;
+    if crate::cloud::EXT.contains(&ext) || ext == "ply" {
+        let r = crate::cloud::read(data, ext)?;
+        if r.t.is_empty() {
+            let c = r.cloud()?;
+            // Scanner liefern oft Meter.
+            let b = c.bounds().size();
+            let k = if b[0].max(b[1]).max(b[2]) < 8.0 { 1000.0 } else { 1.0 };
+            let edge = c.fits() * k;
+            let blob = m.id();
+            m.blobs.insert(blob, Blob::Cloud(Arc::new(c)));
+            m.push(Kind::Cloud { blob, k: k.into(), edge: edge.into(), tol: (edge * 0.05).into(), smooth: (edge * 0.3).into() });
+            return Ok(false);
+        }
+    }
     let list = match ext {
+        "emn" => return board(m, crate::ecad::idf(data, None)?),
+        "kicad_pcb" => return board(m, crate::ecad::kicad(data)?),
         "step" | "stp" => crate::step::read(data, feat)?,
+        "iges" | "igs" => crate::step::iges(data, feat)?,
+        "brep" | "brp" => crate::step::brep(data, feat)?,
+        "fcstd" => crate::step::fcstd(data, feat)?,
         _ => {
             let (solid, mended) = read(data, ext, feat)?;
             vec![crate::step::Piece { name: String::new(), solid, color: None, mended }]
@@ -159,6 +178,23 @@ pub fn import(m: &mut Model, data: &[u8], ext: &str) -> Result<bool, Error> {
     Ok(fixed)
 }
 
+/// Legt eine Leiterplatte mit ihren Bauteilen als Schritte in ein Modell.
+pub fn board(m: &mut Model, b: crate::ecad::Board) -> Result<bool, Error> {
+    for (i, p) in b.solids()?.into_iter().enumerate() {
+        let blob = m.id();
+        let mut s = p.solid;
+        s.faces.iter_mut().for_each(|f| f.name.feat = blob + 1);
+        m.blobs.insert(blob, Blob::Mesh(Arc::new(s)));
+        let id = m.push(Kind::Mesh { blob });
+        let l = m.look_mut(BodyId(id, 0));
+        if i == 0 {
+            l.dress(crate::ecad::MATERIAL);
+        }
+        (l.name, l.color) = (p.name, p.color);
+    }
+    Ok(false)
+}
+
 type Soup = (Vec<V3>, Vec<[u32; 3]>);
 /// Liest ein Netz. Kleine Löcher werden geschlossen; das zweite Ergebnis sagt, ob das nötig war.
 pub fn read(data: &[u8], ext: &str, feat: u32) -> Result<(Solid, bool), Error> {
@@ -166,6 +202,8 @@ pub fn read(data: &[u8], ext: &str, feat: u32) -> Result<(Solid, bool), Error> {
         "stl" => read_stl(data),
         "obj" => read_obj(&String::from_utf8_lossy(data)),
         "3mf" => read_3mf(data)?,
+        "ply" => crate::cloud::read(data, ext).map(|r| Some((r.v, r.t)))?,
+        "off" => read_off(&String::from_utf8_lossy(data)),
         _ => return Err(Error::Format),
     }
     .ok_or(Error::Damaged)?;
@@ -177,6 +215,36 @@ pub fn read(data: &[u8], ext: &str, feat: u32) -> Result<(Solid, bool), Error> {
             Solid::from_soup(v, t, feat).map(|s| (s, true))
         }
     }
+}
+fn read_off(s: &str) -> Option<Soup> {
+    let mut w = s.lines().map(|l| l.split('#').next().unwrap_or("")).flat_map(str::split_ascii_whitespace);
+    let kind = w.next()?;
+    if !kind.ends_with("OFF") {
+        return None;
+    }
+    // Manche Dateien schreiben die erste Zahl direkt hinter die Kennung in eine eigene Zeile, andere Farben hinter jede Ecke.
+    let (n, m) = (w.next()?.parse::<usize>().ok()?, w.next()?.parse::<usize>().ok()?);
+    w.next()?;
+    let extra = usize::from(kind.contains('N')) * 3 + usize::from(kind.contains('C')) * 4;
+    let mut v = vec![];
+    for _ in 0..n {
+        let mut p = [0.0; 3];
+        for c in &mut p {
+            *c = w.next()?.parse().ok()?;
+        }
+        v.push(p);
+        (0..extra).for_each(|_| _ = w.next());
+    }
+    // Farben hinter einer Fläche stehen in derselben Zeile, deshalb zählt hier die Zeile.
+    let rows = s.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty());
+    let rows: Vec<&str> = rows.collect();
+    let mut t = vec![];
+    for l in &rows[rows.len().checked_sub(m)?..] {
+        let i: Vec<u32> = l.split_ascii_whitespace().map_while(|w| w.parse().ok()).collect();
+        let r = i.get(1..=*i.first()? as usize)?;
+        t.extend((1..r.len().max(2) - 1).map(|k| [r[0], r[k], r[k + 1]]));
+    }
+    t.iter().flatten().all(|i| (*i as usize) < n).then_some((v, t))
 }
 fn read_stl(d: &[u8]) -> Option<Soup> {
     let n = d.get(80..84).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
@@ -291,7 +359,7 @@ impl Local for roxmltree::Node<'_, '_> {
 }
 /// Verbindet fast gleiche Ecken, wirft doppelte Dreiecke weg und schließt Löcher.
 /// Dreht Dreiecke um, die gegen ihre Nachbarn laufen; je Stück entscheidet die Mehrheit.
-fn align(t: &mut [[u32; 3]]) {
+pub(crate) fn align(t: &mut [[u32; 3]]) {
     let mut on: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
     for (i, t) in t.iter().enumerate() {
         (0..3).for_each(|k| on.entry((t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3]))).or_default().push(i as u32));
@@ -596,8 +664,8 @@ struct Head {
     version: u32,
     model: Model,
 }
-/// 2: verknüpfte Dateien.
-const VERSION: u32 = 2;
+/// 2: verknüpfte Dateien. 3: Punktwolken, Wände und Öffnungen.
+const VERSION: u32 = 3;
 
 pub fn save(m: &Model, thumb: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
     save_all(m, thumb, &[])
@@ -605,7 +673,7 @@ pub fn save(m: &Model, thumb: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
 /// Sichert ein Modell mit seinen früheren Ständen.
 pub fn save_all(m: &Model, thumb: Option<Vec<u8>>, past: &[Version]) -> Result<Vec<u8>, Error> {
     let bad = |e: &dyn std::fmt::Display| Error::File(e.to_string());
-    let head = Head { format: "PixelFlop 3D".into(), version: if m.steps.iter().any(|s| matches!(s.kind, crate::model::Kind::Link { .. })) { VERSION } else { 1 }, model: m.clone() };
+    let head = Head { format: "PixelFlop 3D".into(), version: m.steps.iter().map(|s| match s.kind { Kind::Cloud { .. } | Kind::Wall { .. } | Kind::Opening { .. } => 3, Kind::Link { .. } => 2, _ => 1 }).max().unwrap_or(1), model: m.clone() };
     let mut files = vec![("mimetype".to_string(), b"application/x-pixelflop-3d".to_vec(), false), ("model.json".into(), serde_json::to_vec_pretty(&head).map_err(|e| bad(&e))?, true)];
     if let Some(t) = thumb {
         files.push(("preview.png".into(), t, false));
@@ -629,6 +697,7 @@ pub fn save_all(m: &Model, thumb: Option<Vec<u8>>, past: &[Version]) -> Result<V
                 files.push((format!("blobs/{k}.mesh"), d, true));
                 files.push((format!("blobs/{k}.json"), faces, true));
             }
+            Blob::Cloud(c) => files.push((format!("blobs/{k}.points"), c.pack(), true)),
             Blob::Image(w, h, px) => {
                 let mut d = vec![];
                 [*w, *h].iter().for_each(|n| d.extend((*n as u32).to_le_bytes()));
@@ -664,6 +733,7 @@ pub fn load_all(data: &[u8]) -> Result<(Model, Vec<Version>), Error> {
                 }
                 Blob::Image(w, h, Arc::new(d[8..].to_vec()))
             }
+            "points" => Blob::Cloud(Arc::new(crate::cloud::Cloud::unpack(&d).ok_or(Error::Damaged)?)),
             "mesh" => {
                 let faces: Vec<Face> = z.get(&format!("blobs/{id}.json")).and_then(|f| serde_json::from_slice(&f).ok()).ok_or(Error::Damaged)?;
                 Blob::Mesh(Arc::new(mesh(&d, faces).ok_or(Error::Damaged)?))

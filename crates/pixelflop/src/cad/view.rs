@@ -117,12 +117,12 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
             for (p, w) in d.sel.iter().map(|p| (&p.0, 0.6)).chain(d.hover.iter().map(|p| (&p.0, 0.28))) {
                 match p {
                     Pick::Body(x) if *x == b.id => {
-                        color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * w * 0.8);
-                        hot = hot.max(w * 0.8);
+                        color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * w * 0.25);
+                        hot = hot.max(w * 0.25);
                     }
                     Pick::Comp(c) if owner == Some(*c) => {
-                        color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * w * 0.8);
-                        hot = hot.max(w * 0.8);
+                        color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * w * 0.25);
+                        hot = hot.max(w * 0.25);
                     }
                     Pick::Face(x, f) if *x == b.id && (*f as usize) < b.solid.faces.len() => match tint.iter_mut().find(|t| t.0 == *f) {
                         Some(t) => t.1 = std::array::from_fn(|i| t.1[i] + (accent[i] - t.1[i]) * w),
@@ -136,10 +136,13 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
         let paint = paint.or_else(|| d.probe.as_ref().filter(|_| extras && d.play.is_none() && !sketching).and_then(|p| p.paint.get(&b.id)).filter(|p| p.len() == b.solid.tris.len()).cloned());
         if tex.is_some() && hot > 0.0 {
             // Über einer Textur trägt jede Fläche die Farbe der Auswahl.
-            tint.extend((0..b.solid.faces.len() as u32).filter(|f| !tint.iter().any(|t| t.0 == *f)).collect::<Vec<_>>().into_iter().map(|f| (f, accent, hot * 0.6)));
+            tint.extend((0..b.solid.faces.len() as u32).filter(|f| !tint.iter().any(|t| t.0 == *f)).collect::<Vec<_>>().into_iter().map(|f| (f, accent, hot)));
         }
-        s.items.push(Item { solid: b.solid.clone(), color, tint, paint, ghost: sketching || extras && finish.clear > 0.35, tex, gloss: finish.gloss });
-        if d.edges || d.wire || !extras {
+        s.items.push(Item { solid: b.solid.clone(), color, tint, paint, ghost: sketching, tex, gloss: finish.gloss, metal: finish.metal, clear: finish.clear });
+        // Gewählte Körper zeigt vor allem ihr Umriss, damit der Werkstoff zu erkennen bleibt.
+        if hot > 0.0 && !sketching {
+            s.lines.extend(edge_lines(&b.solid, rgba(k.accent2, if hot > 0.12 { 1.0 } else { 0.7 }), if hot > 0.12 { 2.2 } else { 1.6 }, false));
+        } else if d.edges || d.wire || !extras {
             let c = if s.wire || sketching { rgba(k.muted, 0.8) } else { rgba(ink, 0.85) };
             s.lines.extend(edge_lines(&b.solid, c, if sketching { 1.0 } else { 1.25 }, true));
         }
@@ -424,9 +427,9 @@ pub fn facts(d: &CadDoc, p: &Pick) -> Vec<(&'static str, String)> {
                     v.push((t("Offene Fläche", "Open surface"), format!("{} cm²", num(m.area / 100.0))));
                     return v;
                 }
-                v.push((t("Volumen", "Volume"), format!("{} cm³", num(m.volume / 1000.0))));
+                v.push((t("Volumen", "Volume"), super::space(m.volume)));
                 v.push((t("Oberfläche", "Surface"), format!("{} cm²", num(m.area / 100.0))));
-                v.push((t("Gewicht", "Weight"), format!("{} g", num(super::grams(m.volume, mat)))));
+                v.push((t("Gewicht", "Weight"), super::weight(super::grams(m.volume, mat))));
             }
         }
         _ => {}
@@ -1118,6 +1121,17 @@ fn overlays(d: &CadDoc, st: &State, eye: &Eye, p: &Painter, sel: &[Pick]) {
         if let Pick::Point(r) = x {
             if let Some(q) = st.point(r).ok().and_then(|w| eye.to(w)) {
                 p.circle(q, 5.0, k.accent2, Stroke::new(1.5, k.panel2));
+            }
+        }
+    }
+    // Beim Nachbauen einer Punktwolke bleiben die Messpunkte sichtbar.
+    if let Mode::Form(f) = &d.mode
+        && let Kind::Cloud { blob, k: scale, .. } = &f.kind
+        && let (Some(Blob::Cloud(c)), Ok(s)) = (d.design.model.blobs.get(blob), scale.get(&d.design.vars))
+    {
+        for w in c.p.iter().step_by(c.p.len() / 6000 + 1) {
+            if let Some(q) = eye.to(w.map(|v| f64::from(v) * s)) {
+                p.rect_filled(Rect::from_center_size(q, Vec2::splat(2.0)), 0.0, BRAND_CAP);
             }
         }
     }

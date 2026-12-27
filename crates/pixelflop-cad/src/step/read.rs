@@ -21,8 +21,12 @@ pub struct Piece {
 /// Obergrenze für Exemplare einer Baugruppe.
 const MOST: usize = 5000;
 
-struct File {
-    e: HashMap<u32, Entity>,
+#[derive(Default)]
+pub(super) struct File {
+    pub e: HashMap<u32, Entity>,
+    /// Fertige Kurven und Flächen aus anderen Formaten; sie gehen den Einträgen vor.
+    pub curves: HashMap<u32, Curve>,
+    pub skins: HashMap<u32, Skin>,
 }
 impl File {
     fn get(&self, i: u32) -> &[(String, Vec<Val>)] {
@@ -61,6 +65,9 @@ impl File {
     fn curve(&self, i: u32, deep: usize) -> Option<Curve> {
         if deep > 8 {
             return None;
+        }
+        if let Some(c) = self.curves.get(&i) {
+            return Some(c.clone());
         }
         if self.part(i, "B_SPLINE_CURVE").is_some() || self.first(i).is_some_and(|p| matches!(p.0, "B_SPLINE_CURVE_WITH_KNOTS" | "BEZIER_CURVE" | "QUASI_UNIFORM_CURVE" | "UNIFORM_CURVE")) {
             return self.spline(i);
@@ -108,6 +115,9 @@ impl File {
     fn skin(&self, i: u32, angle: f64, deep: usize) -> Option<Skin> {
         if deep > 8 {
             return None;
+        }
+        if let Some(s) = self.skins.get(&i) {
+            return Some(s.clone());
         }
         if self.part(i, "B_SPLINE_SURFACE").is_some() || self.first(i).is_some_and(|p| matches!(p.0, "B_SPLINE_SURFACE_WITH_KNOTS" | "BEZIER_SURFACE" | "QUASI_UNIFORM_SURFACE" | "UNIFORM_SURFACE")) {
             return self.net(i);
@@ -215,7 +225,7 @@ fn even(deg: usize, n: usize, bezier: bool, plain: bool) -> Vec<f64> {
 }
 
 /// Sammelt Ecken und Dreiecke eines Körpers.
-struct Mesher<'a> {
+pub(super) struct Mesher<'a> {
     f: &'a File,
     feat: u32,
     angle: f64,
@@ -228,7 +238,65 @@ struct Mesher<'a> {
     faces: Vec<Face>,
     bad: bool,
 }
-impl Mesher<'_> {
+impl<'a> Mesher<'a> {
+    pub fn new(f: &'a File, feat: u32, angle: f64, tol: f64) -> Self {
+        Mesher { f, feat, angle, tol, verts: vec![], dots: HashMap::new(), edges: HashMap::new(), tris: vec![], of: vec![], faces: vec![], bad: false }
+    }
+    pub fn count(&self) -> usize {
+        self.faces.len()
+    }
+    pub fn faces(&mut self, list: &[(u32, bool)]) {
+        for (f, flip) in list {
+            if self.face(*f, *flip).is_none() {
+                self.bad = true;
+            }
+        }
+    }
+    /// Zerlegt in zusammenhängende Stücke mit einheitlicher Außenseite, jeweils mit der Nummer ihrer ersten Fläche.
+    pub fn pieces(mut self) -> Vec<(usize, Self)> {
+        let first: Vec<Option<usize>> = (0..self.faces.len()).map(|f| self.of.iter().position(|o| *o as usize == f)).collect();
+        let was: Vec<Option<[u32; 3]>> = first.iter().map(|i| i.map(|i| self.tris[i])).collect();
+        crate::io::align(&mut self.tris);
+        for (f, (i, t)) in first.iter().zip(&was).enumerate() {
+            // Gewendete Flächen nehmen ihre genaue Form mit.
+            if i.map(|i| self.tris[i]) != *t {
+                if let Some(p) = &mut self.faces[f].patch {
+                    Arc::make_mut(p).turn();
+                }
+            }
+        }
+        let mut up: Vec<usize> = (0..self.faces.len()).collect();
+        fn root(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        let mut seen: HashMap<(u32, u32), usize> = HashMap::new();
+        for (t, f) in self.tris.iter().zip(&self.of) {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                let o = *seen.entry((a.min(b), a.max(b))).or_insert(*f as usize);
+                let (x, y) = (root(&mut up, o), root(&mut up, *f as usize));
+                up[x.max(y)] = x.min(y);
+            }
+        }
+        let mut out: BTreeMap<usize, Self> = BTreeMap::new();
+        let mut at: HashMap<u32, u32> = HashMap::new();
+        let mut to: HashMap<u32, u32> = HashMap::new();
+        for (t, f) in self.tris.iter().zip(&self.of) {
+            let m = out.entry(root(&mut up, *f as usize)).or_insert_with(|| Mesher { bad: self.bad, ..Mesher::new(self.f, self.feat, self.angle, self.tol) });
+            let g = *at.entry(*f).or_insert_with(|| {
+                m.faces.push(self.faces[*f as usize].clone());
+                m.faces.len() as u32 - 1
+            });
+            let t = t.map(|i| *to.entry(i).or_insert_with(|| m.vert(self.verts[i as usize])));
+            m.tris.push(t);
+            m.of.push(g);
+        }
+        out.into_iter().collect()
+    }
     fn vert(&mut self, p: V3) -> u32 {
         self.verts.push(p);
         self.verts.len() as u32 - 1
@@ -426,14 +494,17 @@ impl Mesher<'_> {
     }
     /// Hülle eines Körpers; Hohlräume zeigen nach innen, auch wenn die Datei es anders sagt.
     fn closed(&mut self, i: u32, hollow: bool) {
+        self.hull(hollow, |m| m.shell(i, false));
+    }
+    pub fn hull(&mut self, hollow: bool, f: impl FnOnce(&mut Self)) {
         let from = self.tris.len();
-        self.shell(i, false);
+        f(self);
         let v: f64 = self.tris[from..].iter().map(|t| { let p = t.map(|i| self.verts[i as usize]); dot(p[0], cross(p[1], p[2])) }).sum();
         if (v < 0.0) != hollow {
             self.tris[from..].iter_mut().for_each(|t| t.swap(1, 2));
         }
     }
-    fn done(self, k: f64, open: bool) -> Result<(Solid, bool), Error> {
+    pub fn done(self, k: f64, open: bool) -> Result<(Solid, bool), Error> {
         let Mesher { verts, tris, of, faces, bad, feat, .. } = self;
         if tris.is_empty() {
             return Err(Error::Empty);
@@ -500,7 +571,7 @@ fn onto(a: &Frame, b: &Frame) -> Map {
 
 /// Alle Körper einer Datei in Millimetern.
 pub fn read(data: &[u8], feat: u32) -> Result<Vec<Piece>, Error> {
-    let f = File { e: parse(data).ok_or(Error::Damaged)? };
+    let f = File { e: parse(data).ok_or(Error::Damaged)?, ..File::default() };
     const REPS: [&str; 6] = ["SHAPE_REPRESENTATION", "ADVANCED_BREP_SHAPE_REPRESENTATION", "FACETED_BREP_SHAPE_REPRESENTATION", "MANIFOLD_SURFACE_SHAPE_REPRESENTATION", "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION", "SHAPE_REPRESENTATION_WITH_PARAMETERS"];
     let mut reps: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut ctx: HashMap<u32, u32> = HashMap::new();
@@ -654,7 +725,7 @@ pub fn read(data: &[u8], feat: u32) -> Result<Vec<Piece>, Error> {
     for (i, r, m, name) in found {
         let made = made.entry(i).or_insert_with(|| {
             let (k, angle) = ctx.get(&r).or_else(|| ctx.values().next()).map_or((1.0, 1.0), |c| f.units(*c));
-            let mut x = Mesher { f: &f, feat, angle, tol: 0.01 / k, verts: vec![], dots: HashMap::new(), edges: HashMap::new(), tris: vec![], of: vec![], faces: vec![], bad: false };
+            let mut x = Mesher::new(&f, feat, angle, 0.01 / k);
             let (n, a) = f.first(i)?;
             let open = n.ends_with("SURFACE_MODEL") && a.get(1)?.ids().iter().any(|s| f.first(*s).is_some_and(|e| e.0 != "CLOSED_SHELL"));
             match n {

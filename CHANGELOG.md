@@ -3,6 +3,42 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.2] – 2026-12-27
+
+### Neu: HEIC und AVIF
+- **HEIC und AVIF öffnen**, auch im Fotobereich, mit Aufnahmedaten, Farbprofil und richtiger Drehung. Auf dem Mac speichert PixelFlop auch als HEIC.
+- PixelFlop bringt dafür keine lizenzpflichtigen Teile mit. Auf dem Mac liest das Betriebssystem die Dateien, unter Windows die HEIF- und HEVC-Erweiterungen aus dem Microsoft Store, unter Linux das Programm `heif-dec`. Fehlt etwas, sagt PixelFlop, was zu installieren ist.
+
+### Neu: Mehrere Fotos gemeinsam bearbeiten
+- **Fotos markieren und einstellen:** Die Regler wirken auf alle markierten Fotos. Entweder bekommen alle denselben Wert, oder jedes Foto ändert sich ausgehend von seinem eigenen.
+- **Entwicklung kopieren und einfügen**, vollständig oder nur ausgewählte Einstellungen, auch über Tasten und Rechtsklick.
+
+### Neu: Oberfläche im 3D-Bereich
+- **Werkzeugleiste mit Reitern:** Die wichtigsten Werkzeuge liegen offen und starten mit einem Klick. Ein Klick auf den Gruppennamen zeigt alle, ein Doppelklick auf einen Reiter klappt die Leiste ein.
+- **Schwebende Boxen:** Browser, Eigenschaften und Parameter lassen sich frei verschieben und merken sich ihren Platz. Unten im Fenster klappen sie nach oben auf.
+- **Werkstoffe sind in der Zeichenansicht zu erkennen:** Metall glänzt, Kunststoff schimmert, Polycarbonat und Glas sind durchsichtig. Neu sind Glas, Mauerwerk, Beton und Leiterplatte.
+
+### Neu: Gebäude
+- **Wände** aus den Linien einer Skizze, mit Dicke und Höhe. Ecken und Anschlüsse verbinden sich von selbst.
+- **Türen, Fenster und Durchbrüche** auf eine Wand klicken, mit Rahmen, Flügeln, Brüstung und Öffnungswinkel.
+- **Grundriss** als Zeichnungsblatt mit Türbögen, Raumflächen und Außenmaßen, als PDF, DXF oder SVG.
+
+### Neu: Nachbauen und Austausch
+- **IGES, BREP und FreeCAD-Dateien** lesen, dazu PLY und OFF.
+- **Punktwolken und Scans** (PLY, PCD, XYZ, PTS, ASC): PixelFlop baut daraus einen geschlossenen Körper und erkennt Ebenen, Zylinder und Kugeln. Feinheit und Glättung bleiben änderbar.
+- **Leiterplatten** aus KiCad und IDF einlesen, mit Bohrungen und Bauteilen.
+- **Ausgabe für Roboter-Simulation** als URDF mit Bauteilen, Gelenken, Grenzen, Gewicht und Trägheit.
+- Assistent, MCP und Skripte können all das ebenfalls.
+
+### Geändert
+- Der Startbildschirm zeigt keine Menüleiste mehr. Sie erscheint, sobald ein Bereich gewählt ist.
+- Große Gewichte und Rauminhalte stehen in kg, t und m³.
+
+### Behoben
+- „Durchsichtigkeit“ wirkt stufenlos statt wie ein Schalter.
+- „Metallisch“ ist in der Zeichenansicht zu sehen.
+- „Glätten bis“ bei „Netz verbessern“ zeigt die richtige Einheit mm statt Grad.
+
 ## [0.3.1] – 2026-12-26
 
 ### Neu: Bewegung und Video

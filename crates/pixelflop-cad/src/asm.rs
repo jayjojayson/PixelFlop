@@ -471,8 +471,33 @@ fn swung(f: &Frame, n: V3) -> (V3, V3) {
     (spin(f.x, unit(axis), a), spin(f.y, unit(axis), a))
 }
 
+/// Baum der Bauteile: Gelenke mit ihren Lagen in der Nullstellung.
+#[derive(Default)]
+pub struct Chain {
+    /// Bauteile, an denen alles andere hängt, mit ihrer Lage.
+    pub roots: Vec<(u32, Map)>,
+    pub links: Vec<Hinge>,
+    /// Gelenke, die eine Schleife schließen.
+    pub loops: Vec<u32>,
+}
+pub struct Hinge {
+    pub joint: u32,
+    pub parent: u32,
+    pub child: u32,
+    /// Vom Gelenk zum oberen Bauteil und vom unteren Bauteil zum Gelenk.
+    pub at: Map,
+    pub own: Map,
+    /// Das Gelenk zählt vom unteren Bauteil aus, die Achse zeigt also umgekehrt.
+    pub back: bool,
+}
+pub fn chain(m: &Model, st: &State, vars: &Vars) -> Chain {
+    work(m, st, vars, &Values::new(), None).1
+}
 /// Legt alle Bauteile nach ihren Gelenken. `set` übersteuert Stellungen, `lead` ist das Gelenk, das in einer Schleife führt.
 pub fn solve(m: &Model, st: &State, vars: &Vars, set: &Values, lead: Option<u32>) -> Pose {
+    work(m, st, vars, set, lead).0
+}
+fn work(m: &Model, st: &State, vars: &Vars, set: &Values, lead: Option<u32>) -> (Pose, Chain) {
     let asm = &m.asm;
     let mut out = Pose::default();
     let mut arms: Vec<Arm> = vec![];
@@ -586,7 +611,17 @@ pub fn solve(m: &Model, st: &State, vars: &Vars, set: &Values, lead: Option<u32>
         vals.insert(a.j.id, a.j.way.read(&a.seen(&out.maps[&a.j.a], &out.maps[&a.j.b])));
     }
     out.values = vals;
-    out
+    let links = tree
+        .iter()
+        .map(|(i, fwd)| {
+            let a = &arms[*i];
+            let near = a.base.then(&a.a);
+            let (joint, back) = (a.j.id, !fwd);
+            if *fwd { Hinge { joint, parent: a.j.a, child: a.j.b, at: near, own: a.b.back(), back } } else { Hinge { joint, parent: a.j.b, child: a.j.a, at: a.b, own: near.back(), back } }
+        })
+        .collect();
+    let chain = Chain { roots: start.iter().map(|c| (*c, rest[c])).collect(), links, loops: loops.iter().map(|i| arms[*i].j.id).collect() };
+    (out, chain)
 }
 /// Stellt freie Gelenke so nach, dass sich Schleifen schließen: gedämpfte kleinste Quadrate.
 #[allow(clippy::too_many_arguments)]

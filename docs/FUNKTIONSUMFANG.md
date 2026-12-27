@@ -278,6 +278,19 @@ AVI mit JPEG-Bildern liest und schreibt PixelFlop auf allen Systemen selbst.
 Alle Berechnungen sind Näherungen für gleichmäßiges Material. Sie helfen beim Entwerfen, ersetzen aber keinen Nachweis für Teile, von denen
 Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohne Material probefahren.
 
+### Seit 0.3.2: HEIC, Fotos gemeinsam bearbeiten, Gebäude und Austausch
+
+| Bereich | Umfang |
+|---|---|
+| HEIC und AVIF | Lesen mit Aufnahmedaten und Farbprofil; HEIC schreiben auf dem Mac. Windows braucht die HEIF- und HEVC-Erweiterungen aus dem Microsoft Store, Linux das Programm `heif-dec` |
+| Fotos | Regler für alle markierten Fotos, gleicher Wert oder gleiche Änderung; Entwicklung ganz oder teilweise kopieren und einfügen |
+| 3D-Oberfläche | Werkzeugleiste mit zehn Reitern, frei verschiebbare Boxen, sichtbare Werkstoffe, 18 Werkstoffe |
+| Gebäude | Wände, Türen, Fenster, Durchbrüche, Grundriss mit Türbögen und Raumflächen |
+| CAD lesen | IGES, BREP, FreeCAD (`.fcstd`), PLY und OFF |
+| Punktwolken | PLY, PCD, XYZ, PTS und ASC; Maßstab, Feinheit, Abweichung und Glätten bleiben änderbar |
+| Leiterplatten | KiCad (`.kicad_pcb`) und IDF (`.emn` mit `.emp`) |
+| Roboter | URDF als ZIP mit Netzen, Gelenken, Grenzen, Gewicht und Trägheit |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.
@@ -299,6 +312,10 @@ Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen
 - 3D: Zeichnungen sind als PDF und SVG mit anderen Anzeigeprogrammen angesehen, DXF durch Zurücklesen geprüft, noch nicht in vielen CAD-Programmen.
 - 3D: Geschlossene Ringe aus Gelenken, etwa ein Viergelenk, nähert PixelFlop schrittweise an. Geht eine Stellung nicht auf, steht ein Hinweis am Gelenk.
 - 3D: Beim Lesen von STEP werden Flächen zu feinen Netzen. Die Schritte, aus denen ein Teil in einem anderen Programm entstand, stehen nicht in der Datei. Mit dem Pinsel modellierte Stellen und eingelesene Netze schreibt PixelFlop als viele kleine Ebenen.
+- HEIC und AVIF sind unter macOS geprüft. Unter Windows und Linux ist dieser Teil übersetzt, aber noch nicht auf echten Rechnern ausprobiert.
+- 3D: IGES, BREP, FreeCAD, Leiterplatten und URDF sind mit selbst erstellten Dateien nach den öffentlichen Beschreibungen geprüft, noch nicht mit vielen echten Dateien.
+- 3D: KiCad-Dateien enthalten keine Höhen der Bauteile. PixelFlop schätzt sie nach Art und Größe.
+- 3D: URDF kennt keine geschlossenen Ketten. Gelenke, die einen Ring schließen, lässt PixelFlop weg und sagt es.
 - 3D: STL und 3MF sind durch Zurücklesen geprüft, noch nicht mit einem echten Druck oder allen Druckprogrammen.
 
 - 3D: Profile haben scharfe Kanten, die Rundungen gewalzter Träger fehlen.

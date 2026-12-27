@@ -990,7 +990,7 @@ impl App {
         });
         if !simple {
             fold(ui, t("Wände und Decken", "Walls and Tops"), |ui| {
-                field(ui, t("Wände", "Walls"), |ui| whole(ui, &mut s.walls, 1..=50));
+                field(ui, t("Wandlinien", "Wall lines"), |ui| whole(ui, &mut s.walls, 1..=50));
                 field(ui, t("Schichten oben", "Top layers"), |ui| whole(ui, &mut s.top, 0..=100));
                 field(ui, t("Schichten unten", "Bottom layers"), |ui| whole(ui, &mut s.bottom, 0..=100));
                 field(ui, t("Naht", "Seam"), |ui| _ = choice(ui, "seam", &mut s.seam, &[(Seam::Back, t("hinten", "at the back")), (Seam::Near, t("am nächsten Punkt", "nearest point")), (Seam::Corner, t("in Ecken", "in corners"))], 112.0));
@@ -1108,7 +1108,7 @@ impl App {
         let opts: Vec<(usize, &str)> = MATERIALS.iter().enumerate().map(|(i, m)| (i, loc(if de() { m.0 } else { m.1 }))).collect();
         field(ui, t("Werkstoff", "Material"), |ui| _ = choice(ui, "study-mat", &mut mat, &opts, 112.0));
         if mat != was {
-            d.design.edit(t("Werkstoff", "Material"), |m| m.look_mut(on).material = mat);
+            d.design.edit(t("Werkstoff", "Material"), |m| m.look_mut(on).dress(mat));
             d.touch();
         }
         let (mut pick, mut gone, mut add_to) = (None, None, None);

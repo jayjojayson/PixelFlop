@@ -550,6 +550,10 @@ pub fn read(d: &[u8]) -> FileInfo {
                 _ => {}
             }
         }
+    } else if crate::io::heif::is(d) {
+        let h = crate::io::heif::head(d);
+        exif = h.exif.and_then(from_exif);
+        xmp = h.xmp.and_then(from_xmp);
     } else if let Some((t, at)) = Dir::new(d) {
         exif = from_exif(d);
         xmp = t.raw(at, 700).and_then(from_xmp);
@@ -561,7 +565,7 @@ pub fn read(d: &[u8]) -> FileInfo {
 
 /// Kann das Format solche Angaben aufnehmen?
 pub fn holds(f: Format) -> bool {
-    matches!(f, Format::Jpeg | Format::Png | Format::WebP | Format::Tiff)
+    matches!(f, Format::Jpeg | Format::Png | Format::WebP | Format::Tiff | Format::Heic)
 }
 
 /// Schreibt die Angaben in eine fertige Bilddatei. Andere Formate bleiben, wie sie sind.

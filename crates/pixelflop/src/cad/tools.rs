@@ -150,7 +150,7 @@ fn feature(mut v: Value) -> Res<Kind> {
         }
     }
     let kind = o.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
-    if matches!(kind.as_str(), "sketch" | "mesh" | "relief" | "canvas" | "link") {
+    if matches!(kind.as_str(), "sketch" | "mesh" | "cloud" | "relief" | "canvas" | "link") {
         return Err(format!("{kind} cannot be added this way. Use add_sketch, open_model or to_relief."));
     }
     if !Kind::NAMES.iter().any(|n| n.0 == kind) {
@@ -208,7 +208,10 @@ const FEATURES: &str = r#"[
     {"type": "corner", "at": [{"corner": {"at": [20, 10, 10]}}], "a": 5},
     {"type": "cells", "bodies": [[2, 0], [3, 0]], "at": [], "join": false, "keep": false},
     {"type": "hull", "bodies": [[2, 0], [3, 0]], "shape": "convex", "gap": 0, "keep": false},
-    {"type": "mesh_fix", "bodies": [[2, 0]], "crumbs": 1, "tol": 0.05, "smooth": 8},
+    {"type": "mesh_fix", "bodies": [[2, 0]], "crumbs": 1, "tol": 0.05, "smooth": 0.1},
+    {"type": "wall", "sketch": 3, "t": 240, "h": 2500},
+    {"type": "opening", "spots": {"on": {"plane": {"face": {"at": [1000, -120, 1000]}}, "at": [[1000, 0]]}}, "fit": "door", "w": 885, "h": 2010},
+    {"type": "opening", "spots": {"on": {"plane": {"face": {"at": [1000, -120, 1000]}}, "at": [[1000, 0]]}}, "fit": "window", "w": 1200, "h": 1200, "sill": 900, "panes": 2},
     {"type": "fingers", "a": [2, 0], "b": [3, 0], "n": 5, "play": 0.1},
     {"type": "tabs", "face": {"at": [20, 0, 5]}, "into": [3, 0], "n": 2, "w": 10, "len": 0, "play": 0.1},
     {"type": "dogbone", "edges": [{"at": [10, 10, 5]}], "d": 3, "side": false},
@@ -619,12 +622,14 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             d.design.edit(t("Körper ändern", "Change Body"), |x| {
                 let l = x.look_mut(b);
                 l.name = a.name.unwrap_or_else(|| l.name.clone());
+                if let Some(m) = m {
+                    l.dress(m);
+                }
                 l.color = c.map(|c| [c[0], c[1], c[2]]).or(l.color);
-                l.material = m.unwrap_or(l.material);
                 l.hidden = a.visible.map_or(l.hidden, |v| !v);
                 l.gloss = a.gloss.map(|v| v.clamp(0.0, 1.0)).or(l.gloss);
                 l.metal = a.metal.or(l.metal);
-                l.clear = a.transparency.map_or(l.clear, |v| v.clamp(0.0, 1.0));
+                l.clear = a.transparency.map(|v| v.clamp(0.0, 1.0)).or(l.clear);
                 if let Some(g) = a.texture {
                     l.skin = g.map(|grain| Skin { grain, size: 40.0 });
                 }
@@ -958,17 +963,17 @@ pub fn is_model(p: &Path) -> bool {
 }
 /// Endungen, die sich schreiben lassen.
 pub fn writes() -> Vec<&'static str> {
-    [&[cad_io::EXT][..], &cad_io::OUT, &["dxf", "svg", "pdf"]].concat()
+    [&[cad_io::EXT][..], &cad_io::OUT, &["zip", "dxf", "svg", "pdf"]].concat()
 }
 /// Öffnet eine 3D-Datei und wartet darauf. `true`, wenn das Netz Lücken hatte.
 pub fn open(app: &mut App, p: &Path) -> Res<bool> {
     let p = std::path::absolute(p).unwrap_or_else(|_| p.into());
     if !is_model(&p) {
-        return Err("This is not a 3D file. Known: pixelflop3d, stl, 3mf, obj, step.".into());
+        return Err(format!("This is not a 3D file. Known: {}, {}.", cad_io::EXT, cad_io::IN.join(", ")));
     }
     let ext = pixelflop_core::io::extension(&p);
     let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let (m, fixed) = if ext == cad_io::EXT { cad_io::load(&b).map(|m| (m, false)) } else { super::mesh_model(&b, &ext) }.map_err(|e| format!("{}: {}", p.display(), say(e)))?;
+    let (m, fixed) = if ext == cad_io::EXT { cad_io::load(&b).map(|m| (m, false)) } else { super::mesh_file(&b, &ext, &p) }.map_err(|e| format!("{}: {}", p.display(), say(e)))?;
     // Wie bei Bildern merkt sich das Programm keinen Pfad: Gespeichert wird nur auf Ansage.
     app.cad_add(m, file_name(&p), None);
     Ok(fixed)
@@ -989,6 +994,9 @@ pub fn encode(d: &super::CadDoc, ext: &str, only: &[BodyId], drawing: Option<u32
         let st = d.design.state();
         let s = st.sketches.values().last().ok_or_else(|| t("Es gibt noch keine Skizze.", "There is no sketch yet.").to_string())?;
         return Ok(if ext == "svg" { cad_io::svg(&s.sketch) } else { cad_io::dxf(&s.sketch) }.into_bytes());
+    }
+    if ext == "zip" {
+        return d.robot().map(|r| r.data).map_err(say);
     }
     if !cad_io::OUT.contains(&ext) {
         return Err(format!("{} {}", t("3D-Modelle lassen sich so speichern:", "3D models can be saved as:"), writes().join(", ")));
@@ -1131,7 +1139,7 @@ mod tests {
         }
         // Zu jedem Schritt, der sich so anlegen lässt, gibt es ein Beispiel.
         for (tag, ..) in Kind::NAMES {
-            assert!(matches!(tag, "sketch" | "mesh" | "relief" | "canvas" | "link") || list.as_array().unwrap().iter().any(|f| f["type"] == tag), "{tag}");
+            assert!(matches!(tag, "sketch" | "mesh" | "cloud" | "relief" | "canvas" | "link") || list.as_array().unwrap().iter().any(|f| f["type"] == tag), "{tag}");
         }
         let v = Vars([("height".into(), 5.0), ("depth".into(), 20.0)].into());
         for s in shapes().as_array().unwrap() {

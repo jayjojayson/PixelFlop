@@ -1,6 +1,6 @@
 //! Oberfläche des Fotobereichs: Ordner, Übersicht, Einzelbild, Vergleich, Angaben und Diaschau.
 
-use super::{Job, Place, View, parts};
+use super::{Drag, Job, Place, View, parts};
 use crate::app::App;
 use crate::commands::{Cmd, menu_item};
 use crate::system::{recent, sub};
@@ -170,6 +170,9 @@ impl App {
                     self.pics.small_tex(i, &mut want);
                 }
             }
+        }
+        if let Some(p) = self.pics.need.take() {
+            self.pics.big_tex(&p, 1024, &mut want);
         }
         self.slideshow(ui, &mut want);
         self.pics.order(want);
@@ -414,6 +417,19 @@ impl App {
                     None => icons::paint(&p, Rect::from_center_size(pic.center(), Vec2::splat(24.0)), if self.pics.failed(&path) { Icon::Warn } else { Icon::Image }, k.border2),
                 }
                 self.badges(ui, &p, pic, &path, &m, &mut pick);
+                // Haken zum Sammeln ohne Taste, sobald etwas markiert ist oder die Maus darauf zeigt.
+                let c = pic.right_bottom() - Vec2::splat(12.0);
+                let tick = ui.interact(Rect::from_center_size(c, Vec2::splat(22.0)), ui.scope_id().with(("haken", &path)), Sense::click());
+                let near = s.hovered() || tick.hovered();
+                if near || on && self.pics.sel.len() > 1 {
+                    p.circle(c, 8.0, if on { k.accent } else { Color32::from_black_alpha(130) }, Stroke::new(1.3, Color32::WHITE));
+                    if on {
+                        p.add(Shape::line(vec![c + vec2(-3.5, 0.2), c + vec2(-0.9, 2.9), c + vec2(3.8, -2.8)], Stroke::new(1.8, Color32::WHITE)));
+                    }
+                }
+                if tick.on_hover_text(t("Zur Auswahl hinzufügen", "Add to selection")).clicked() {
+                    pick = Some(Pick::One(path.clone(), Modifiers::COMMAND));
+                }
                 let g = p.layout_job(text::LayoutJob { wrap: text::TextWrapping::truncate_at_width(cw - 16.0), ..text::LayoutJob::simple_singleline(name, FontId::proportional(11.5), k.text) });
                 p.galley(pos2(r.min.x + 8.0, r.max.y - foot + 5.0), g, k.text);
                 // Sterne lassen sich gleich hier vergeben.
@@ -523,7 +539,7 @@ impl App {
                 }
             }
         });
-        for g in [&[Extra::PicsEdit, Extra::PicsSingle, Extra::PicsCompare][..], &[Extra::PicsCopy, Extra::PicsPaste, Extra::PicsReset], &[Extra::PicsHdr, Extra::PicsPano], &[Extra::PicsRename, Extra::PicsCollect, Extra::PicsOutput]] {
+        for g in [&[Extra::PicsEdit, Extra::PicsSingle, Extra::PicsCompare][..], &[Extra::PicsCopy, Extra::PicsPut, Extra::PicsPaste, Extra::PicsReset], &[Extra::PicsHdr, Extra::PicsPano], &[Extra::PicsRename, Extra::PicsCollect, Extra::PicsOutput]] {
             crate::custom::line(ui);
             for x in g {
                 menu_item(ui, Cmd::X(*x), x.name().into(), true, None, cmd);
@@ -690,6 +706,7 @@ impl App {
                 }
             }
         });
+        self.photo_dev(ui, &cur, &sel);
         section(ui, t("Stichwörter", "Keywords"));
         let mut gone = None;
         if !m.info.keywords.is_empty() {
@@ -717,15 +734,26 @@ impl App {
             });
             e.request_focus();
         }
-        self.photo_dev(ui, &cur, &sel);
     }
 
     fn photo_dev(&mut self, ui: &mut Ui, cur: &Photo, sel: &[PathBuf]) {
         section(ui, t("Entwicklung", "Develop"));
+        let k = tk();
+        if sel.len() > 1 {
+            Frame::new().fill(k.soft).corner_radius(k.rad(0.8)).inner_margin(Margin::symmetric(9, 7)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(t("{} Fotos gemeinsam einstellen", "Adjust {} photos together").replace("{}", &sel.len().to_string())).font(semibold(12.5)).color(k.accent2));
+                ui.radio_value(&mut (self.pics.alone, self.pics.shift), (false, false), t("Alle bekommen denselben Wert", "All get the same value")).clicked().then(|| (self.pics.alone, self.pics.shift) = (false, false));
+                ui.radio_value(&mut (self.pics.alone, self.pics.shift), (false, true), t("Unterschiede behalten", "Keep differences")).on_hover_text(t("Jedes Foto ändert sich um denselben Betrag, ausgehend von seinem eigenen Wert.", "Each photo changes by the same amount, starting from its own value.")).clicked().then(|| (self.pics.alone, self.pics.shift) = (false, true));
+                ui.radio_value(&mut self.pics.alone, true, t("Nur das aktuelle Foto", "Only the current photo"));
+            });
+            ui.add_space(4.0);
+        }
         let mut cmd = None;
+        let has = self.pics.clip.is_some();
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (n, x, on) in [(t("Kopieren", "Copy"), Extra::PicsCopy, true), (t("Übertragen …", "Transfer…"), Extra::PicsPaste, self.pics.clip.is_some()), (t("Zurücksetzen", "Reset"), Extra::PicsReset, true)] {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (n, x, on) in [(t("Kopieren", "Copy"), Extra::PicsCopy, true), (t("Einfügen", "Paste"), Extra::PicsPut, has), (t("Auswahl …", "Choose…"), Extra::PicsPaste, has), (t("Zurücksetzen", "Reset"), Extra::PicsReset, true)] {
                 if ui.add_enabled(on, Button::new(n)).on_hover_text(x.name()).clicked() {
                     cmd = Some(x);
                 }
@@ -746,9 +774,6 @@ impl App {
                 }
             }
         });
-        if sel.len() > 1 {
-            ui.checkbox(&mut self.pics.together, t("Regler gelten für alle markierten", "Sliders apply to all selected"));
-        }
         if let Some(v) = pick {
             self.photo_develop(sel.to_vec(), v, (0..photo::COUNT).collect());
         }
@@ -759,11 +784,12 @@ impl App {
         let Some(v) = self.photo_values(path) else {
             ui.horizontal(|ui| {
                 ui.add(Spinner::new().size(13.0).color(tk().accent2));
-                hint(ui, if self.pics.view == View::Single { t("Rohdaten werden gelesen", "Reading raw data") } else { t("Öffne das Einzelbild, um die Rohdaten zu entwickeln.", "Open the single photo to develop the raw data.") });
+                hint(ui, t("Rohdaten werden gelesen", "Reading raw data"));
             });
+            self.pics.need = Some(path.clone());
             return;
         };
-        let mut n = self.pics.drag.clone().filter(|_| self.pics.cur.as_ref() == Some(path)).unwrap_or_else(|| v.clone());
+        let mut n = self.pics.drag.as_ref().filter(|_| self.pics.cur.as_ref() == Some(path)).map_or_else(|| v.clone(), |d| d.v.clone());
         let Some(f) = filters::find("develop") else { return };
         let mut held = false;
         for (title, r) in parts() {
@@ -774,17 +800,18 @@ impl App {
                 held |= s.dragged() || s.has_focus() && s.changed();
             }
         }
+        let which: Vec<usize> = (0..photo::COUNT).filter(|i| n[*i] != v[*i]).collect();
+        let all = sel.len() > 1 && !self.pics.alone;
+        let new = Drag { from: (all && self.pics.shift).then(|| v.clone()), v: n, which };
         if held {
             self.pics.cur = Some(path.clone());
-            self.pics.drag = Some(n);
-        } else if n != v {
-            // Erst beim Loslassen in die Datei schreiben.
-            let ch: Vec<usize> = (0..photo::COUNT).filter(|i| n[*i] != v[*i]).collect();
-            let list = if self.pics.together { sel.to_vec() } else { vec![path.clone()] };
-            self.pics.drag = None;
-            self.photo_develop(list, n, ch);
+            self.pics.drag = Some(new);
         } else {
             self.pics.drag = None;
+            if !new.which.is_empty() {
+                // Erst beim Loslassen in die Datei schreiben.
+                self.photo_change(if all { sel.to_vec() } else { vec![path.clone()] }, new);
+            }
         }
     }
 
@@ -895,9 +922,9 @@ impl App {
                 ui.add_enabled_ui(!self.set.recent.is_empty(), |ui| sub(ui, t("Zuletzt verwendet", "Open Recent"), |ui| recent(ui, self, &mut go)));
                 list(ui, self, &mut go, &[None, x(Extra::PicsRename), x(Extra::PicsOutput), x(Extra::ContactSheet), None, Some(Close), Some(Quit)]);
             });
-            sub(ui, t("Bearbeiten", "Edit"), |ui| list(ui, self, &mut go, &[Some(Undo), Some(Redo), None, Some(SelAll), Some(Deselect), x(Extra::PicsBest), None, x(Extra::Assistant), Some(Palette), Some(Prefs)]));
+            sub(ui, t("Bearbeiten", "Edit"), |ui| list(ui, self, &mut go, &[Some(Undo), Some(Redo), None, Some(Copy), Some(Paste), None, Some(SelAll), Some(Deselect), x(Extra::PicsBest), None, x(Extra::Assistant), Some(Palette), Some(Prefs)]));
             sub(ui, t("Foto", "Photo"), |ui| {
-                ui.add_enabled_ui(has || crate::system::recording(), |ui| list(ui, self, &mut go, &[x(Extra::PicsEdit), None, x(Extra::PicsCopy), x(Extra::PicsPaste), x(Extra::PicsReset), None, x(Extra::PicsHdr), x(Extra::PicsPano), None, x(Extra::PicsCollect)]));
+                ui.add_enabled_ui(has || crate::system::recording(), |ui| list(ui, self, &mut go, &[x(Extra::PicsEdit), None, x(Extra::PicsCopy), x(Extra::PicsPut), x(Extra::PicsPaste), x(Extra::PicsReset), None, x(Extra::PicsHdr), x(Extra::PicsPano), None, x(Extra::PicsCollect)]));
             });
             sub(ui, t("Ansicht", "View"), |ui| {
                 list(ui, self, &mut go, &[x(Extra::PicsGrid), x(Extra::PicsSingle), x(Extra::PicsCompare), x(Extra::PicsShow), None, Some(ZoomIn), Some(ZoomOut), Some(Fit), None, Some(HidePanels), Some(Fullscreen), x(Extra::Simple), x(Extra::Expert)]);

@@ -166,7 +166,7 @@ impl Layered {
 pub fn encodes() -> Vec<&'static str> {
     let mut v = vec!["pixelflop", "pdf"];
     v.extend(Layered::ALL.iter().flat_map(|l| l.ext()));
-    v.extend(io::flat::Format::ALL.iter().map(|f| f.ext()));
+    v.extend(io::flat::Format::here().map(|f| f.ext()));
     v.push("jpeg");
     v.sort_unstable();
     v.dedup();

@@ -10,6 +10,7 @@ use crate::theme::{semibold, tk};
 use crate::widgets::{choice, color3_button, hint, icon_button, section};
 use eframe::egui::*;
 use pixelflop_cad::expr::{Num, Param};
+use pixelflop_cad::house::Fit;
 use pixelflop_cad::make::Prim;
 use pixelflop_cad::model::{Kind, MATERIALS, PlaneDef};
 use pixelflop_cad::refs::{AxisRef, BodyId, PlaneRef};
@@ -65,6 +66,13 @@ fn kind_cmd(k: &Kind) -> CadCmd {
         },
         Kind::Coil { .. } => CadCmd::Coil,
         Kind::Hole { .. } => CadCmd::Hole,
+        Kind::Wall { .. } => CadCmd::Wall,
+        Kind::Opening { fit, .. } => match fit {
+            Fit::Door => CadCmd::Door,
+            Fit::Window => CadCmd::Window,
+            Fit::Gap => CadCmd::Gap,
+        },
+        Kind::Cloud { .. } => CadCmd::ImportCloud,
         Kind::Rib { .. } => CadCmd::Rib,
         Kind::Part { .. } => CadCmd::Part,
         Kind::Thread { .. } => CadCmd::Thread,
@@ -636,7 +644,9 @@ impl App {
         match &d.mode {
             Mode::Form(_) => {
                 let Mode::Form(mut f) = std::mem::take(&mut d.mode) else { return };
-                let end = ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.form_ui(ui, &mut f)).inner;
+                let room = (ui.available_height() - 50.0).max(60.0);
+                ScrollArea::vertical().auto_shrink([false, true]).max_height(room).show(ui, |ui| self.form_ui(ui, &mut f));
+                let end = self.form_foot(ui, &f);
                 if let Some(d) = self.mm() {
                     d.mode = Mode::Form(f);
                 }
@@ -750,8 +760,8 @@ impl App {
                 }
                 fact(ui, t("Körper", "Bodies"), &seen.len().to_string());
                 fact(ui, t("Größe", "Size"), &format!("{} × {} × {} mm", num(s[0]), num(s[1]), num(s[2])));
-                fact(ui, t("Volumen", "Volume"), &format!("{} cm³", num(vol / 1000.0)));
-                fact(ui, t("Gewicht", "Weight"), &format!("{} g", num(g)));
+                fact(ui, t("Volumen", "Volume"), &super::space(vol));
+                fact(ui, t("Gewicht", "Weight"), &super::weight(g));
             }
         }
         if let [b] = bodies[..] {
@@ -786,7 +796,7 @@ impl App {
                 ui.label(RichText::new(t("Werkstoff", "Material")).color(k.muted));
                 let list: Vec<(usize, &str)> = MATERIALS.iter().enumerate().map(|(i, m)| (i, loc(if de() { m.0 } else { m.1 }))).collect();
                 if choice(ui, "cad-material", &mut mat, &list, 130.0) {
-                    d.design.edit(t("Werkstoff", "Material"), |m| own.iter().for_each(|b| m.look_mut(*b).material = mat));
+                    d.design.edit(t("Werkstoff", "Material"), |m| own.iter().for_each(|b| m.look_mut(*b).dress(mat)));
                     d.touch();
                 }
             });
@@ -952,16 +962,11 @@ impl App {
         use crate::layout::area_frame;
         let k = tk();
         let g = k.gap as i8;
-        let bar = Panel::top("cad-ribbon").resizable(false).show_separator_line(false).exact_size((40.0 * k.density + k.gap * 0.6).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: g / 2, bottom: 0 })).show(ui, |ui| {
+        let bar = Panel::top("cad-ribbon").resizable(false).show_separator_line(false).exact_size((App::ribbon_height(ui) + k.gap * 0.6).round()).frame(area_frame(k.bar2, Margin { left: g, right: g, top: g / 2, bottom: 0 })).show(ui, |ui| {
             if busy {
                 ui.disable();
             }
-            ScrollArea::horizontal().auto_shrink(false).scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.add_space(10.0);
-                    self.cad_ribbon(ui);
-                });
-            });
+            self.cad_ribbon(ui);
         });
         if k.lines {
             ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.max.y, Stroke::new(1.0, k.border));
@@ -1035,76 +1040,154 @@ impl App {
             });
         }
     }
-    /// Eine Box, so hoch wie ihr Inhalt. Klick auf die Kopfzeile klappt sie zu, der innere Rand ändert die Breite.
+    /// Eine Box, so hoch wie ihr Inhalt. Die Kopfzeile klappt sie per Klick zu und verschiebt sie beim Ziehen; der Rand
+    /// ändert die Breite. Reicht der Platz nach unten nicht, öffnet sie sich nach oben und die Kopfzeile bleibt, wo sie ist.
     #[allow(clippy::too_many_arguments)]
     fn card(&mut self, ui: &mut Ui, r: Rect, side: Side, top: f32, low: f32, title: &str, off: bool, f: impl FnOnce(&mut Self, &mut Ui)) -> f32 {
         let k = tk();
         let left = side == Side::Left;
         let wid = Id::unique(("cad-card-width", left));
         let id = Id::unique(("cad-card", left, title));
+        // Ein offener Schritt erscheint dort, wo sonst die Eigenschaften stehen.
+        let place = Id::unique(("cad-card-place", left, if title.is_empty() { t("Eigenschaften", "Properties") } else { title }));
         let (least, most) = if left { (170.0, 380.0) } else { (256.0, 480.0_f32) };
         let most = most.min((r.width() * 0.45).max(least));
         let mut w = ui.data_mut(|d| *d.get_persisted_mut_or(wid, if left { 216.0 } else { 272.0_f32 })).clamp(least, most);
-        let edge = |w: f32| if left { r.min.x + GAP + w } else { r.max.x - GAP - w };
+        // Kopfzeile samt Rahmen
+        let head = if title.is_empty() { 16.0 } else { 34.0 };
+        let field = r.shrink(GAP);
+        // Eigener Platz: Abstand der Kopfzeile zur näheren Ecke, damit er beim Ändern der Fenstergröße stimmt.
+        let mut own: Option<[f32; 4]> = ui.data_mut(|d| *d.get_persisted_mut_or(place, None));
+        let spot = |own: Option<[f32; 4]>, w: f32| -> (Pos2, bool) {
+            let (p, right) = match own {
+                Some([right, bottom, x, y]) => (pos2(if right > 0.5 { field.max.x - x - w } else { field.min.x + x }, if bottom > 0.5 { field.max.y - y - head } else { field.min.y + y }), right > 0.5),
+                None => (pos2(if left { field.min.x } else { field.max.x - w }, top.min(field.max.y - head)), !left),
+            };
+            (pos2(p.x.min(field.max.x - w).max(field.min.x), p.y.min(field.max.y - head).max(field.min.y)), right)
+        };
+        let (mut at, right) = spot(own, w);
         let old = ui.data(|d| d.get_temp::<Rect>(id));
         if let Some(o) = old {
             // Fängt Klicks ab, die sonst in der Ansicht landen würden.
             ui.interact(o, id.with("back"), Sense::click_and_drag());
-            let x = ui.interact(Rect::from_x_y_ranges(edge(w) - 4.0..=edge(w) + 4.0, o.y_range()), id.with("edge"), Sense::drag());
+            let edge = if right { o.min.x } else { o.max.x };
+            let x = ui.interact(Rect::from_x_y_ranges(edge - 4.0..=edge + 4.0, o.y_range()), id.with("edge"), Sense::drag());
             if x.hovered() || x.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
             if x.dragged() {
-                w = (w + x.drag_delta().x * if left { 1.0 } else { -1.0 }).clamp(least, most);
+                w = (w + x.drag_delta().x * if right { -1.0 } else { 1.0 }).clamp(least, most);
                 ui.data_mut(|d| d.insert_persisted(wid, w));
+                at = spot(own, w).0;
             }
         }
-        let x0 = if left { r.min.x + GAP } else { edge(w) };
-        let area = Rect::from_min_max(pos2(x0, top), pos2(x0 + w, low.max(top + 34.0)));
+        // Ziehen zählt vom Griffpunkt aus, damit die Box am Rand nicht hängen bleibt.
+        let bar = Rect::from_min_size(at, vec2(w, head));
+        let grip = ui.interact(bar, id.with("head"), Sense::click_and_drag());
+        if grip.drag_started() {
+            let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(at);
+            ui.data_mut(|d| d.insert_temp(id.with("grip"), from - at));
+        }
+        if let (true, Some(p)) = (grip.dragged(), grip.interact_pointer_pos()) {
+            let g = ui.data(|d| d.get_temp::<Vec2>(id.with("grip"))).unwrap_or_default();
+            let q = p - g;
+            let q = pos2(q.x.min(field.max.x - w).max(field.min.x), q.y.min(field.max.y - head).max(field.min.y));
+            let (right, bottom) = (q.x + w / 2.0 > field.center().x, q.y + head / 2.0 > field.center().y);
+            own = Some([f32::from(u8::from(right)), f32::from(u8::from(bottom)), if right { field.max.x - q.x - w } else { q.x - field.min.x }, if bottom { field.max.y - q.y - head } else { q.y - field.min.y }]);
+            at = q;
+            ui.data_mut(|d| d.insert_persisted(place, own));
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        if grip.double_clicked() {
+            own = None;
+            at = spot(None, w).0;
+            ui.data_mut(|d| d.insert_persisted(place, own));
+        }
         let params = title == t("Parameter", "Parameters");
         let mut open = title.is_empty() || ui.data_mut(|d| *d.get_persisted_mut_or(id.with("open"), !params));
+        if grip.clicked() && !title.is_empty() {
+            open = !open;
+            ui.data_mut(|d| d.insert_persisted(id.with("open"), open));
+        }
         if !left && !title.is_empty() && self.cad.unfold == Some(usize::from(params)) {
             self.cad.unfold = None;
             open = true;
             ui.data_mut(|d| d.insert_persisted(id.with("open"), true));
         }
+        // Nach unten, solange es passt; in der unteren Hälfte sonst nach oben.
+        let low = if own.is_some() { field.max.y } else { low.max(at.y + head) };
+        let (down, up) = (low - at.y, at.y + head - field.min.y);
+        let (was, tall) = ui.data(|d| d.get_temp::<(bool, f32)>(id.with("tall"))).unwrap_or((false, 0.0));
+        let above = open && at.y + head / 2.0 > field.center().y && tall > down - if was { 8.0 } else { 1.0 };
+        let room = if above { up } else { down };
+        let area = Rect::from_min_size(pos2(at.x, if above { at.y + head - tall.clamp(head, up) } else { at.y }), vec2(w, room));
         let mut c = ui.new_child(UiBuilder::new().id_salt(id).max_rect(area).layout(Layout::top_down(Align::Min)));
         c.set_clip_rect(area.expand(12.0).intersect(ui.clip_rect()));
         let shadow = Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(if k.dark { 90 } else { 36 }) };
         let frame = Frame::new().fill(k.panel).stroke(Stroke::new(1.0, k.border)).corner_radius(k.rad(1.2)).shadow(shadow);
+        grip.widget_info(|| if title.is_empty() { WidgetInfo::labeled(Role::Button, true, t("Box verschieben", "Move panel")) } else { WidgetInfo::selected(Role::Button, true, open, title) });
+        let hot = grip.hovered() || grip.dragged();
+        let caption = |ui: &mut Ui| {
+            let (h, _) = ui.allocate_exact_size(vec2(ui.available_width(), head - 2.0), Sense::hover());
+            let col = if hot { k.text } else { k.muted };
+            if title.is_empty() {
+                for i in -2..=2 {
+                    ui.painter().circle_filled(h.center() + vec2(i as f32 * 6.0, 0.0), 1.4, col);
+                }
+                return;
+            }
+            ui.painter().text(h.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, title, semibold(12.5), k.text);
+            let c = h.right_center() - vec2(16.0, 0.0);
+            if above {
+                ui.painter().add(Shape::convex_polygon([vec2(-3.5, 2.0), vec2(0.0, -2.5), vec2(3.5, 2.0)].map(|v| c + v).to_vec(), col, Stroke::NONE));
+            } else {
+                fold(ui.painter(), c, open, col);
+            }
+        };
         let done = frame.show(&mut c, |ui| {
             ui.set_width(w - 2.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            if !title.is_empty() {
-                let (h, x) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                x.widget_info(|| WidgetInfo::selected(Role::Button, true, open, title));
-                ui.painter().text(h.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, title, semibold(12.5), k.text);
-                fold(ui.painter(), h.right_center() - vec2(16.0, 0.0), open, if x.hovered() { k.text } else { k.muted });
-                if x.clicked() {
-                    open = !open;
-                    ui.data_mut(|d| d.insert_persisted(id.with("open"), open));
-                }
+            if !above {
+                caption(ui);
             }
             if open {
-                if off {
-                    ui.disable();
-                }
-                f(self, ui);
+                ui.scope(|ui| {
+                    if above {
+                        // Platz für die Kopfzeile darunter freihalten.
+                        ui.set_max_height((up - head - 8.0).max(0.0));
+                    }
+                    if off {
+                        ui.disable();
+                    }
+                    f(self, ui);
+                });
                 ui.add_space(6.0);
             }
+            if above {
+                caption(ui);
+            }
         });
+        grip.on_hover_text_at_pointer(t("Ziehen verschiebt die Box, ein Doppelklick stellt sie an ihren Platz zurück.", "Drag to move the panel, double-click to put it back in place."));
         let b = done.response.rect;
         ui.data_mut(|d| d.insert_temp(id, b));
+        if open {
+            ui.data_mut(|d| d.insert_temp(id.with("tall"), (above, b.height())));
+            if above && (b.max.y - at.y - head).abs() > 1.0 {
+                ui.ctx().request_discard("Box nach oben");
+            }
+        }
         if old != Some(b) {
             ui.ctx().request_repaint();
         }
         self.cad.cards.push(b);
-        b.max.y
+        // Eine verschobene Box macht der nächsten ihren Platz frei.
+        if own.is_some() { top - GAP } else { at.y + if above { head } else { b.height() } }
     }
     /// Teil der Ansicht zwischen den Boxen.
     pub fn free_rect(&self, r: Rect) -> Rect {
         let mut f = r;
-        for c in &self.cad.cards {
+        // Nur Boxen am Rand engen die Ansicht ein, frei schwebende nicht.
+        for c in self.cad.cards.iter().filter(|c| c.min.x < r.min.x + GAP + 2.0 || c.max.x > r.max.x - GAP - 2.0) {
             if c.center().x < r.center().x { f.min.x = f.min.x.max(c.max.x) } else { f.max.x = f.max.x.min(c.min.x) }
         }
         if f.width() < 290.0 { r } else { f }

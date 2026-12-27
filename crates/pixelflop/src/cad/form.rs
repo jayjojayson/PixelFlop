@@ -10,10 +10,11 @@ use crate::widgets::{choice, hint, icon_button, primary};
 use eframe::egui::*;
 use pixelflop_cad::expr::{Num, Vars, show};
 use pixelflop_cad::gears::{Belt, GearKind, SPLINES, THREADS};
+use pixelflop_cad::house::Fit;
 use pixelflop_cad::joints::{Cell, Wrap};
 use pixelflop_cad::make::{Prim, Wire};
 use pixelflop_cad::math::*;
-use pixelflop_cad::model::{Extent, HoleKind, Items, Keep, Kind, Model, Pins, PlaneDef, PointDef, Spots, State, Thin};
+use pixelflop_cad::model::{Blob, Extent, HoleKind, Items, Keep, Kind, Model, Pins, PlaneDef, PointDef, Spots, State, Thin};
 use pixelflop_cad::parts::{METRIC, PinKind, Pose, Stock, metric};
 use pixelflop_cad::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef, PointRef};
 use pixelflop_cad::region::RegionRef;
@@ -111,6 +112,8 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
         Kind::Loft { .. } => vec![(Part::Main, t("Profile der Reihe nach", "Profiles in order"), Want::Profile)],
         Kind::Primitive { .. } | Kind::Coil { .. } | Kind::Relief { .. } | Kind::Canvas { .. } | Kind::Gear { .. } | Kind::Pulley { .. } | Kind::Splined { .. } | Kind::Brick { .. } => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
         Kind::Hole { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot)],
+        Kind::Opening { .. } => vec![(Part::Main, t("Stellen an der Wand", "Positions on the wall"), Want::Spot)],
+        Kind::Wall { .. } => vec![(Part::Main, t("Linien", "Lines"), Want::Path)],
         Kind::Part { .. } | Kind::Boss { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Rib { .. } => vec![(Part::Main, t("Linien", "Lines"), Want::Path), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Thread { .. } => vec![(Part::Main, t("Runde Fläche", "Round face"), Want::Round)],
@@ -187,7 +190,7 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
         Kind::Stitch { .. } | Kind::Thicken { .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Body)],
         Kind::Trim { tool, .. } => vec![(Part::Main, t("Flächen oder Körper", "Surfaces or bodies"), Want::Body), if tool.is_some() { (Part::Into, t("Schneidkörper", "Cutting body"), Want::Body) } else { (Part::Plane, t("Trennebene", "Cutting plane"), Want::Plane) }],
         Kind::Clay { .. } => vec![(Part::Main, t("Körper", "Bodies"), Want::Body)],
-        Kind::Sketch { .. } | Kind::Mesh { .. } | Kind::Link { .. } | Kind::Cage { .. } => vec![],
+        Kind::Sketch { .. } | Kind::Mesh { .. } | Kind::Cloud { .. } | Kind::Link { .. } | Kind::Cage { .. } => vec![],
     };
     if op_of(k).is_some_and(|o| *o != Op::New) {
         v.push((Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body));
@@ -249,7 +252,7 @@ fn profiles_of(k: &mut Kind) -> Option<(&mut u32, &mut Vec<RegionRef>)> {
 /// Skizze und Linien eines Wegs oder einer Wand.
 fn lines_of(k: &mut Kind, p: Part) -> Option<(&mut u32, &mut Vec<u32>)> {
     match (k, p) {
-        (Kind::Extrude { sketch, thin: Some(Thin { curves, .. }), .. } | Kind::Rib { sketch, curves, .. } | Kind::Sheet { sketch, curves, .. } | Kind::SkinPull { sketch, curves, .. } | Kind::SkinTurn { sketch, curves, .. } | Kind::SkinSweep { sketch, curves, .. }, Part::Main) => Some((sketch, curves)),
+        (Kind::Extrude { sketch, thin: Some(Thin { curves, .. }), .. } | Kind::Rib { sketch, curves, .. } | Kind::Wall { sketch, curves, .. } | Kind::Sheet { sketch, curves, .. } | Kind::SkinPull { sketch, curves, .. } | Kind::SkinTurn { sketch, curves, .. } | Kind::SkinSweep { sketch, curves, .. }, Part::Main) => Some((sketch, curves)),
         (Kind::Frame { sketch, curves, .. } | Kind::SkinFill { sketch, curves, .. }, Part::Main) => Some((sketch.get_or_insert(0), curves)),
         (Kind::Route { sketch: Some(sketch), curves, .. }, Part::Main) => Some((sketch, curves)),
         (Kind::SkinSweep { path, way: curves, .. } | Kind::Sweep { path, curves, .. } | Kind::PatternPath { path, curves, .. } | Kind::Plane { def: PlaneDef::Path { sketch: path, curves, .. } }, Part::Axis) => Some((path, curves)),
@@ -265,7 +268,7 @@ fn sketch_of(k: &mut Kind, p: Part) -> Option<&mut u32> {
 }
 fn spots_of(k: &mut Kind) -> Option<&mut Spots> {
     match k {
-        Kind::Hole { spots, .. } | Kind::Part { spots, .. } | Kind::Boss { spots, .. } | Kind::Snap { spots, .. } => Some(spots),
+        Kind::Hole { spots, .. } | Kind::Opening { spots, .. } | Kind::Part { spots, .. } | Kind::Boss { spots, .. } | Kind::Snap { spots, .. } => Some(spots),
         _ => None,
     }
 }
@@ -658,6 +661,10 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
     let pair = |i: usize| if st.bodies.len() == 2 { st.bodies[i].id } else { none() };
     Some(match c {
         CadCmd::Rib => Kind::Rib { sketch: open(), curves: vec![], t: n("2"), side: 0, flip: false, web: false, targets: vec![] },
+        CadCmd::Wall => Kind::Wall { sketch: open(), curves: vec![], t: n("240"), h: n("2500"), side: 0 },
+        CadCmd::Door => Kind::Opening { spots: on_face(), fit: Fit::Door, w: n("885"), h: n("2010"), sill: n("0"), panes: n("1"), left: false, away: false, open: n("0") },
+        CadCmd::Window => Kind::Opening { spots: on_face(), fit: Fit::Window, w: n("1200"), h: n("1200"), sill: n("900"), panes: n("2"), left: false, away: false, open: n("0") },
+        CadCmd::Gap => Kind::Opening { spots: on_face(), fit: Fit::Gap, w: n("1000"), h: n("2100"), sill: n("0"), panes: n("1"), left: false, away: false, open: n("0") },
         CadCmd::Part => Kind::Part { spots: on_face(), kind: Stock::Socket, size: "M3".into(), len: n("12"), sunk: true, thread: false, bore: true, show: true, play: n("0.2"), flip: false, targets: vec![] },
         CadCmd::Extrude => Kind::Extrude { sketch: if last == 0 { open() } else { last }, profiles: vec![], extent: Extent::default(), start: n("0"), flip: false, taper: n("0"), thin: (last == 0 && open() != 0).then(wall), op: Op::New, targets: vec![] },
         CadCmd::Revolve => Kind::Revolve { sketch: last, profiles: vec![], axis: AxisRef::Z, angle: n("360"), middle: false, op: Op::New, targets: vec![] },
@@ -985,9 +992,9 @@ impl App {
     }
 
     /// Eingabefelder des offenen Schritts.
-    pub fn form_ui(&mut self, ui: &mut Ui, f: &mut Form) -> Option<bool> {
+    pub fn form_ui(&mut self, ui: &mut Ui, f: &mut Form) {
         let k = tk();
-        let d = self.mm()?;
+        let Some(d) = self.mm() else { return };
         let vars = d.design.vars.clone();
         let base = d.design.before(f.id);
         let weld = d.design.state().welds.get(&f.id).copied();
@@ -1050,10 +1057,14 @@ impl App {
             let text = missing(&f.kind, &base).filter(|_| soft).map_or_else(|| crate::lang::msg(e.message(de())), |s| want_text(s.2).to_string());
             ui.add(Label::new(RichText::new(text).size(12.0).color(if soft { k.muted } else { k.danger })).wrap());
         }
+    }
+    /// Abschluss eines Schritts. Steht unter dem rollenden Teil und bleibt so immer erreichbar.
+    pub fn form_foot(&mut self, ui: &mut Ui, f: &Form) -> Option<bool> {
+        let good = self.m()?.design.error(f.id).is_none() && !f.stale;
         let mut end = None;
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(err.is_none() && !f.stale, |ui| {
+            ui.add_enabled_ui(good, |ui| {
                 if primary(ui, t("Fertig", "Done")).clicked() {
                     end = Some(true);
                 }
@@ -1398,6 +1409,37 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             side_ui(ui, side);
             ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
         }
+        Kind::Wall { t: w, h, side, .. } => {
+            num_field(ui, t("Dicke", "Thickness"), w, v, mm, fo);
+            num_field(ui, t("Höhe", "Height"), h, v, mm, &mut false);
+            side_ui(ui, side);
+            hint(ui, t("Wände, die sich treffen, verbinden sich von selbst.", "Walls that meet are joined automatically."));
+        }
+        Kind::Opening { fit, w, h, sill, panes, left, away, open, .. } => {
+            choice(ui, "fit", fit, &[(Fit::Door, t("Tür", "Door")), (Fit::Window, t("Fenster", "Window")), (Fit::Gap, t("Durchbruch", "Wall Opening"))], 200.0);
+            num_field(ui, t("Breite", "Width"), w, v, mm, fo);
+            num_field(ui, t("Höhe", "Height"), h, v, mm, &mut false);
+            num_field(ui, if *fit == Fit::Window { t("Brüstung", "Sill height") } else { t("Über dem Boden", "Above the floor") }, sill, v, mm, &mut false);
+            if *fit != Fit::Gap {
+                num_field(ui, t("Flügel", "Leaves"), panes, v, "", &mut false);
+            }
+            if *fit == Fit::Door {
+                num_field(ui, t("Geöffnet", "Opened"), open, v, "°", &mut false);
+                ui.checkbox(left, t("Anschlag auf der anderen Seite", "Hinges on the other side"));
+                ui.checkbox(away, t("Zur anderen Seite öffnen", "Open to the other side"));
+            }
+            hint(ui, t("Die Stelle bestimmt nur die Lage entlang der Wand. Die Höhe kommt aus dem Feld.", "The spot only sets the position along the wall. The height comes from the field."));
+        }
+        Kind::Cloud { blob, k, edge, tol, smooth } => {
+            num_field(ui, t("Maßstab", "Scale"), k, v, "", &mut false);
+            num_field(ui, t("Feinheit", "Fineness"), edge, v, mm, fo);
+            num_field(ui, t("Abweichung", "Deviation"), tol, v, mm, &mut false);
+            num_field(ui, t("Glätten bis", "Smooth up to"), smooth, v, mm, &mut false);
+            hint(ui, t("Ein kleinerer Wert bei Feinheit zeigt mehr Einzelheiten, braucht aber dichte Punkte. Glätten erkennt Ebenen, Zylinder und Kugeln.", "A smaller fineness shows more detail but needs dense points. Smoothing recognizes planes, cylinders and spheres."));
+            if let Some(Blob::Cloud(c)) = f.old.blobs.get(blob) {
+                hint(ui, &format!("{} {}", t("Punkte:", "Points:"), c.p.len()));
+            }
+        }
         Kind::Split { pins, .. } => {
             let mut on = pins.is_some();
             if ui.checkbox(&mut on, t("Mit Passstiften", "With alignment pins")).changed() {
@@ -1680,7 +1722,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
         Kind::MeshFix { crumbs, tol, smooth, .. } => {
             num_field(ui, t("Krümel bis", "Crumbs up to"), crumbs, v, "mm³", fo);
             num_field(ui, t("Abweichung", "Deviation"), tol, v, mm, &mut false);
-            num_field(ui, t("Glätten bis", "Smooth up to"), smooth, v, "°", &mut false);
+            num_field(ui, t("Glätten bis", "Smooth up to"), smooth, v, mm, &mut false);
             hint(ui, t("Die Abweichung verringert die Dreiecke. Glätten erkennt Ebenen, Zylinder und Kugeln. 0 schaltet aus.", "Deviation reduces the triangles. Smoothing recognizes planes, cylinders and spheres. 0 turns it off."));
             let n: usize = held(&f.kind, Part::Main, st).iter().filter_map(|p| if let Pick::Body(b) = p { st.body(*b).ok() } else { None }).map(|b| b.solid.tris.len()).sum();
             hint(ui, &format!("{} {n}", t("Dreiecke vorher:", "Triangles before:")));

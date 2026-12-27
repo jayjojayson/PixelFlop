@@ -1035,9 +1035,9 @@ impl App {
             }
             Dialog::Export(e) => {
                 let mut ch = false;
-                let opts: Vec<(Format, &str)> = Format::ALL.iter().map(|f| (*f, f.name())).collect();
+                let opts: Vec<(Format, &str)> = Format::here().map(|f| (f, f.name())).collect();
                 field(ui, t("Format", "Format"), |ui| ch |= choice(ui, "export-format", &mut e.format, &opts, 130.0));
-                if e.format == Format::Jpeg {
+                if matches!(e.format, Format::Jpeg | Format::Heic) {
                     ch |= slider(ui, t("Qualität", "Quality"), &mut e.quality, 1.0..=100.0, "").changed();
                 }
                 if e.format.has_alpha() {
