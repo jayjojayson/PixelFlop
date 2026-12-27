@@ -41,7 +41,7 @@ fn moments(s: &Solid) -> (f64, V3, [V3; 3]) {
     (vol, c, m)
 }
 /// Drehwinkel um die festen Achsen x, y, z.
-fn rpy(m: &Map) -> V3 {
+pub(crate) fn rpy(m: &Map) -> V3 {
     let [x, y, z] = m.c;
     let p = (-x[2]).clamp(-1.0, 1.0).asin();
     if x[2].abs() > 1.0 - 1e-12 { [(-z[1]).atan2(y[1]), p, 0.0] } else { [y[2].atan2(z[2]), p, x[1].atan2(x[0])] }

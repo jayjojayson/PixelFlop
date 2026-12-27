@@ -984,7 +984,7 @@ impl App {
                         let mut before = *unit;
                         ui.horizontal(|ui| {
                             lab(ui, t("Breite", "Width"));
-                            num(ui, w, 0.1..=30000.0, "", 2);
+                            num(ui, w, 0.1..=30000.0, UNITS[*unit], 2);
                             let opts: Vec<(usize, &str)> = UNITS.iter().copied().enumerate().collect();
                             if choice(ui, "new-unit", unit, &opts, 52.0) {
                                 let f = per_unit(before, *dpi) / per_unit(*unit, *dpi);
@@ -995,7 +995,7 @@ impl App {
                         let _ = before;
                         ui.horizontal(|ui| {
                             lab(ui, t("Höhe", "Height"));
-                            num(ui, h, 0.1..=30000.0, "", 2);
+                            num(ui, h, 0.1..=30000.0, UNITS[*unit], 2);
                             if icon_button(ui, Icon::Swap, 24.0, false, t("Hoch- und Querformat tauschen", "Swap orientation")).clicked() {
                                 std::mem::swap(w, h);
                             }
@@ -1169,7 +1169,7 @@ impl App {
                 let ratio = s.old[0] / s.old[1];
                 ui.horizontal(|ui| {
                     label(ui, t("Breite", "Width"));
-                    if num(ui, &mut s.w, 0.01..=30000.0, "", 2).changed() && s.lock {
+                    if num(ui, &mut s.w, 0.01..=30000.0, UNITS[s.unit], 2).changed() && s.lock {
                         s.h = s.w / ratio;
                     }
                     let opts: Vec<(usize, &str)> = UNITS.iter().copied().enumerate().collect();
@@ -1181,7 +1181,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     label(ui, t("Höhe", "Height"));
-                    if num(ui, &mut s.h, 0.01..=30000.0, "", 2).changed() && s.lock {
+                    if num(ui, &mut s.h, 0.01..=30000.0, UNITS[s.unit], 2).changed() && s.lock {
                         s.w = s.h * ratio;
                     }
                     if icon_button(ui, Icon::Link, 24.0, s.lock, t("Seitenverhältnis beibehalten", "Keep proportions")).clicked() {

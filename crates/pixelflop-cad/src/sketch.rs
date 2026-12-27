@@ -101,11 +101,18 @@ pub enum Rule {
         /// Zulässige Abweichung nach oben und unten, nur zur Anzeige.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tol: Option<[f64; 2]>,
+        /// Steht nur beim Skizzieren an der Linie und zählt nicht als Bemaßung.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
     },
 }
 impl Rule {
     pub fn dim(gauge: Gauge, value: impl Into<Num>, at: V2) -> Rule {
-        Rule::Dim { gauge, value: value.into(), driven: false, at, tol: None }
+        Rule::Dim { gauge, value: value.into(), driven: false, at, tol: None, quiet: false }
+    }
+    /// Maß, das nur beim Skizzieren zu sehen ist.
+    pub fn quiet(gauge: Gauge, value: impl Into<Num>, at: V2) -> Rule {
+        Rule::Dim { gauge, value: value.into(), driven: false, at, tol: None, quiet: true }
     }
     /// Punkte und Kurven, auf die sich die Regel bezieht.
     pub fn uses(&self) -> Vec<Id> {

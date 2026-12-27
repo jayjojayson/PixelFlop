@@ -236,7 +236,7 @@ impl App {
     fn engrave_ui(&mut self, ui: &mut Ui, a: &mut LaserAsk) {
         if let Some(i) = &mut a.image {
             ui.add(Label::new(RichText::new(&i.name).size(12.0)).truncate());
-            field(ui, t("Lage", "Position"), |ui| i.at.iter_mut().for_each(|v| drag(ui, v, -20_000.0..=20_000.0, 1, "")));
+            field(ui, t("Lage", "Position"), |ui| i.at.iter_mut().zip(["", "mm"]).for_each(|(v, u)| drag(ui, v, -20_000.0..=20_000.0, 1, u)));
             field(ui, t("Breite", "Width"), |ui| drag(ui, &mut i.width, 1.0..=20_000.0, 1, "mm"));
             ui.checkbox(&mut i.invert, t("Umkehren", "Invert"));
         }

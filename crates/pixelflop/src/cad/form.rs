@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::icons::Icon;
 use crate::lang::{de, loc, t};
 use crate::theme::{semibold, tk};
-use crate::widgets::{choice, hint, icon_button, primary};
+use crate::widgets::{choice, hint, icon_button, primary, section};
 use eframe::egui::*;
 use pixelflop_cad::expr::{Num, Vars, show};
 use pixelflop_cad::gears::{Belt, GearKind, SPLINES, THREADS};
@@ -76,6 +76,8 @@ pub struct Form {
     pub focus: bool,
     /// Griff, der gerade gezogen wird: Nummer, Wert am Anfang und Stelle auf seiner Achse.
     pub grab: Option<(usize, f64, f64)>,
+    /// Ring, der gerade gezogen wird.
+    pub turn: Option<super::rings::Turn>,
     /// Vorschläge für die Lage auf dem Druckbett.
     pub poses: Vec<Pose>,
     /// Gefundene Zellen: ein Punkt darin und das Volumen.
@@ -85,7 +87,7 @@ pub struct Form {
 }
 impl Form {
     pub fn new(id: u32, fresh: bool, kind: Kind, part: Part, auto: bool, old: Model) -> Self {
-        Self { id, fresh, kind, part, auto, old, stale: true, focus: true, grab: None, poses: vec![], cells: vec![], free: super::free::Edit::default() }
+        Self { id, fresh, kind, part, auto, old, stale: true, focus: true, grab: None, turn: None, poses: vec![], cells: vec![], free: super::free::Edit::default() }
     }
 }
 
@@ -738,7 +740,7 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
         CadCmd::PushPull => Kind::PushPull { faces: vec![], d: n("5") },
         CadCmd::Combine => Kind::Combine { target: st.bodies.first().map_or(BodyId(u32::MAX, 0), |b| b.id), tools: st.bodies.iter().skip(1).take(usize::from(st.bodies.len() == 2)).map(|b| b.id).collect(), op: Op::Join, keep: false },
         CadCmd::Split => Kind::Split { bodies: only(), by: PlaneRef::Xz, pins: None },
-        CadCmd::Move => Kind::Move { bodies: only(), shift: z(), axis: AxisRef::Z, angle: n("0"), copy: false },
+        CadCmd::Move => Kind::Move { bodies: only(), shift: z(), axis: AxisRef::Z, angle: n("0"), spin: z(), copy: false },
         CadCmd::LayFlat => Kind::LayFlat { face: nowhere(), down: None },
         CadCmd::Scale => Kind::Scale { bodies: only(), k: size("1.5", "1.5", "1.5") },
         CadCmd::Mirror => Kind::Mirror { items: items(), plane: PlaneRef::Yz, join: true },
@@ -766,12 +768,17 @@ pub fn handles(k: &Kind, st: &State, v: &Vars) -> Vec<Handle> {
             };
             let Some(foot) = foot else { return vec![] };
             let dir = mul(s.frame.n(), if *flip { -1.0 } else { 1.0 });
-            vec![Handle { o: mad(s.frame.at(foot), dir, get(start)), dir, v: get(d) * if matches!(k, Kind::Extrude { extent: Extent::Symmetric(_), .. }) { 0.5 } else { 1.0 } }]
+            let o = mad(s.frame.at(foot), dir, get(start));
+            let mut l = vec![Handle { o, dir, v: get(d) * if matches!(k, Kind::Extrude { extent: Extent::Symmetric(_), .. }) { 0.5 } else { 1.0 } }];
+            if let Kind::Extrude { extent: Extent::Both(_, b), .. } = k {
+                l.push(Handle { o, dir: mul(dir, -1.0), v: get(b) });
+            }
+            l
         }
-        Kind::SkinPull { sketch, curves, a, .. } => {
+        Kind::SkinPull { sketch, curves, a, b, .. } => {
             let Some(s) = st.sketches.get(sketch) else { return vec![] };
             let foot = curves.first().or_else(|| s.sketch.curves.iter().find(|c| !c.1.aux).map(|c| c.0)).map(|c| s.sketch.trace(*c)).and_then(|l| l.get(l.len() / 2).copied());
-            foot.map(|p| Handle { o: s.frame.at(p), dir: s.frame.n(), v: get(a) }).into_iter().collect()
+            foot.map(|p| [(1.0, a), (-1.0, b)].map(|(k, d)| Handle { o: s.frame.at(p), dir: mul(s.frame.n(), k), v: get(d) })).into_iter().flatten().collect()
         }
         Kind::PushPull { faces, d } | Kind::Dome { faces, h: d } | Kind::SkinCopy { faces, d } => faces.first().and_then(face).map(|(o, dir)| Handle { o, dir, v: get(d) }).into_iter().collect(),
         Kind::Emboss { face: f, h, .. } if set(f) => face(f).map(|(o, dir)| Handle { o, dir, v: get(h) }).into_iter().collect(),
@@ -808,16 +815,17 @@ pub fn handles(k: &Kind, st: &State, v: &Vars) -> Vec<Handle> {
             });
             l
         }
-        Kind::Move { bodies, shift, .. } => {
+        Kind::Move { bodies, shift, axis, angle, .. } => {
             let mut b = Bounds::default();
             st.bodies.iter().filter(|x| bodies.contains(&x.id)).for_each(|x| b.join(&x.solid.bounds()));
             if b.is_empty() {
                 return vec![];
             }
             let s = shift.each_ref().map(get);
+            let c = st.axis(axis).map_or(b.center(), |(o, k)| Map::turn(o, k, get(angle).to_radians()).at(b.center()));
             (0..3)
                 .map(|i| {
-                    let mut o = add(b.center(), s);
+                    let mut o = add(c, s);
                     o[i] -= s[i];
                     let mut dir = [0.0; 3];
                     dir[i] = 1.0;
@@ -841,12 +849,15 @@ pub fn pull(k: &mut Kind, i: usize, v: f64) {
     let v = if v.abs() < 1e-9 { 0.0 } else { v };
     let pos = || Num::from(v.max(0.0));
     match k {
+        // Zwei Seiten haben je einen eigenen Pfeil und enden an der Skizze.
+        Kind::Extrude { extent: Extent::Both(a, b), .. } => *(if i == 0 { a } else { b }) = pos(),
+        Kind::SkinPull { b, .. } if i == 1 => *b = v.into(),
         Kind::Extrude { extent, flip, .. } => {
             if v < 0.0 {
                 *flip = !*flip;
             }
             match extent {
-                Extent::Dist(d) | Extent::Both(d, _) => *d = v.abs().into(),
+                Extent::Dist(d) => *d = v.abs().into(),
                 Extent::Symmetric(d) => *d = (v.abs() * 2.0).into(),
                 _ => {}
             }
@@ -1857,10 +1868,16 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             });
             ui.checkbox(keep, t("Werkzeugkörper behalten", "Keep tool bodies"));
         }
-        Kind::Move { shift, angle, copy, .. } => {
+        Kind::Move { shift, angle, spin, copy, .. } => {
             for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
                 num_field(ui, n, &mut shift[i], v, mm, fo);
             }
+            section(ui, t("Um die eigene Mitte drehen", "Rotate about its center"));
+            for (i, n) in [t("Um X", "About X"), t("Um Y", "About Y"), t("Um Z", "About Z")].iter().enumerate() {
+                num_field(ui, n, &mut spin[i], v, "°", &mut false);
+            }
+            hint(ui, t("Pfeile verschieben, Ringe drehen. Bei jedem Vielfachen von 15° rastet die Drehung ein.", "Arrows move, rings rotate. The rotation snaps at every multiple of 15°."));
+            section(ui, t("Um die Drehachse drehen", "Rotate about the axis"));
             num_field(ui, t("Drehwinkel", "Rotation angle"), angle, v, "°", &mut false);
             ui.checkbox(copy, t("Kopie erstellen", "Create a copy"));
         }
@@ -1942,7 +1959,7 @@ fn threads_ui(ui: &mut Ui, dia: Option<f64>) -> Option<(f64, f64)> {
             ui.menu_button(series_name(name), |ui| {
                 ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     for (n, d, p) in list {
-                        if ui.button(format!("{n}  ·  {} × {}", super::num(*d), super::num(*p))).clicked() {
+                        if ui.button(format!("{n}  ·  {} × {} mm", super::num(*d), super::num(*p))).clicked() {
                             got = Some((*d, *p));
                             ui.close();
                         }

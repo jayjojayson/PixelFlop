@@ -241,7 +241,11 @@ fn cage_ui(ui: &mut Ui, f: &mut Form) {
                 add(ui);
             });
         };
-        row(ui, t("Größe", "Size"), &mut |ui| e.size.iter_mut().take(if e.start == Start::Sheet { 2 } else { 3 }).for_each(|s| hit |= ui.add(DragValue::new(s).range(0.5..=2000.0).speed(0.5).max_decimals(2)).changed()));
+        row(ui, t("Größe", "Size"), &mut |ui| {
+            let n = if e.start == Start::Sheet { 2 } else { 3 };
+            // Für drei Einheiten ist die Box zu schmal, eine am Ende genügt.
+            e.size.iter_mut().take(n).enumerate().for_each(|(i, s)| hit |= ui.add(DragValue::new(s).range(0.5..=2000.0).speed(0.5).max_decimals(2).suffix(if i + 1 == n { " mm" } else { "" })).changed());
+        });
         row(ui, t("Felder", "Fields"), &mut |ui| {
             for (i, n) in e.n.iter_mut().enumerate() {
                 let (low, on) = match e.start {
@@ -283,7 +287,7 @@ fn cage_ui(ui: &mut Ui, f: &mut Form) {
         ui.horizontal(|ui| {
             for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
                 let mut x = o[i];
-                let r = ui.add(DragValue::new(&mut x).speed(0.1).max_decimals(2).prefix(format!("{n} ")));
+                let r = ui.add(DragValue::new(&mut x).speed(0.1).max_decimals(2).prefix(format!("{n} ")).suffix(" mm"));
                 if r.changed() {
                     cage.shift(&e.grip, &|mut p| {
                         p[i] += x - o[i];

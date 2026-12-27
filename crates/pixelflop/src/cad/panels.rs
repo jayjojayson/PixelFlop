@@ -892,8 +892,8 @@ impl App {
         self.slicer_ui(ui);
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("Bauraum", "Build volume")).color(k.muted));
-            for v in &mut p.room {
-                ui.add(DragValue::new(v).range(20.0..=2000.0).speed(1.0).max_decimals(0));
+            for (v, u) in p.room.iter_mut().zip(["", "", " mm"]) {
+                ui.add(DragValue::new(v).range(20.0..=2000.0).speed(1.0).max_decimals(0).suffix(u));
             }
         });
         ui.horizontal(|ui| {
@@ -1065,7 +1065,16 @@ impl App {
             };
             (pos2(p.x.min(field.max.x - w).max(field.min.x), p.y.min(field.max.y - head).max(field.min.y)), right)
         };
+        let params = title == t("Parameter", "Parameters");
+        let mut open = title.is_empty() || ui.data_mut(|d| *d.get_persisted_mut_or(id.with("open"), !params));
+        let (was, tall) = ui.data(|d| d.get_temp::<(bool, f32)>(id.with("tall"))).unwrap_or((false, 0.0));
+        // Die Parameter weichen den Eigenschaften aus, solange sie nicht selbst gezogen werden.
+        let near = self.cad.cards.last().copied().filter(|_| params && !left && !ui.ctx().is_being_dragged(id.with("head")));
         let (mut at, right) = spot(own, w);
+        let mut dodge = Dodge::No;
+        if let Some(n) = near {
+            (at, dodge) = aside(field, n, at, vec2(w, if open { tall.max(head) } else { head }), head, was);
+        }
         let old = ui.data(|d| d.get_temp::<Rect>(id));
         if let Some(o) = old {
             // Fängt Klicks ab, die sonst in der Ansicht landen würden.
@@ -1078,7 +1087,9 @@ impl App {
             if x.dragged() {
                 w = (w + x.drag_delta().x * if right { -1.0 } else { 1.0 }).clamp(least, most);
                 ui.data_mut(|d| d.insert_persisted(wid, w));
-                at = spot(own, w).0;
+                if dodge == Dodge::No {
+                    at = spot(own, w).0;
+                }
             }
         }
         // Ziehen zählt vom Griffpunkt aus, damit die Box am Rand nicht hängen bleibt.
@@ -1095,16 +1106,16 @@ impl App {
             let (right, bottom) = (q.x + w / 2.0 > field.center().x, q.y + head / 2.0 > field.center().y);
             own = Some([f32::from(u8::from(right)), f32::from(u8::from(bottom)), if right { field.max.x - q.x - w } else { q.x - field.min.x }, if bottom { field.max.y - q.y - head } else { q.y - field.min.y }]);
             at = q;
+            dodge = Dodge::No;
             ui.data_mut(|d| d.insert_persisted(place, own));
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
         if grip.double_clicked() {
             own = None;
             at = spot(None, w).0;
+            dodge = Dodge::No;
             ui.data_mut(|d| d.insert_persisted(place, own));
         }
-        let params = title == t("Parameter", "Parameters");
-        let mut open = title.is_empty() || ui.data_mut(|d| *d.get_persisted_mut_or(id.with("open"), !params));
         if grip.clicked() && !title.is_empty() {
             open = !open;
             ui.data_mut(|d| d.insert_persisted(id.with("open"), open));
@@ -1115,10 +1126,12 @@ impl App {
             ui.data_mut(|d| d.insert_persisted(id.with("open"), true));
         }
         // Nach unten, solange es passt; in der unteren Hälfte sonst nach oben.
-        let low = if own.is_some() { field.max.y } else { low.max(at.y + head) };
-        let (down, up) = (low - at.y, at.y + head - field.min.y);
-        let (was, tall) = ui.data(|d| d.get_temp::<(bool, f32)>(id.with("tall"))).unwrap_or((false, 0.0));
-        let above = open && at.y + head / 2.0 > field.center().y && tall > down - if was { 8.0 } else { 1.0 };
+        let low = if own.is_some() || dodge != Dodge::No { field.max.y } else { low.max(at.y + head) };
+        // Der Ansichtswürfel bleibt frei, solange darunter genug Platz ist.
+        let cube = r.min.y + 122.0;
+        let roof = if at.x + w > r.max.x - 116.0 && at.y + head - cube > 260.0 { cube } else { field.min.y };
+        let (down, up) = (low - at.y, at.y + head - roof);
+        let above = open && dodge != Dodge::Below && (dodge == Dodge::Above || at.y + head / 2.0 > field.center().y && tall > down - if was { 8.0 } else { 1.0 });
         let room = if above { up } else { down };
         let area = Rect::from_min_size(pos2(at.x, if above { at.y + head - tall.clamp(head, up) } else { at.y }), vec2(w, room));
         let mut c = ui.new_child(UiBuilder::new().id_salt(id).max_rect(area).layout(Layout::top_down(Align::Min)));
@@ -1217,6 +1230,37 @@ fn eye(ui: &Ui, r: Rect, on: bool, id: Id) -> bool {
 pub fn fold(p: &Painter, c: Pos2, open: bool, col: Color32) {
     let v = if open { [vec2(-3.5, -2.0), vec2(3.5, -2.0), vec2(0.0, 2.5)] } else { [vec2(-2.0, -3.5), vec2(2.5, 0.0), vec2(-2.0, 3.5)] };
     p.add(Shape::convex_polygon(v.map(|v| c + v).to_vec(), col, Stroke::NONE));
+}
+/// Wohin eine Box vor ihrer Nachbarin ausweicht.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Dodge {
+    No,
+    Above,
+    Below,
+}
+/// Platz für eine Box, die sonst die Nachbarin `n` verdecken würde: darüber, darunter oder daneben.
+/// `at` ist die Ecke der Kopfzeile, `size` die ganze Box; `up` heißt, dass sie zuletzt nach oben offen war.
+fn aside(field: Rect, n: Rect, at: Pos2, size: Vec2, head: f32, up: bool) -> (Pos2, Dodge) {
+    let grows = up && size.y > head;
+    let whole = Rect::from_min_size(pos2(at.x, if grows { at.y + head - size.y } else { at.y }), size);
+    if !whole.intersects(n.expand(GAP - 2.0)) {
+        return (at, Dodge::No);
+    }
+    let (over, under) = (n.min.y - GAP - field.min.y, field.max.y - n.max.y - GAP);
+    let most = size.y.min(head + 120.0);
+    let above = (pos2(at.x, n.min.y - GAP - head), Dodge::Above);
+    let below = (pos2(at.x, n.max.y + GAP), Dodge::Below);
+    if over >= size.y {
+        above
+    } else if under >= size.y {
+        below
+    } else if over.max(under) >= most {
+        if over >= under { above } else { below }
+    } else {
+        // Die Nachbarin füllt die ganze Höhe.
+        let x = if n.min.x - GAP - size.x >= field.min.x { n.min.x - GAP - size.x } else { (n.max.x + GAP).min(field.max.x - size.x) };
+        (pos2(x, at.y), Dodge::No)
+    }
 }
 /// Abstand der Boxen zum Rand der Ansicht.
 const GAP: f32 = 10.0;

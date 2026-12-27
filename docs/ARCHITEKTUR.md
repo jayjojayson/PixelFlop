@@ -106,6 +106,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | Modul | Aufgabe |
 |---|---|
 | `sketch` / `solve` / `region` | Skizzen mit Maßen und Bedingungen lösen, geschlossene Flächen finden |
+| `sizes` / `outline` | Maße an allen Linien einer Skizze; Schnitte durch Netze als Linien, Bögen und Kreise nachzeichnen |
 | `metal` / `frame` / `route` | Blech und Abwicklung, Rahmen aus Profilen mit Zuschnitt, Rohre, Kabel und Schweißnähte |
 | `patch` / `surface` | Exakte freie Flächen; Flächen füllen, nähen, verlängern, verdicken und stutzen |
 | `cage` / `clay` | Freie Formen aus einem groben Netz; Modellieren mit dem Pinsel, das Netz wird unter ihm feiner |

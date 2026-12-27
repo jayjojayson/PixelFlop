@@ -1,6 +1,7 @@
 //! Der 3D-Bereich: Modelle neben den Bildern, mit eigener Ansicht, Skizzen, Arbeitsschritten und Zeitleiste.
 
 pub mod assembly;
+pub mod band;
 pub mod card;
 pub mod cmd;
 pub mod form;
@@ -8,6 +9,8 @@ pub mod free;
 pub mod looks;
 pub mod panels;
 pub mod paper;
+pub mod ribbon;
+pub mod rings;
 pub mod sketch;
 pub mod bench;
 pub mod laser;
@@ -88,6 +91,12 @@ impl Section {
         n[self.axis] = if self.flip { -1.0 } else { 1.0 };
         (n, n[self.axis] * self.at)
     }
+    /// Zeichenebene an dieser Stelle.
+    pub fn sheet(&self) -> PlaneRef {
+        let mut f = [Frame::YZ, Frame::XZ, Frame::XY][self.axis];
+        f.o[self.axis] = self.at;
+        PlaneRef::Free(f)
+    }
 }
 /// Laufende Wiedergabe: so viele Schritte sind zu sehen, und seit wann.
 #[derive(Clone, Copy)]
@@ -116,6 +125,8 @@ pub struct CadDoc {
     pub goal: Option<Camera>,
     pub sel: Vec<(Pick, V3)>,
     pub hover: Option<(Pick, V3)>,
+    /// Anfang des Auswahlrahmens, solange er aufgezogen wird.
+    pub band: Option<Pos2>,
     pub mode: Mode,
     pub edges: bool,
     pub wire: bool,
@@ -174,6 +185,7 @@ impl CadDoc {
             goal: None,
             sel: vec![],
             hover: None,
+            band: None,
             mode: Mode::Idle,
             edges: true,
             wire: false,
@@ -447,6 +459,12 @@ pub struct Cad {
     pub unfold: Option<usize>,
     /// Gewählter Reiter der Werkzeugleiste
     pub tab: usize,
+    /// Beim Skizzieren oder auf einem Blatt ist ein anderer Reiter als der eigene offen.
+    pub aside: bool,
+    /// Werkzeug der Leiste, das gerade gezogen wird.
+    pub lift: Option<ribbon::Lift>,
+    /// Erlaubte Abweichung einer Skizze aus dem Schnitt; 0 richtet sich nach der Größe.
+    pub trace: f64,
     /// Flächen der schwebenden Boxen über der Ansicht.
     pub cards: Vec<eframe::egui::Rect>,
     /// Zeichnet die Ansicht auf der Grafikkarte, wenn sie dafür taugt.
@@ -807,6 +825,27 @@ impl App {
                 match id {
                     Some(i) => self.sketch_edit(i),
                     None => self.toast(t("Es gibt noch keine Skizze.", "There is no sketch yet.")),
+                }
+            }
+            // Eine gewählte Ebene gilt vor der Schnittansicht. Ohne beides hilft erst der Schieber beim Finden der Stelle.
+            CadCmd::CutSketch => {
+                let on = d.sel.iter().find_map(|(p, _)| match form::adapt(p, form::Want::Plane, &st) {
+                    Some(Pick::Plane(p)) => Some(p),
+                    _ => None,
+                });
+                match on.or_else(|| d.section.map(|s| s.sheet())) {
+                    Some(p) => {
+                        d.section = None;
+                        self.sketch_new(p);
+                        self.sketch_cut();
+                    }
+                    None if st.bodies.is_empty() => self.toast(t("Es gibt noch keinen Körper.", "There is no body yet.")),
+                    None => {
+                        let b = d.bounds();
+                        d.section = Some(Section { axis: 2, at: b.center()[2], flip: false });
+                        d.rev += 1;
+                        self.toast(t("Schnitt an die gewünschte Stelle schieben, dann „Skizze“ klicken.", "Move the section to the spot you want, then click “Sketch”."));
+                    }
                 }
             }
             CadCmd::Params => self.cad.unfold = Some(1),

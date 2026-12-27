@@ -126,6 +126,21 @@ fn zero() -> Num {
 fn zero3() -> [Num; 3] {
     [zero(), zero(), zero()]
 }
+fn none3(v: &[Num; 3]) -> bool {
+    *v == zero3()
+}
+/// Drehung aus Winkeln in Grad, nacheinander um die festen Achsen X, Y und Z.
+pub fn spun(w: V3) -> Map {
+    (0..3).fold(Map::ONE, |m, i| {
+        let mut k = [0.0; 3];
+        k[i] = 1.0;
+        m.then(&Map::turn([0.0; 3], k, w[i].to_radians()))
+    })
+}
+/// Winkel in Grad zu einer Drehung, Umkehrung von `spun`.
+pub fn spun_by(m: &Map) -> V3 {
+    crate::robot::rpy(m).map(f64::to_degrees)
+}
 fn ten() -> Num {
     "10".into()
 }
@@ -306,6 +321,9 @@ pub enum Kind {
         axis: AxisRef,
         #[serde(default = "zero")]
         angle: Num,
+        /// Drehung um die eigene Mitte in Grad, nacheinander um X, Y und Z.
+        #[serde(default = "zero3", skip_serializing_if = "none3")]
+        spin: [Num; 3],
         #[serde(default)]
         copy: bool,
     },
@@ -2028,11 +2046,18 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }
             if hit { Ok(()) } else { Err(Error::Nothing) }
         }
-        Kind::Move { bodies, shift, axis, angle, copy } => {
-            let (d, a) = (get3(shift)?, angle.get(v)?);
+        Kind::Move { bodies, shift, axis, angle, spin, copy } => {
+            let (d, a, w) = (get3(shift)?, angle.get(v)?, get3(spin)?);
             let (o, k) = st.axis(axis)?;
-            let m = Map::turn(o, k, a.to_radians()).then(&Map::shift(d));
-            for i in st.pick(bodies)? {
+            let mut m = Map::turn(o, k, a.to_radians()).then(&Map::shift(d));
+            let list = st.pick(bodies)?;
+            if w != [0.0; 3] {
+                let mut b = Bounds::default();
+                list.iter().for_each(|i| b.join(&st.bodies[*i].solid.bounds()));
+                let c = b.center();
+                m = Map::shift(mul(c, -1.0)).then(&spun(w)).then(&Map::shift(c)).then(&m);
+            }
+            for i in list {
                 if *copy {
                     let s = Arc::new(st.bodies[i].solid.mapped(&m, copied(1)));
                     st.bodies.push(Body { id: BodyId(id, count), solid: s });

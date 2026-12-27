@@ -12,7 +12,8 @@ use pixelflop_cad::expr::{Num, Param, Vars, valid_name};
 use pixelflop_cad::extra::Variant;
 use pixelflop_cad::io as cad_io;
 use pixelflop_cad::math::{Bounds, V2, V3, add2, dist, dist2, mul2};
-use pixelflop_cad::model::{Kind, MATERIALS};
+use pixelflop_cad::model::{Kind, MATERIALS, State};
+use pixelflop_cad::outline;
 use pixelflop_cad::refs::{BodyId, PlaneRef};
 use pixelflop_cad::region::RegionRef;
 use pixelflop_cad::sketch::{At, Flow, Gauge, Id, ORIGIN, Rule, Shape, Sketch};
@@ -251,7 +252,7 @@ const FEATURES: &str = r#"[
     {"type": "combine", "target": [2, 0], "tools": [[3, 0]], "op": "join"},
     {"type": "split", "bodies": [[2, 0]], "by": "xz"},
     {"type": "split", "bodies": [[2, 0]], "by": "yz", "pins": {"kind": "loose", "n": 2, "d": 5, "depth": 6, "play": 0.3}},
-    {"type": "move", "bodies": [[2, 0]], "shift": [10, 0, 0], "axis": "z", "angle": 45, "copy": false},
+    {"type": "move", "bodies": [[2, 0]], "shift": [10, 0, 0], "axis": "z", "angle": 45, "spin": [0, 0, 30], "copy": false},
     {"type": "lay_flat", "face": {"at": [20, 0, 5]}},
     {"type": "lay_flat", "face": {"body": [2, 0], "at": [0, 0, 0]}, "down": [0, 0, 1]},
     {"type": "scale", "bodies": [[2, 0]], "k": [2, 2, 2]},
@@ -287,6 +288,7 @@ pub fn shapes() -> Value {
         {"type": "arc_slot", "center": [0, 0], "from": [20, 0], "to": [0, 20], "width": 5},
         {"type": "text", "at": [0, 0], "text": "Hello", "size": 8, "font": "", "bold": true},
         {"type": "point", "at": [5, 5]},
+        {"type": "section", "bodies": [[2, 0]], "tolerance": 0.05},
     ])
 }
 
@@ -306,11 +308,15 @@ enum Draw {
     ArcSlot { center: [Num; 2], from: [Num; 2], to: [Num; 2], width: Num },
     Text { at: [Num; 2], text: String, size: Num, #[serde(default)] font: String, #[serde(default)] bold: bool, #[serde(default)] italic: bool },
     Point { at: [Num; 2] },
+    /// Was die Ebene aus den Körpern schneidet; ohne Angabe aus allen.
+    Section { #[serde(default)] bodies: Vec<BodyId>, tolerance: Option<f64> },
 }
 
 struct Pen<'a> {
     sk: Sketch,
     v: &'a Vars,
+    /// Körper für Schnitte; fehlt beim bloßen Prüfen der Beispiele.
+    st: Option<std::sync::Arc<State>>,
 }
 impl Pen<'_> {
     fn pos(&self, p: &[Num; 2]) -> Result<V2, Error> {
@@ -452,6 +458,16 @@ impl Pen<'_> {
                 self.sk.add(Shape::Text { at, text, font, size, bold, italic, angle: 0.0 });
             }
             Draw::Point { at } => _ = self.put(&at)?,
+            Draw::Section { bodies, tolerance } => {
+                let Some(st) = &self.st else { return Ok(()) };
+                let f = st.plane(&self.sk.on)?;
+                let list: Vec<_> = st.bodies.iter().filter(|b| bodies.is_empty() || bodies.contains(&b.id)).collect();
+                let loops: Vec<Vec<V2>> = list.iter().flat_map(|b| outline::cut(&b.solid, &f)).collect();
+                let size = list.iter().fold(0.0, |m: f64, b| b.solid.bounds().size().into_iter().fold(m, f64::max));
+                if self.sk.add_outline(&loops, tolerance.filter(|t| *t > 0.0).unwrap_or_else(|| outline::fine(size)), self.v).is_empty() {
+                    return Err(Error::NoSection);
+                }
+            }
         }
         Ok(())
     }
@@ -537,7 +553,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
         }
         "add_sketch" => {
             let on: PlaneRef = read(plane(&a.plane))?;
-            let mut pen = Pen { sk: Sketch::new(on), v: &d.design.vars };
+            let mut pen = Pen { sk: Sketch::new(on), v: &d.design.vars, st: Some(d.design.state()) };
             for (i, s) in a.shapes.into_iter().enumerate() {
                 let kind = s["type"].as_str().unwrap_or_default().to_string();
                 let s: Draw = serde_json::from_value(s).map_err(|e| format!("Shape {}: {e}. See list_options with kind shapes.", i + 1))?;
@@ -1143,7 +1159,7 @@ mod tests {
         }
         let v = Vars([("height".into(), 5.0), ("depth".into(), 20.0)].into());
         for s in shapes().as_array().unwrap() {
-            let mut p = Pen { sk: Sketch::default(), v: &v };
+            let mut p = Pen { sk: Sketch::default(), v: &v, st: None };
             p.draw(serde_json::from_value(s.clone()).unwrap()).unwrap_or_else(|e| panic!("{s}: {e:?}"));
             let old = p.sk.points.clone();
             p.sk.solve(&v).unwrap_or_else(|e| panic!("{s}: {e:?}"));

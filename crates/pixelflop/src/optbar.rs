@@ -668,7 +668,7 @@ impl App {
         Self::paint_choice(ui, t("Kontur", "Stroke"), &mut self.opt.shape_stroke, bg);
         if self.opt.shape_stroke.is_some() || x == Tool::ShapeLine {
             num(ui, t("Breite", "Width"), &mut self.opt.shape_stroke_width, 0.5..=500.0, "px", 1);
-            num(ui, t("Strichelung", "Dash"), &mut self.opt.shape_dash, 0.0..=100.0, "", 1);
+            num(ui, t("Strichelung", "Dash"), &mut self.opt.shape_dash, 0.0..=100.0, "px", 1);
             if x != Tool::ShapeLine {
                 choice(ui, "shape-pos", &mut self.opt.shape_stroke_pos, &stroke_positions(), 74.0);
             }

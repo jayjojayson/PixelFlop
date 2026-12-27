@@ -3,6 +3,43 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.3] – 2026-12-27
+
+### Neu: Maße direkt in der Skizze
+- **An jeder Linie, jedem Kreis und jeder Ecke steht beim Skizzieren das Maß.** Beim Zeichnen lässt es sich eintippen, danach genügt ein Klick auf die Zahl. So wird aus einem Quadrat mit einer Zahl ein Rechteck.
+- Diese Maße dienen nur dem Bearbeiten. Zeichnungsblätter und Ausgaben zeigen sie nicht, dafür bleibt das Werkzeug „Bemaßen“. Mit „Als Bemaßung übernehmen“ wird aus einem solchen Maß eine richtige Bemaßung.
+- Die Zahlen sind grün, etwas größer und zeigen ihre Einheit, auch beim Zeichnen und Eintippen. Eingegeben wird weiter nur die Zahl. Festgelegte Maße sind fett.
+- Der Schalter „Maße an den Linien“ blendet sie aus.
+
+### Neu: Werkzeugleiste selbst anordnen
+- **Werkzeuge im 3D-Bereich lassen sich mit der Maus verschieben:** in der Leiste umstellen, aus dem Aufklappmenü in die Leiste ziehen oder im Menü nach oben. Wer ein Werkzeug über einen Reiter zieht, legt es dort ab, auch in einer anderen Gruppe.
+- Nach unten aus der Leiste gezogen, verschwindet ein Werkzeug von dort. Im Menü seiner Gruppe bleibt es immer erreichbar.
+- Die Anordnung bleibt nach einem Neustart erhalten. Ein Rechtsklick auf ein Werkzeug oder einen Gruppennamen stellt eine Gruppe oder die ganze Leiste zurück.
+
+### Neu: Skizze aus einem Schnitt
+- **„Skizze aus Schnitt“** zeichnet den Umriss eines Körpers oder Netzes an einer Ebene nach, mit Linien, Bögen und Kreisen statt vieler Ecken. Die Stelle wählt man mit dem Schieber der Schnittansicht oder über eine Ebene.
+- Die Genauigkeit ist einstellbar, das glättet auch raue Scans. In einer offenen Skizze heißt das Werkzeug „Schnitt übernehmen“.
+- Assistent, MCP und Skripte können das ebenfalls.
+
+### Neu: Direkt im Zeichenpanel
+- **Körper drehen:** „Verschiebung“ zeigt neben den Pfeilen drei Ringe. Ziehen dreht um X, Y oder Z und rastet bei Vielfachen von 15° ein, mit Strg oder Cmd geht es stufenlos. Die Winkel stehen auch als Felder bereit.
+- **Extrusion mit zwei Seiten** hat einen zweiten, roten Pfeil für „Seite 2“. Flächen aus Linien ziehen ebenso zu beiden Seiten.
+
+### Geändert
+- **Maus im 3D-Bereich:** Links ziehen dreht, rechts ziehen verschiebt, das Mausrad zoomt nur noch. In Skizzen zeichnet die linke Taste, dort dreht Alt und Ziehen.
+- **Auswahlrahmen in der 3D-Ansicht:** Cmd (Mac) oder Strg gedrückt halten und mit links ziehen. Nach rechts zählt nur, was ganz im Rahmen liegt, nach links alles, was er berührt. Liegt kein ganzer Körper darin, wählt er die sichtbaren Flächen oder Kanten. Mit Umschalt kommt die Auswahl dazu. Auch Schritte wie „Verrunden“ nehmen Kanten so auf.
+- **Oberes Menü im 3D-Bereich** enthält nur noch Datei, Bearbeiten und Hilfe. Alles andere liegt in den Reitern der Werkzeugleiste. Theme, Sprache und Umfang der Oberfläche stehen im Reiter „Ansicht“.
+- **Aufklappmenüs der Werkzeugleiste** sind nur noch so breit wie ihr Inhalt.
+- **Einheiten stehen an mehr Stellen:** Bemaßungen mit Toleranz, Freiform, Stückliste, Gewindereihen, Fräser, Lasten und Wärme, dazu Breite und Höhe bei „Neu“ und „Bildgröße“.
+- Beim Skizzieren und auf Zeichnungsblättern bleiben die übrigen Reiter erreichbar.
+- Boxen am rechten Rand weichen einander aus, sobald eine aufklappt.
+- „Durchsicht“ wirkt auch bei Körpern, die „Metallisch“ eingestellt sind.
+
+### Behoben
+- Die Leiste mit den Ansichten bleibt immer in der Mitte, auch wenn der Browser verschoben wird.
+- Das Symbol für „Keil“ zeigt keine gestrichelte Linie mehr.
+- Beim Ausgeben mehrseitiger Dokumente als PDF konnte PixelFlop in seltenen Fällen stehen bleiben, vor allem mit Druckfarben oder Ebenenstilen.
+
 ## [0.3.2] – 2026-12-27
 
 ### Neu: HEIC und AVIF

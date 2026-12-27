@@ -543,7 +543,7 @@ fn kind_name(k: cam::Kind) -> &'static str {
     }
 }
 fn tool_name(x: &Tool) -> String {
-    format!("{} · {} {}", x.num, kind_name(x.kind), num(x.d))
+    format!("{} · {} {} mm", x.num, kind_name(x.kind), num(x.d))
 }
 pub fn note_text(n: Note) -> &'static str {
     match n {
@@ -962,7 +962,7 @@ impl App {
             sizes.push((s.bed, format!("{} × {} × {}", num(s.bed[0]), num(s.bed[1]), num(s.bed[2]))));
         }
         let opts: Vec<([f64; 3], &str)> = sizes.iter().map(|x| (x.0, x.1.as_str())).collect();
-        field(ui, t("Bauraum", "Build volume"), |ui| _ = choice(ui, "bed", &mut s.bed, &opts, 112.0));
+        field(ui, &format!("{} (mm)", t("Bauraum", "Build volume")), |ui| _ = choice(ui, "bed", &mut s.bed, &opts, 112.0));
         // Übliche Werte je Filament: Düse, Bett, Lüfter
         let stuff = [("PLA", [210.0, 60.0, 100.0]), ("PETG", [240.0, 80.0, 40.0]), ("ABS / ASA", [250.0, 100.0, 15.0]), ("TPU", [225.0, 50.0, 60.0])];
         let own = [s.temp, s.bed_temp, s.fan];
@@ -1018,7 +1018,7 @@ impl App {
             });
             fold(ui, t("Drucker", "Printer"), |ui| {
                 up_ui(ui, "print-up", &mut s.up);
-                field(ui, t("Bauraum", "Build volume"), |ui| s.bed.iter_mut().for_each(|v| drag(ui, v, 20.0..=3000.0, 0, "")));
+                field(ui, t("Bauraum", "Build volume"), |ui| s.bed.iter_mut().zip(["", "", "mm"]).for_each(|(v, u)| drag(ui, v, 20.0..=3000.0, 0, u)));
                 ui.checkbox(&mut s.round, t("Rundes Druckbett", "Round print bed"));
                 field(ui, t("Düsenweite", "Nozzle size"), |ui| {
                     let was = s.nozzle;
@@ -1164,9 +1164,9 @@ impl App {
                         if choice(ui, "push", &mut k, &[(0, t("Kraft", "Force")), (1, t("Druck", "Pressure")), (2, t("Drehmoment", "Torque"))], 92.0) {
                             l.push = [Push::Force([0.0, 0.0, -100.0]), Push::Press(0.1), Push::Turn([0.0, 0.0, 1.0])][k];
                         }
-                        ui.label(RichText::new(["N", "MPa", "N·m"][k]).color(tk().muted));
-                        if let Push::Press(p) = &mut l.push {
-                            drag(ui, p, -1000.0..=1000.0, 2, "");
+                        match &mut l.push {
+                            Push::Press(p) => drag(ui, p, -1000.0..=1000.0, 2, "MPa"),
+                            _ => _ = ui.label(RichText::new(["N", "", "N·m"][k]).color(tk().muted)),
                         }
                     });
                     if let Push::Force(v) | Push::Turn(v) = &mut l.push {
@@ -1209,7 +1209,7 @@ impl App {
                             Warm::Power(v) => drag(ui, v, -1e6..=1e6, 2, "W"),
                             Warm::Air(a, v) => {
                                 drag(ui, v, -273.0..=5000.0, 1, "°C");
-                                drag(ui, a, 0.1..=100_000.0, 1, "");
+                                drag(ui, a, 0.1..=100_000.0, 1, "W/m²K");
                             }
                         }
                     });

@@ -339,7 +339,7 @@ impl App {
                 footer(ui, "OK", true)
             }
             PlusAsk::Scale(s) => {
-                field(ui, t("Pixel", "Pixels"), |ui| _ = ui.add_sized(vec2(110.0, 24.0), DragValue::new(&mut s.px).range(0.01..=1e6).max_decimals(2)));
+                field(ui, t("Pixel", "Pixels"), |ui| _ = ui.add_sized(vec2(110.0, 24.0), DragValue::new(&mut s.px).range(0.01..=1e6).max_decimals(2).suffix(" px")));
                 field(ui, t("entsprechen", "equal"), |ui| {
                     ui.add_sized(vec2(110.0, 24.0), DragValue::new(&mut s.length).range(0.0001..=1e6).max_decimals(4));
                     let mut u = units().iter().position(|u| *u == s.unit).unwrap_or(2);

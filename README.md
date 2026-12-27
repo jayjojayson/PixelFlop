@@ -1,6 +1,24 @@
-<img src="packaging/icons/128.png" width="96" alt="">
+<p align="center"><img src="packaging/icons/128.png" width="96" alt=""></p>
 
-# PixelFlop
+<h1 align="center">PixelFlop</h1>
+
+<p align="center">
+  <a href="https://github.com/jayjojayson/PixelFlop/releases"><img src="https://img.shields.io/github/v/release/jayjojayson/PixelFlop?label=version&color=blue" alt="Version"></a>
+  <a href="https://github.com/jayjojayson/PixelFlop/actions/workflows/ci.yml"><img src="https://github.com/jayjojayson/PixelFlop/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/jayjojayson/PixelFlop/releases"><img src="https://img.shields.io/github/downloads/jayjojayson/PixelFlop/total.svg" alt="Downloads"></a>
+  <a href="https://github.com/jayjojayson/PixelFlop/blob/main/LICENSE"><img src="https://img.shields.io/github/license/jayjojayson/PixelFlop.svg" alt="Lizenz"></a>
+  <a href="README.md"><img src="https://img.shields.io/badge/Sprache-Deutsch-red.svg" alt="Deutsch"></a>
+  <a href="docs/FUNKTIONSUMFANG.md"><img src="https://img.shields.io/badge/Programm-DE%20%7C%20EN%20%7C%20FR%20%7C%20ES-blue.svg" alt="Programm auf Deutsch, Englisch, Französisch und Spanisch"></a>
+</p>
+<p align="center">
+Wenn dir PixelFlop gefällt, freue ich mich über einen Stern ⭐. 🤗
+</p>
+<div align="center">
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Ko--fi-Buy%20Me%20a%20Coffee-darkgreen?style=flat&logo=ko-fi&logoColor=white)](https://ko-fi.com/jayjojayson)
+[![Support](https://img.shields.io/badge/%20-Support%20Me-darkgreen?style=flat&logo=paypal&logoColor=white)](https://www.paypal.me/quadFlyerFW)
+
+</div>
 
 Kombiniertes Tool für Bildberarbeitung und 3D Objekterstellung, in einem eigenständigen Programm für macOS, Windows und Linux, geschrieben in Rust.
 Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jederzeit zwischen „Bild“, „Fotos“ und „3D“ wechseln.
@@ -37,7 +55,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 
 ![Haus mit Wänden, Tür und Fenster](docs/bilder/haus.jpg)
 
-- Skizze zeichnen, bemaßen und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
+- Skizze zeichnen, Maße direkt an den Linien ändern und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
 - Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
 - Freie Formen aus einem einfachen Netz ziehen und Körper mit dem Pinsel modellieren wie Ton
 - Flächen ohne Dicke ziehen, füllen, vernähen, verlängern, stutzen und verdicken
@@ -54,7 +72,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Belastung, Verformung, Wärme und Eigenfrequenzen berechnen, Material sparen
 - Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker und STEP für CAD-Programme, liest STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, SVG und DXF
 - Gebäude mit Wänden, Türen und Fenstern, dazu der Grundriss mit Raumflächen
-- Punktwolken und Scans nachbauen, Leiterplatten einlesen, Roboter-Modelle als URDF ausgeben
+- Punktwolken und Scans nachbauen, Schnitte durch Netze als Skizze übernehmen, Leiterplatten einlesen, Roboter-Modelle als URDF ausgeben
+- Werkzeugleiste und Menüs mit der Maus nach eigenen Wünschen anordnen
 - Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
 
 ## Fotos verwalten

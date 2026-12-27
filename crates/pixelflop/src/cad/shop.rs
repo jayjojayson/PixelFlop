@@ -562,7 +562,7 @@ impl App {
                             let q = |v: f64| r.min.x + (v / shop.bar) as f32 * r.width();
                             let c = Rect::from_x_y_ranges(q(at)..=q(at + v), r.y_range()).shrink2(vec2(0.5, 0.0));
                             ui.painter().rect_filled(c, 2.0, k.soft);
-                            ui.painter().with_clip_rect(c).text(c.center(), Align2::CENTER_CENTER, num(round(*v)), FontId::proportional(10.5), k.text);
+                            ui.painter().with_clip_rect(c).text(c.center(), Align2::CENTER_CENTER, if c.width() > 56.0 { format!("{} mm", num(round(*v))) } else { num(round(*v)) }, FontId::proportional(10.5), k.text);
                             at += v + shop.kerf;
                         }
                     }

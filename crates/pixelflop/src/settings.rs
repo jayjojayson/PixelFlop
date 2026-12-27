@@ -67,6 +67,8 @@ pub struct Settings {
     pub hidden: std::collections::BTreeSet<String>,
     /// Eigene Gruppen der Werkzeugleiste.
     pub toolbar: Option<Vec<Vec<crate::tools::Tool>>>,
+    /// Eigene Anordnung der Werkzeugleiste im 3D-Bereich nach Gruppe.
+    pub ribbon: std::collections::BTreeMap<String, crate::cad::ribbon::Strip>,
     pub fg: [u8; 4],
     pub bg: [u8; 4],
     /// Nur das Nötigste zeigen statt aller Werkzeuge und Befehle.
@@ -146,6 +148,7 @@ impl Default for Settings {
             keys: Default::default(),
             hidden: Default::default(),
             toolbar: None,
+            ribbon: Default::default(),
             fg: [0, 0, 0, 255],
             bg: [255, 255, 255, 255],
             simple: false,

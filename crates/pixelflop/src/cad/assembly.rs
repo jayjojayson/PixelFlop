@@ -850,7 +850,7 @@ impl App {
                     ui.label(l.count.to_string());
                     ui.label(&l.material);
                     ui.label(super::weight(l.weight));
-                    ui.label(format!("{} × {} × {}", num(l.size[0]), num(l.size[1]), num(l.size[2])));
+                    ui.label(format!("{} × {} × {} mm", num(l.size[0]), num(l.size[1]), num(l.size[2])));
                     ui.end_row();
                 }
             });

@@ -291,6 +291,16 @@ Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohn
 | Leiterplatten | KiCad (`.kicad_pcb`) und IDF (`.emn` mit `.emp`) |
 | Roboter | URDF als ZIP mit Netzen, Gelenken, Grenzen, Gewicht und Trägheit |
 
+### Seit 0.3.3: Schneller skizzieren und direkt ziehen
+
+| Bereich | Umfang |
+|---|---|
+| Maße in der Skizze | Längen, Durchmesser und Winkel an allen Linien, beim Zeichnen eintippen oder später anklicken; mit Einheit; nur zum Bearbeiten, nicht in Zeichnungen und Ausgaben |
+| Werkzeugleiste anordnen | Werkzeuge in Leiste und Menüs mit der Maus sortieren, auch über Gruppen und Reiter hinweg, jederzeit zurücksetzbar |
+| Skizze aus Schnitt | Umriss von Körpern, Netzen und Scans an einer Ebene als Linien, Bögen und Kreise, mit einstellbarer Genauigkeit |
+| Ziehen im Zeichenpanel | Ringe zum Drehen von Körpern, zwei Pfeile bei der Extrusion mit zwei Seiten |
+| Bedienung | Links drehen, rechts verschieben, Mausrad zoomt, Auswahlrahmen mit Cmd oder Strg; schlankes Menü, alle Werkzeuge in den Reitern |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.

@@ -1,10 +1,11 @@
 //! Skizzieren: Werkzeuge, Fangen, Maße und Bedingungen direkt in der Ansicht.
 
 mod plan;
+mod sizes;
 
 use super::cmd::{CadCmd, Group};
 use super::form::{Want, adapt};
-use super::view::{Eye, fill_region, hits, nice, tag};
+use super::view::{Eye, fill_region, hits, nice, tag_in};
 use super::{CadDoc, Mode, Pick, num};
 use crate::app::App;
 use crate::icons::{self, Icon};
@@ -17,11 +18,14 @@ use pixelflop_cad::expr::{Num, Vars, show};
 use pixelflop_cad::make::Region;
 use pixelflop_cad::math::{self, Frame, V2, add2, angle2, cross2, dist2, dot2, len2, lerp2, mul2, perp, polar, sub2, unit2};
 use pixelflop_cad::model::{Kind, Model, project};
+use pixelflop_cad::outline;
 use pixelflop_cad::refs::{EdgeRef, PlaneRef};
 use pixelflop_cad::sketch::{AXIS_X, AXIS_Y, At, Flow, Gauge, Id, ORIGIN, Rule, Shape as Sk, Sketch, line_line, seg_dist};
 use pixelflop_cad::solve::Freedom;
 use pixelflop_cad::view::Camera;
 use plan::{Plan, plans, tol_text};
+pub use sizes::Of;
+use sizes::Size;
 
 /// Farbe für Fangpunkte und übernommene Kanten.
 const WARM: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
@@ -71,6 +75,8 @@ pub struct Opts {
     pub grid: bool,
     /// Ausrichtungslinien zu vorhandenen Punkten.
     pub guides: bool,
+    /// Längen, Durchmesser und Winkel an allen Linien zeigen.
+    pub sizes: bool,
 }
 
 pub struct SketchEdit {
@@ -99,9 +105,11 @@ pub struct SketchEdit {
     field: usize,
     /// Getippte Länge des ersten Abschnitts bei Formen aus drei Klicks.
     kept: String,
-    edit: Option<(Id, String, bool)>,
+    edit: Option<(Of, String, bool)>,
     drag: Option<Drag>,
     labels: Vec<(Id, Rect)>,
+    /// Zahlen an den Linien, die nur beim Skizzieren zu sehen sind.
+    pub sizes: Vec<Size>,
     fail: Option<Error>,
     note: Option<&'static str>,
 }
@@ -112,7 +120,7 @@ type Made = (Vec<Id>, Vec<(Gauge, usize)>);
 impl SketchEdit {
     fn new(id: Option<u32>, frame: Frame, sk: Sketch, old: Model, back: Camera, vars: Vars) -> Self {
         let tool = if sk.is_empty() { CadCmd::DrawLine } else { CadCmd::DrawSelect };
-        let opt = Opts { sides: 6, flat: true, size: "3".into(), text: "PixelFlop".into(), font: "Noto Sans".into(), high: 10.0, bold: true, italic: false, grid: true, guides: true };
+        let opt = Opts { sides: 6, flat: true, size: "3".into(), text: "PixelFlop".into(), font: "Noto Sans".into(), high: 10.0, bold: true, italic: false, grid: true, guides: true, sizes: true };
         let mut s = Self {
             id,
             frame,
@@ -139,6 +147,7 @@ impl SketchEdit {
             edit: None,
             drag: None,
             labels: vec![],
+            sizes: vec![],
             fail: None,
             note: None,
         };
@@ -553,7 +562,7 @@ impl SketchEdit {
                     value = x.abs().into();
                 }
                 let at = s.label_spot(&g);
-                match s.constrain(Rule::dim(g, value, at), v) {
+                match s.constrain(Rule::quiet(g, value, at), v) {
                     Ok(_) | Err(Error::Redundant) => {}
                     Err(e) => return Err(e),
                 }
@@ -886,7 +895,7 @@ impl SketchEdit {
             match s.constrain(r, v) {
                 Err(Error::Redundant) => {
                     twice = true;
-                    s.constrain(Rule::Dim { gauge: g, value, driven: true, at, tol: None }, v)
+                    s.constrain(Rule::Dim { gauge: g, value, driven: true, at, tol: None, quiet: false }, v)
                 }
                 x => x,
             }
@@ -894,7 +903,7 @@ impl SketchEdit {
         if twice {
             self.note = Some(t("Schon festgelegt, das Maß zeigt nur an.", "Already determined, this dimension only shows the value."));
         } else if let Some(i) = id {
-            self.edit = Some((i, show((x * 1000.0).round() / 1000.0), true));
+            self.edit = Some((Of::Rule(i), show((x * 1000.0).round() / 1000.0), true));
         }
     }
     pub fn set_dim(&mut self, i: Id, text: &str) {
@@ -991,7 +1000,7 @@ impl SketchEdit {
         let n = self.pts.len();
         let s = match (self.tool, n) {
             (DrawSelect, _) if self.sk.is_empty() => t("Ein Werkzeug wählen und losziehen", "Choose a tool and start drawing"),
-            (DrawSelect, _) => t("Klicken wählt, Ziehen bewegt, Doppelklick auf ein Maß ändert es", "Click selects, drag moves, double-click a dimension to change it"),
+            (DrawSelect, _) => t("Klicken wählt, Ziehen bewegt, Klick auf eine Zahl ändert sie", "Click selects, drag moves, click a number to change it"),
             (DrawLine | DrawSpline | DrawHandles | DrawControl | PolygonSide | DrawConic | DrawSlot | DrawArc | DrawRect3 | DrawCircle2 | DrawCircle3, 0) => t("Ersten Punkt klicken", "Click the first point"),
             (DrawLine, _) if self.bend => t("Ende des Bogens klicken, A wechselt zurück zur Linie", "Click the end of the arc, A switches back to a line"),
             (DrawLine, _) if self.can_bend() => t("Nächsten Punkt klicken oder Länge tippen, A oder Ziehen vom Endpunkt macht einen Bogen", "Click the next point or type a length, A or dragging from the end point makes an arc"),
@@ -1107,7 +1116,33 @@ impl App {
             self.toast(t("Spätere Schritte passen nicht mehr dazu. In der Zeitleiste sind sie rot markiert.", "Later steps no longer fit. They are marked red in the timeline."));
         }
     }
+    /// Umriss der sichtbaren Körper auf der Ebene der offenen Skizze übernehmen.
+    pub fn sketch_cut(&mut self) {
+        let tol = self.cad.trace;
+        let Some(d) = self.mm() else { return };
+        let Mode::Sketch(s) = &d.mode else { return };
+        let st = d.design.state();
+        let loops: Vec<Vec<V2>> = st.bodies.iter().filter(|b| !d.hidden(b.id)).flat_map(|b| outline::cut(&b.solid, &s.frame)).collect();
+        let size = st.bodies.iter().fold(0.0, |m: f64, b| b.solid.bounds().size().into_iter().fold(m, f64::max));
+        let Mode::Sketch(s) = &mut d.mode else { return };
+        let old = s.sk.clone();
+        let made = s.sk.add_outline(&loops, if tol > 0.0 { tol } else { outline::fine(size) }, &s.vars);
+        if made.is_empty() {
+            return self.cad_fail(&Error::NoSection);
+        }
+        s.mark(old);
+        s.fresh();
+        s.sel.clear();
+        s.tool = CadCmd::DrawSelect;
+        let n = |f: fn(&Sk) -> bool| made.iter().filter(|i| s.sk.curves.get(i).is_some_and(|c| f(&c.shape))).count();
+        let text = t("Übernommen: {} Linien, {} Bögen, {} Kreise", "Taken over: {} lines, {} arcs, {} circles");
+        let text = [n(|s| matches!(s, Sk::Line { .. })), n(|s| matches!(s, Sk::Arc { .. })), n(|s| matches!(s, Sk::Circle { .. }))].iter().fold(text.to_string(), |s, n| s.replacen("{}", &n.to_string(), 1));
+        self.toast(text);
+    }
     pub fn sketch_cmd(&mut self, c: CadCmd) {
+        if c == CadCmd::TakeCut {
+            return self.sketch_cut();
+        }
         let Some(CadDoc { mode: Mode::Sketch(s), .. }) = self.mm() else { return };
         let ready = !s.sel.is_empty();
         s.set_tool(c);
@@ -1212,9 +1247,11 @@ impl App {
         let label = mouse.filter(|_| select || s.tool == CadCmd::Dim).and_then(|m| s.labels.iter().rev().find(|l| l.1.contains(m)).map(|l| l.0));
         let axes = matches!(s.tool, CadCmd::Dim | CadCmd::Flip) || s.tool.group() == Group::Rule;
         let live = !moving && !alt && !space;
+        // Während eine Form entsteht, gehört der Klick der Form.
+        let size = mouse.filter(|_| live && label.is_none() && s.drag.is_none() && (select || s.needs() > 0 && s.pts.is_empty())).and_then(|m| s.size_at(m));
 
         // Ziehen
-        if resp.drag_started_by(PointerButton::Primary) && live {
+        if resp.drag_started_by(PointerButton::Primary) && live && size.is_none() {
             if let Some(from) = ui.input(|i| i.pointer.press_origin()).filter(|p| !cube.contains(*p)) {
                 let at = eye.on(from, &s.frame).unwrap_or_default();
                 let over = s.labels.iter().rev().find(|l| l.1.contains(from)).map(|l| l.0);
@@ -1367,15 +1404,20 @@ impl App {
             let pts: Vec<Id> = s.sk.points.keys().copied().collect();
             s.hover = mouse.filter(|_| live).and_then(|m| s.hit(eye, m, &pts, false));
         }
-        if resp.contains_pointer() && live && !select {
+        if size.is_some() {
+            (s.cur, s.hover) = (None, size.and_then(|i| s.sizes[i].curve));
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        } else if resp.contains_pointer() && live && !select {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
         let open = s.edit.is_some();
-        if let (Some(m), true) = (mouse, resp.double_clicked_by(PointerButton::Primary)) {
+        if let (Some(i), true) = (size, resp.clicked_by(PointerButton::Primary) && !open) {
+            s.size_edit(i);
+        } else if let (Some(m), true) = (mouse, resp.double_clicked_by(PointerButton::Primary)) {
             match (label, s.tool) {
                 (Some(i), _) => {
                     if let Some(Rule::Dim { value, driven: false, .. }) = s.sk.rules.get(&i) {
-                        s.edit = Some((i, value.0.clone(), true));
+                        s.edit = Some((Of::Rule(i), value.0.clone(), true));
                     }
                 }
                 (_, CadCmd::DrawLine) => s.reset(),
@@ -1416,7 +1458,7 @@ impl App {
                 }
             } else if let (Some(i), CadCmd::Dim, true) = (label, s.tool, s.sel.is_empty()) {
                 if let Some(Rule::Dim { value, driven: false, .. }) = s.sk.rules.get(&i) {
-                    s.edit = Some((i, value.0.clone(), true));
+                    s.edit = Some((Of::Rule(i), value.0.clone(), true));
                 }
             } else if let Some(c) = s.cur {
                 let h = s.hover;
@@ -1455,6 +1497,7 @@ impl App {
             p.circle(q, if hot { 4.5 } else { 3.0 }, if s.free.fixed.contains(i) || hot { c } else { k.panel }, Stroke::new(1.4, c));
         }
         s.marks(&p, eye);
+        s.show_sizes(&p, eye, size);
         s.preview(&p, eye);
         if let (Some(Drag::Box(a)), Some(m)) = (&s.drag, mouse) {
             p.rect(Rect::from_two_pos(*a, m), 0.0, k.accent.gamma_multiply(0.12), Stroke::new(1.0, k.accent), StrokeKind::Inside);
@@ -1467,9 +1510,18 @@ impl App {
         }
         if let Some((i, text, first)) = &mut s.edit {
             let i = *i;
-            let at = s.labels.iter().find(|l| l.0 == i).map_or(eye.r.center(), |l| l.1.center());
+            let at = match i {
+                Of::Rule(i) => s.labels.iter().find(|l| l.0 == i).map(|l| l.1.center()),
+                Of::Size(g) => s.sizes.iter().find(|x| x.gauge == g).map(|x| x.rect.center()),
+            };
+            let at = at.unwrap_or(eye.r.center()).clamp(eye.r.min + vec2(56.0, 20.0), eye.r.max - vec2(56.0, 20.0));
             let mut end = None;
-            Area::new(eframe::egui::Id::unique("cad-dim").with(i)).order(Order::Foreground).fixed_pos(at - vec2(48.0, 14.0)).show(ui.ctx(), |ui| {
+            let gauge = match i {
+                Of::Rule(i) => if let Some(Rule::Dim { gauge, .. }) = s.sk.rules.get(&i) { Some(*gauge) } else { None },
+                Of::Size(g) => Some(g),
+            };
+            let unit = if let Some(Gauge::Angle(..)) = gauge { "°" } else { "mm" };
+            Area::new(eframe::egui::Id::unique("cad-dim").with(format!("{i:?}"))).order(Order::Foreground).fixed_pos(at - vec2(48.0, 14.0)).show(ui.ctx(), |ui| {
                 let o = TextEdit::singleline(text).desired_width(84.0).font(FontId::proportional(13.0)).show(ui);
                 o.response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, t("Maß", "Dimension")));
                 if std::mem::take(first) {
@@ -1482,12 +1534,20 @@ impl App {
                 } else if o.response.lost_focus() {
                     end = Some(true);
                 }
+                // Die Einheit steht neben dem Feld, getippt wird nur die Zahl.
+                let r = o.response.rect;
+                let g = ui.painter().layout_no_wrap(unit.into(), FontId::proportional(13.0), k.ok);
+                let b = Rect::from_min_size(pos2(r.max.x + 3.0, r.min.y), vec2(g.size().x + 10.0, r.height()));
+                ui.painter().rect_filled(b, k.rad(0.6), k.panel2);
+                ui.painter().galley(b.center() - g.size() / 2.0, g, k.ok);
             });
             if let Some(ok) = end {
                 let text = std::mem::take(text);
                 s.edit = None;
-                if ok && !text.trim().is_empty() {
-                    s.set_dim(i, &text);
+                match (i, text.trim().is_empty()) {
+                    (Of::Rule(i), false) if ok => s.set_dim(i, &text),
+                    (Of::Size(g), empty) if ok => s.set_size(g, if empty { "" } else { &text }),
+                    _ => {}
                 }
             }
         }
@@ -1510,6 +1570,7 @@ impl App {
         hint(ui, t("Blau ist noch beweglich. Ein Profil entsteht, wo Linien eine Fläche umschließen.", "Blue can still move. A profile appears where lines enclose an area."));
         ui.checkbox(&mut s.opt.grid, t("Am Raster fangen", "Snap to grid"));
         ui.checkbox(&mut s.opt.guides, t("Ausrichtungslinien", "Alignment lines"));
+        ui.checkbox(&mut s.opt.sizes, t("Maße an den Linien", "Sizes on the lines")).on_hover_text(t("Anklicken ändert die Zahl. Diese Maße stehen nur in der Skizze, für Zeichnung und Ausgabe zählt das Werkzeug „Bemaßen“.", "Click a number to change it. These sizes only appear in the sketch, drawings and exports use the Dimension tool."));
         section(ui, s.tool.name());
         match s.tool {
             CadCmd::DrawPolygon => {
@@ -1570,6 +1631,17 @@ impl App {
                 if ui.checkbox(&mut aux, t("Hilfslinie", "Construction Line")).changed() {
                     s.toggle_aux(&[i]);
                 }
+                let quiet = s.sk.lengths().into_iter().find(|l| l.0 == i).and_then(|l| s.sk.sized(&l.1)).filter(|r| matches!(s.sk.rules[r], Rule::Dim { quiet: true, .. }));
+                if let Some(r) = quiet {
+                    if ui.button(t("Als Bemaßung übernehmen", "Turn into a dimension")).clicked() {
+                        s.change(|k, _| {
+                            if let Some(Rule::Dim { quiet, .. }) = k.rules.get_mut(&r) {
+                                *quiet = false;
+                            }
+                            Ok(())
+                        });
+                    }
+                }
                 s.soft_ui(ui, i);
             }
         }
@@ -1614,9 +1686,13 @@ impl SketchEdit {
         let mut out = vec![];
         let to = |q: V2| eye.to(self.frame.at(q));
         let mut many: std::collections::HashMap<Id, usize> = Default::default();
+        let hubs = self.sk.hubs();
         for (i, r) in &self.sk.rules {
             let hot = self.sel.contains(i);
-            if let Rule::Dim { gauge, value, driven, at, tol } = r {
+            if matches!(r, Rule::Dim { quiet: true, .. }) {
+                continue;
+            }
+            if let Rule::Dim { gauge, value, driven, at, tol, .. } = r {
                 let c = if hot { k.accent2 } else { k.muted };
                 let st = Stroke::new(1.0, c);
                 let line = |a: V2, b: V2| {
@@ -1627,7 +1703,8 @@ impl SketchEdit {
                 dim_lines(&self.sk, gauge, *at, &line, eye.px());
                 let Some(q) = to(*at) else { continue };
                 let v = self.sk.measure(gauge);
-                let unit = if matches!(gauge, Gauge::Angle(..)) { "°" } else { "" };
+                let tol = tol_text(tol);
+                let v = if matches!(gauge, Gauge::Angle(..)) { format!("{}°{tol}", num(v)) } else { format!("{}{tol} mm", num(v)) };
                 let sign = match gauge {
                     Gauge::Diameter(_) => "⌀",
                     Gauge::Radius(_) => "R",
@@ -1635,12 +1712,12 @@ impl SketchEdit {
                 };
                 // Maße aus Formeln sind mit einem Gleichheitszeichen erkennbar.
                 let eq = if value.plain().is_none() { "= " } else { "" };
-                let mut s = format!("{eq}{sign}{}{unit}{}", num(v), tol_text(tol));
+                let mut s = format!("{eq}{sign}{v}");
                 if *driven {
                     s = format!("({s})");
                 }
-                if self.edit.as_ref().is_none_or(|e| e.0 != *i) {
-                    let r = tag(p, q, &s);
+                if self.edit.as_ref().is_none_or(|e| e.0 != Of::Rule(*i)) {
+                    let r = tag_in(p, q, &s, k.ok);
                     if hot {
                         p.rect_stroke(r, k.rad(0.6), Stroke::new(1.5, k.accent2), StrokeKind::Inside);
                     }
@@ -1663,7 +1740,8 @@ impl SketchEdit {
                 (l.len() > 1).then(|| (lerp2(l[(l.len() - 1) / 2], l[(l.len() - 1) / 2 + 1], 0.5), sub2(l[(l.len() - 1) / 2 + 1], l[(l.len() - 1) / 2]))).and_then(|(m, d)| {
                     let (a, b) = (to(m)?, to(add2(m, unit2(d)))?);
                     let v = (b - a).normalized();
-                    Some(a + vec2(-v.y, v.x) * 13.0)
+                    // Außen steht das Maß, die Zeichen der Bedingungen rücken nach innen.
+                    Some(a + self.outward(host, &hubs, eye).map_or(vec2(-v.y, v.x), |n| -n) * 13.0)
                 })
             };
             let Some(q) = base else { continue };
@@ -1753,7 +1831,7 @@ impl SketchEdit {
                 };
                 dim_lines(&self.sk, &g, c.p, &line, eye.px());
                 if let Some(q) = to(c.p) {
-                    tag(p, q, &num(self.sk.measure(&g)));
+                    tag_in(p, q, &sizes::text(&self.sk, &g), k.ok);
                 }
             }
         }
@@ -1793,9 +1871,19 @@ impl SketchEdit {
         }
         for (i, name) in f.iter().enumerate() {
             let on = i == self.field.min(f.len() - 1);
-            let v = if self.typed[i].is_empty() { num((live(i) * 100.0).round() / 100.0) } else { self.typed[i].clone() };
-            let g = p.layout_no_wrap(format!("{name}  {v}"), FontId::proportional(12.0), if self.typed[i].is_empty() { k.muted } else { k.text });
-            let r = Rect::from_min_size(q + vec2(18.0, 16.0 + i as f32 * 25.0), g.size() + vec2(14.0, 8.0));
+            let mut v = if self.typed[i].is_empty() { num((live(i) * 100.0).round() / 100.0) } else { self.typed[i].clone() };
+            // Eine getippte Formel oder eigene Einheit bleibt, wie sie ist.
+            if v.ends_with(|c: char| c.is_ascii_digit()) {
+                v += if *name == t("Winkel", "Angle") { "°" } else if *name == t("Fülle", "Fullness") { "" } else { " mm" };
+            }
+            let mut job = text::LayoutJob::simple_singleline(format!("{name}  "), FontId::proportional(12.0), k.muted);
+            job.append(&v, 0.0, TextFormat::simple(FontId::proportional(13.0), if self.typed[i].is_empty() { k.ok } else { k.text }));
+            let g = p.layout_job(job);
+            let size = g.size() + vec2(14.0, 8.0);
+            let r = match self.field_spot(i, c.p, eye) {
+                Some(m) => Rect::from_center_size(m, size),
+                None => Rect::from_min_size(q + vec2(18.0, 16.0 + i as f32 * 25.0), size),
+            };
             p.rect(r, k.rad(0.6), k.panel2.gamma_multiply(0.95), Stroke::new(1.0, if on { k.accent } else { k.border2 }), StrokeKind::Inside);
             p.galley(r.min + vec2(7.0, 4.0), g, k.text);
         }
@@ -1865,7 +1953,7 @@ fn dim_lines(s: &Sketch, g: &Gauge, at: V2, line: &dyn Fn(V2, V2), px: f64) {
     }
 }
 /// Berührt eine Strecke das Rechteck?
-fn crosses(r: Rect, a: Pos2, b: Pos2) -> bool {
+pub fn crosses(r: Rect, a: Pos2, b: Pos2) -> bool {
     if r.contains(a) || r.contains(b) {
         return true;
     }

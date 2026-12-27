@@ -460,9 +460,11 @@ impl Compositor {
     pub fn with(fast: Option<Arc<dyn Accelerator>>) -> Self {
         Self { fast, ..Default::default() }
     }
+    // Beide Speicher sind nur zum Nachsehen und Eintragen gesperrt, nie beim Rechnen: Das Rechnen verteilt sich
+    // auf alle Kerne, und wer dabei auf eine andere Seite desselben Dokuments trifft, wartete sonst auf sich selbst.
     fn styles(&self, doc: &Document) -> HashMap<LayerId, Arc<StyleRender>> {
         let (rect, color) = (doc.rect(), doc.color.key());
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let open = || self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = HashMap::new();
         for l in doc.all_layers() {
             let Some(st) = l.style.as_ref().filter(|s| s.visible && s.any() && l.has_pixels()) else { continue };
@@ -473,18 +475,19 @@ impl Compositor {
                 }
                 _ => false,
             };
-            let hit = cache.get(&l.id).filter(|e| {
+            let same = |e: &&CacheEntry| {
                 Arc::ptr_eq(&e.pixels, &l.pixels) && e.x == l.x && e.y == l.y && e.doc == rect && e.color == color && same_mask(&e.mask) && e.vector == l.vector && e.style == *st
-            });
+            };
+            let hit = open().get(&l.id).filter(same).map(|e| e.render.clone());
             let render = match hit {
-                Some(e) => e.render.clone(),
+                Some(r) => r,
                 None => {
                     let mut render = render_style(l, rect);
                     if doc.color.translates() {
                         render.below.iter_mut().chain(&mut render.above).for_each(|p| p.buf = doc.color.import(&p.buf));
                     }
                     let render = Arc::new(render);
-                    cache.insert(
+                    open().insert(
                         l.id,
                         CacheEntry {
                             pixels: l.pixels.clone(),
@@ -503,29 +506,29 @@ impl Compositor {
             };
             out.insert(l.id, render);
         }
-        cache.retain(|k, _| out.contains_key(k));
+        open().retain(|k, _| out.contains_key(k));
         out
     }
 
     /// Pixel ohne Schwarzkanal für CMYK übersetzen und bis zur nächsten Änderung vorhalten.
     fn inks_for(&self, doc: &Document, layers: &[Layer]) -> HashMap<LayerId, Arc<PixelBuf>> {
         let mut out = HashMap::new();
-        let mut cache = self.inks.lock().unwrap_or_else(|e| e.into_inner());
+        let open = || self.inks.lock().unwrap_or_else(|e| e.into_inner());
         if doc.color.translates() {
             let key = doc.color.key();
             let mut all = vec![];
             layers.iter().for_each(|l| l.walk(&mut |l| all.push(l)));
             for l in all.into_iter().filter(|l| l.has_pixels() && !(l.is_raster() && doc.color.is_gray()) && l.pixels.w > 0 && l.pixels.k.is_none() && !l.pixels.lab) {
-                let hit = cache.get(&l.id).filter(|c| Arc::ptr_eq(&c.0, &l.pixels) && c.1 == key).map(|c| c.2.clone());
+                let hit = open().get(&l.id).filter(|c| Arc::ptr_eq(&c.0, &l.pixels) && c.1 == key).map(|c| c.2.clone());
                 let p = hit.unwrap_or_else(|| {
                     let p = Arc::new(doc.color.import(&l.pixels));
-                    cache.insert(l.id, (l.pixels.clone(), key, p.clone()));
+                    open().insert(l.id, (l.pixels.clone(), key, p.clone()));
                     p
                 });
                 out.insert(l.id, p);
             }
         }
-        cache.retain(|k, _| out.contains_key(k));
+        open().retain(|k, _| out.contains_key(k));
         out
     }
 
@@ -607,5 +610,28 @@ impl Compositor {
 
     pub fn flatten(&self, doc: &Document) -> PixelBuf {
         self.render(doc, doc.rect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::Mode;
+    /// Mehrere Seiten zugleich mit einem gemeinsamen Speicher zu zeichnen darf nicht stehen bleiben.
+    #[test]
+    fn many_pages_at_once_never_block() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut d = Document::new(300, 300, 72.0, None, "");
+            d.color.mode = Mode::Cmyk;
+            let pages: Vec<Layer> = (0..24u8).map(|i| Layer::raster("", PixelBuf::filled(300, 300, [i * 10, 90, 200, 255]), 0, 0)).collect();
+            for _ in 0..40 {
+                let c = Compositor::default();
+                let all: Vec<PixelBuf> = pages.par_iter().map(|l| c.render_layers(&d, std::slice::from_ref(l), d.rect())).collect();
+                assert!(all.iter().zip(&pages).all(|(a, l)| *a == Compositor::default().render_layers(&d, std::slice::from_ref(l), d.rect())));
+            }
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(120)).expect("die Seiten warten aufeinander");
     }
 }

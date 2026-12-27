@@ -150,14 +150,17 @@ fn lit(c: [f32; 3], n: V3, look: V3, [side, b, light, half]: [V3; 4], item: &Ite
     let shine = (dot(n, half).max(0.0) as f32).powf(sharp) * strong;
     let edge = (1.0 - cos).powi(5);
     let env = room(sub(look, mul(n, 2.0 * dot(n, look))), side, item.gloss);
-    if item.metal {
-        let f = c.map(|c| c + (1.0 - c) * edge * 0.7);
-        let o = [0, 1, 2].map(|i| c[i] * k * 0.3 + f[i] * (env * 0.95 + shine * 1.4));
-        return [o[0], o[1], o[2], 1.0];
-    }
     let g = item.gloss * item.gloss;
     let mirror = env * (0.15 + 0.55 * edge) * g;
     let a = if item.clear <= 0.0 { 1.0 } else { 1.0 - item.clear * (1.0 - 0.35 * edge * g) };
+    if item.metal {
+        // Durchsichtiges Metall behält einen Hauch der Spiegelung, wie dünn bedampftes Glas.
+        let f = c.map(|c| c + (1.0 - c) * edge * 0.7);
+        let (a, s) = if far { (a * 0.35, 0.3) } else { (a, 1.0) };
+        let s = s * if item.clear > 0.0 { 0.25 + 0.75 * a } else { 1.0 };
+        let o = [0, 1, 2].map(|i| c[i] * k * 0.3 * a + f[i] * (env * 0.95 + shine * 1.4) * s);
+        return [o[0], o[1], o[2], a];
+    }
     let (a, s) = if far { (a * 0.35, 0.3) } else { (a, 1.0) };
     [c[0] * k * a + (shine + mirror) * s, c[1] * k * a + (shine + mirror) * s, c[2] * k * a + (shine + mirror) * s, a]
 }

@@ -701,7 +701,7 @@ impl App {
             ui.label(t("Breite", "Width"));
             ui.add(DragValue::new(&mut q.width).range(20.0..=30000.0).max_decimals(0).suffix(" px"));
             ui.label(t("Innenabstand", "Padding"));
-            ui.add(DragValue::new(&mut q.pad).range(0.0..=500.0).max_decimals(0));
+            ui.add(DragValue::new(&mut q.pad).range(0.0..=500.0).max_decimals(0).suffix(" px"));
         });
         ui.horizontal(|ui| {
             ui.label(t("Kopfzeilen", "Header Rows"));

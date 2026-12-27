@@ -4,7 +4,7 @@
 
 use eframe::egui::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pixelflop::app::App;
 use pixelflop::cad::cmd::CadCmd;
 use pixelflop::cad::{Mode, Pick, view};
@@ -387,7 +387,7 @@ fn floating_boxes_catch_clicks_and_fold() {
     let b = h.state().cad.cards[0];
     assert!((b.min - boxes[0].min - vec2(420.0, 60.0)).length() < 2.0 && b.height() > 100.0, "{b:?}");
     let a = grab(&h, 1);
-    press(&mut h, a, a + vec2(-120.0, 250.0));
+    press(&mut h, a, a + vec2(-420.0, 250.0));
     // Die Parameter rücken nach, weil ihr Nachbar weg ist.
     let c = h.state().cad.cards.clone();
     assert!((c[2].min.y - boxes[1].min.y).abs() < 2.0, "{c:?}");
@@ -415,6 +415,143 @@ fn floating_boxes_catch_clicks_and_fold() {
     }
     h.run_steps(3);
     assert!((h.state().cad.cards[2].min.y - boxes[1].min.y).abs() < 2.0);
+}
+
+#[test]
+fn bodies_turn_by_dragging_a_ring() {
+    use pixelflop::cad::rings::spot;
+    use serde_json::json;
+    let mut h = scene(json!([boxed([20.0, 0.0, 0.0], [40.0, 20.0, 10.0])]));
+    let id = h.state().m().unwrap().design.state().bodies[0].id;
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Body(id), [0.0; 3])];
+    h.state_mut().cad_run(CadCmd::Move);
+    calm(&mut h);
+    shot(&mut h, "cad-ringe");
+    let size = |h: &H| h.state().m().unwrap().design.state().bodies[0].solid.bounds();
+    let was = size(&h);
+    let spin = |h: &H| {
+        let d = h.state().m().unwrap();
+        let Mode::Form(f) = &d.mode else { panic!() };
+        let Kind::Move { spin, .. } = &f.kind else { panic!() };
+        spin.each_ref().map(|n| n.plain().unwrap())
+    };
+    let cam = h.state().m().unwrap().cam;
+    // Ein Viertelkreis um Z: Der Zug endet auf dem Ring, dazwischen läuft er quer durch.
+    let turn = |h: &mut H, i: usize, from: f32, to: f32| {
+        let p = |h: &H, t: f32| spot(h.state(), i, t).unwrap();
+        h.event(Event::PointerMoved(p(h, from)));
+        h.step();
+        h.event(Event::PointerButton { pos: p(h, from), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        for k in 1..=8 {
+            h.event(Event::PointerMoved(p(h, from + (to - from) * k as f32 / 8.0)));
+            h.step();
+        }
+        h.event(Event::PointerButton { pos: p(h, to), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(4);
+    };
+    turn(&mut h, 2, 0.1, 0.8);
+    let w = spin(&h);
+    assert!(w[2].abs() > 40.0 && w[0].abs() < 1e-6 && w[1].abs() < 1e-6, "{w:?}");
+    let now = size(&h);
+    assert!((0..3).all(|i| (now.center()[i] - was.center()[i]).abs() < 1e-3), "die Mitte bleibt stehen");
+    assert!((now.size()[1] - was.size()[1]).abs() > 5.0 && (now.size()[2] - was.size()[2]).abs() < 1e-6);
+    assert!(h.state().m().unwrap().cam == cam, "die Ansicht dreht nicht mit");
+    // Danach um die feste X-Achse, obwohl der Körper schon schräg liegt.
+    turn(&mut h, 0, 0.2, 0.6);
+    let tilted = size(&h);
+    assert!(tilted.size()[2] > was.size()[2] + 3.0 && (tilted.size()[0] - now.size()[0]).abs() < 1e-2, "{:?} {:?}", tilted.size(), now.size());
+    shot(&mut h, "cad-ringe2");
+    key(&mut h, Key::Enter);
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Idle));
+    h.state_mut().run(Cmd::Undo);
+    h.run_steps(3);
+    assert!((size(&h).size()[1] - was.size()[1]).abs() < 1e-6);
+}
+
+#[test]
+fn both_sides_of_an_extrusion_have_an_arrow() {
+    use pixelflop_cad::model::Extent;
+    let mut h = new_model(Theme::Dark);
+    sketch_of(&mut h, 0.0, |s| _ = s.add_rect([0.0, 0.0], [40.0, 30.0]));
+    h.state_mut().cad_run(CadCmd::Extrude);
+    calm(&mut h);
+    if let Mode::Form(f) = &mut h.state_mut().mm().unwrap().mode {
+        let Kind::Extrude { extent, .. } = &mut f.kind else { panic!() };
+        *extent = Extent::Both("12".into(), "8".into());
+        f.stale = true;
+    }
+    let cam = h.state().m().unwrap().cam;
+    h.state_mut().mm().unwrap().goal = Some(pixelflop_cad::view::Camera { pitch: 0.15, span: 110.0, ..cam });
+    calm(&mut h);
+    shot(&mut h, "cad-zwei-seiten");
+    let both = |h: &H| {
+        let Mode::Form(f) = &h.state().m().unwrap().mode else { panic!() };
+        let Kind::Extrude { extent: Extent::Both(a, b), flip: false, .. } = &f.kind else { panic!() };
+        [a.plain().unwrap(), b.plain().unwrap()]
+    };
+    let grip = |h: &H, i: usize| {
+        let d = h.state().m().unwrap();
+        let Mode::Form(f) = &d.mode else { panic!() };
+        let l = pixelflop::cad::form::handles(&f.kind, &d.design.before(f.id), &d.design.vars);
+        assert_eq!(l.len(), 2);
+        let x = l[i];
+        let p = |v: f64| at(h, std::array::from_fn(|k| x.o[k] + x.dir[k] * v));
+        let u = (p(x.v + 1.0) - p(x.v)).normalized();
+        (p(x.v) + u * 24.0, u)
+    };
+    let (p, u) = grip(&h, 1);
+    assert!(u.y > 0.5, "Seite 2 zeigt nach unten");
+    press(&mut h, p, p + u * 60.0);
+    let [a, b] = both(&h);
+    assert!((a - 12.0).abs() < 1e-9 && b > 12.0, "{a} {b}");
+    // Seite 1 lässt sich nicht durch die Skizze hindurch ziehen.
+    let (p, u) = grip(&h, 0);
+    press(&mut h, p, p - u * 300.0);
+    assert_eq!(both(&h), [0.0, b]);
+}
+
+#[test]
+fn boxes_make_room_for_each_other() {
+    let mut h = new_model(Theme::Dark);
+    bracket(&mut h);
+    calm(&mut h);
+    let view = h.state().ui.canvas.unwrap();
+    let mid = |h: &H| {
+        let a = h.get_by_role_and_label(egui::accesskit::Role::Button, CadCmd::Home.name()).rect();
+        let b = h.get_by_role_and_label(egui::accesskit::Role::Button, CadCmd::Quad.name()).rect();
+        (a.min.x + b.max.x) / 2.0
+    };
+    assert!((mid(&h) - view.center().x).abs() < 2.0, "{} {view:?}", mid(&h));
+    // Beide Boxen rechts nach unten ziehen, die Parameter auf die Eigenschaften
+    let a = h.state().cad.cards[1].min + vec2(60.0, 16.0);
+    press(&mut h, a, pos2(a.x, view.max.y - 26.0));
+    let p = h.state().cad.cards[1];
+    let a = h.state().cad.cards[2].min + vec2(60.0, 16.0);
+    press(&mut h, a, p.center() - vec2(20.0, 0.0));
+    let apart = |h: &H| {
+        let c = &h.state().cad.cards;
+        assert!(!c[1].intersects(c[2]) && view.contains_rect(c[1]) && view.contains_rect(c[2]), "{c:?}");
+    };
+    apart(&h);
+    assert!(h.state().cad.cards[2].max.y < h.state().cad.cards[1].min.y + 1.0, "nach oben gerückt");
+    shot(&mut h, "cad-boxen-frei");
+    h.state_mut().cad_run(CadCmd::Params);
+    h.run_steps(4);
+    apart(&h);
+    // Ein offener Schritt ist höher als die Eigenschaften.
+    h.state_mut().cad_run(CadCmd::Move);
+    h.run_steps(4);
+    apart(&h);
+    h.state_mut().cad_run(CadCmd::Lighten);
+    h.run_steps(4);
+    apart(&h);
+    shot(&mut h, "cad-boxen-schritt");
+    // Der Browser schiebt die Leiste in der Mitte nicht weg.
+    let a = h.state().cad.cards[0].min + vec2(60.0, 16.0);
+    let was = mid(&h);
+    press(&mut h, a, a + vec2(25.0, 0.0));
+    assert!((mid(&h) - was).abs() < 0.5);
 }
 
 #[test]
@@ -669,6 +806,68 @@ fn new_sketch_tools_draw_what_they_promise() {
     key(&mut h, Key::Escape);
     let s = &sketch(&h).sk;
     assert!(s.points.values().any(|p| p[0] > 10.0 && (p[1] - y).abs() < 1e-9), "{:?}", s.points);
+}
+
+#[test]
+fn sizes_stand_on_lines_and_change_with_a_click() {
+    use pixelflop_cad::sketch::{Gauge, Rule};
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    // Quadrat ohne getippte Werte
+    key(&mut h, Key::R);
+    click(&mut h, [0.0, 0.0, 0.0]);
+    let q = at(&h, [20.0, 20.0, 0.0]);
+    h.event(Event::PointerMoved(q));
+    h.run_steps(2);
+    shot(&mut h, "cad-sizes-draw");
+    click(&mut h, [20.0, 20.0, 0.0]);
+    let side = |h: &H, i: usize| -> Gauge { sketch(h).sk.lengths()[i].1 };
+    assert_eq!(sketch(&h).sizes.len(), 4);
+    let (a, b) = (side(&h, 0), side(&h, 1));
+    let val = |h: &H, g: Gauge| sketch(h).sk.measure(&g);
+    let old = val(&h, b);
+    // Zahl anklicken, auch wenn das Werkzeug noch an ist, und neu tippen
+    let edit = |h: &mut H, g: Gauge, s: &str| {
+        let p = sketch(h).size_spot(g).unwrap();
+        press(h, p, p);
+        typed(h, s);
+        key(h, Key::Enter);
+        h.run_steps(3);
+    };
+    edit(&mut h, a, "45");
+    assert!((val(&h, a) - 45.0).abs() < 1e-6 && (val(&h, b) - old).abs() < 1e-6, "aus dem Quadrat wird ein Rechteck");
+    assert!(sketch(&h).sk.rules.values().filter(|r| matches!(r, Rule::Dim { .. })).all(|r| matches!(r, Rule::Dim { quiet: true, .. })), "keine Bemaßung für die Zeichnung");
+    let c = side(&h, 2);
+    edit(&mut h, c, "38");
+    assert!((val(&h, a) - 38.0).abs() < 1e-6, "die Gegenseite geht mit");
+    // Winkel zwischen zwei gezeichneten Linien
+    key(&mut h, Key::Escape);
+    key(&mut h, Key::L);
+    for p in [[-40.0, 0.0, 0.0], [-10.0, 0.0, 0.0]] {
+        click(&mut h, p);
+    }
+    let q = at(&h, [-26.0, 18.0, 0.0]);
+    h.event(Event::PointerMoved(q));
+    h.run_steps(2);
+    shot(&mut h, "cad-sizes-line");
+    click(&mut h, [-26.0, 18.0, 0.0]);
+    key(&mut h, Key::Escape);
+    let w = sketch(&h).sk.corners();
+    assert_eq!(w.len(), 1);
+    edit(&mut h, w[0].1, "60");
+    assert!((val(&h, w[0].1) - 60.0).abs() < 1e-6);
+    shot(&mut h, "cad-sizes");
+    // Beim Ändern steht die Einheit neben dem Feld, auch in hellen Themes gut lesbar.
+    h.state_mut().set_theme(Theme::Light);
+    h.run_steps(2);
+    let p = sketch(&h).size_spot(a).unwrap();
+    press(&mut h, p, p);
+    typed(&mut h, "38");
+    shot(&mut h, "cad-sizes-hell");
+    key(&mut h, Key::Escape);
+    h.get_by_label("Maße an den Linien").click();
+    h.run_steps(3);
+    assert!(sketch(&h).sizes.is_empty());
 }
 
 #[test]
@@ -1012,7 +1211,7 @@ fn graphics_card_draws_the_same_picture() {
     assert!(card.runs > 0, "Die Ansicht nutzt die Grafikkarte nicht");
     let k = pixelflop::theme::tk();
     let size = [700, 500];
-    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true), (5, true, false, false), (6, false, true, false), (7, true, false, false), (8, true, false, false), (9, true, true, false), (10, true, false, false), (11, false, false, false)] {
+    for (n, persp, cut, ghost) in [(0, true, false, false), (1, false, false, false), (2, true, true, false), (3, false, true, false), (4, true, false, true), (5, true, false, false), (6, false, true, false), (7, true, false, false), (8, true, false, false), (9, true, true, false), (10, true, false, false), (11, false, false, false), (12, true, false, false)] {
         let d = h.state_mut().mm().unwrap();
         let mut s = view::scene(d, &d.design.state(), &k, false);
         s.items[0].tint = vec![(0, [1.0, 0.0, 0.0], 0.6), (3, [0.0, 1.0, 0.0], 0.4)];
@@ -1024,7 +1223,7 @@ fn graphics_card_draws_the_same_picture() {
             s.items[0].tex = Some((d.tex(&skin, [180, 120, 70]).unwrap(), pixelflop_cad::math::Map::shift([3.0, 0.0, 1.0])));
             s.items[0].gloss = 0.9;
         }
-        s.items[0].metal = n == 1 || n == 6;
+        s.items[0].metal = matches!(n, 1 | 6 | 12);
         // Glas vor und hinter einem festen Körper
         if n > 9 {
             s.items[0].clear = if n == 10 { 0.2 } else { 0.7 };
@@ -1897,6 +2096,7 @@ fn heat_starts_from_faces() {
     h.run_steps(3);
     press_text(&mut h, "Gewählte Flächen erwärmen");
     press_text(&mut h, "Luft rundum");
+    shot(&mut h, "work-warm-start");
     press_text(&mut h, "Jetzt berechnen");
     worked(&mut h);
     let Some(pixelflop::cad::bench::Out::Study(r)) = model(&h).bench.as_ref().unwrap().result() else { panic!("kein Ergebnis") };
@@ -1965,6 +2165,19 @@ fn materials_show_in_the_drawing() {
     d.touch();
     let now = mean(&mut h, 2);
     assert!(was.iter().zip(&now).map(|(a, b)| (a - b).abs()).sum::<f64>() > 4.0);
+    // Auch Metall lässt sich stufenlos durchsichtig machen.
+    let mut last = f64::MAX;
+    for p in 0..=10 {
+        let d = h.state_mut().mm().unwrap();
+        d.design.edit("x", |m| m.look_mut(ids[2]).clear = Some(p as f32 / 10.0));
+        d.touch();
+        let a = mean(&mut h, 2)[3];
+        assert!(a < last - 2.0, "Metall {p}: {a} nach {last}");
+        last = a;
+        if p == 6 {
+            shot(&mut h, "cad-metall-durchsichtig");
+        }
+    }
 }
 
 fn rooms(h: &mut H) {
@@ -2053,4 +2266,270 @@ fn clouds_boards_and_robots() {
     let z = pixelflop::cad::tools::encode(h.state().m().unwrap(), "zip", &[], None).unwrap();
     assert_eq!(&z[..2], b"PK");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn ribbon_holds_everything_the_menu_had() {
+    let mut h = scene(serde_json::json!([boxed([0.0, 0.0, 0.0], [30.0, 20.0, 10.0])]));
+    // Oben stehen nur noch Datei, Bearbeiten und Hilfe.
+    for n in ["Skizze", "Erstellen", "Ändern", "Muster", "Konstruktion", "Berechnen", "Zeichnung"] {
+        assert!(h.query_by(|x| x.label().as_deref() == Some(n) && x.role() == accesskit::Role::Button).is_none(), "{n}");
+    }
+    // Jeder Befehl steht in einem Reiter, die zum Zeichnen in den Leisten von Skizze und Blatt.
+    h.state_mut().set.simple = false;
+    let mut seen = std::collections::HashSet::new();
+    let look = |h: &mut H, seen: &mut std::collections::HashSet<String>, tab: &str| {
+        h.get_by_role_and_label(accesskit::Role::Tab, tab).click();
+        h.run_steps(4);
+        let groups: Vec<String> = h.query_all_by(|x| x.role() == accesskit::Role::Button && x.label().is_some_and(|l| l.ends_with(" …"))).filter_map(|x| x.accesskit_node().label()).collect();
+        for g in groups {
+            h.get_by_role_and_label(accesskit::Role::Button, &g).click();
+            h.run_steps(4);
+            seen.extend(h.query_all_by(|x| x.role() == accesskit::Role::Button).filter_map(|x| x.accesskit_node().label()));
+            key(h, Key::Escape);
+        }
+    };
+    let tabs = ["Modell", "Freiform", "Bauteile", "Metallbau", "Gebäude", "Baugruppe", "Prüfen", "Fertigen und Ausgeben", "Einfügen", "Ansicht"];
+    tabs.iter().for_each(|n| look(&mut h, &mut seen, n));
+    shot(&mut h, "cad-reiter-ansicht");
+    let missing: Vec<_> = CadCmd::ALL.iter().filter(|c| !c.draws() && !c.paper() && !seen.contains(c.name())).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    for c in [Cmd::ZoomIn, Cmd::ZoomOut, Cmd::HidePanels, Cmd::Fullscreen] {
+        assert!(seen.iter().any(|s| s.starts_with(&c.name())), "{c:?}");
+    }
+    // Das Theme lässt sich im Reiter „Ansicht“ wechseln.
+    h.get_by_label("Theme: Dark").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(accesskit::Role::Button, "Light").click();
+    h.run_steps(4);
+    assert!(h.state().set.theme == Theme::Light);
+    // Beim Skizzieren bleiben die anderen Reiter erreichbar, der eigene steht vorn.
+    h.state_mut().set_theme(Theme::Dark);
+    h.state_mut().cad_run(CadCmd::Sketch);
+    if let Mode::Place = h.state().m().unwrap().mode {
+        h.state_mut().sketch_new(pixelflop_cad::refs::PlaneRef::Xy);
+    }
+    h.run_steps(6);
+    let on = |h: &H, n: &str| h.get_by_role_and_label(accesskit::Role::Tab, n).accesskit_node().toggled() == Some(accesskit::Toggled::True);
+    assert!(on(&h, "Skizze zeichnen") && !on(&h, "Ansicht"));
+    shot(&mut h, "cad-reiter-skizze");
+    look(&mut h, &mut seen, "Ansicht");
+    assert!(on(&h, "Ansicht") && !on(&h, "Skizze zeichnen"));
+    assert!(matches!(h.state().m().unwrap().mode, Mode::Sketch(_)));
+    look(&mut h, &mut seen, "Skizze zeichnen");
+    let missing: Vec<_> = CadCmd::ALL.iter().filter(|c| c.draws() && !seen.contains(c.name())).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn a_section_becomes_a_sketch() {
+    use pixelflop_cad::sketch::Shape as Sk;
+    let mut h = scene(serde_json::json!([boxed([0.0, 0.0, 0.0], [60.0, 40.0, 20.0])]));
+    {
+        let d = h.state_mut().mm().unwrap();
+        d.design.add("", serde_json::from_value(serde_json::json!({"type": "hole", "spots": {"on": {"plane": {"face": {"at": [0, 0, 20]}}, "at": [[10, 5]]}}, "d": 12, "depth": null})).unwrap()).unwrap();
+        d.design.add("", serde_json::from_value(serde_json::json!({"type": "fillet", "edges": [{"at": [30, 20, 10]}, {"at": [-30, -20, 10]}], "r": 6})).unwrap()).unwrap();
+    }
+    h.state_mut().mm().unwrap().touch();
+    calm(&mut h);
+    // Ohne gewählte Ebene erscheint erst der Schieber des Schnitts.
+    h.state_mut().cad_run(CadCmd::CutSketch);
+    calm(&mut h);
+    shot(&mut h, "cad-schnitt-skizze");
+    assert_eq!(h.state().m().unwrap().section.unwrap().axis, 2);
+    h.state_mut().mm().unwrap().section.as_mut().unwrap().at = 7.0;
+    h.run_steps(2);
+    h.get_by_role_and_label(accesskit::Role::Button, "Skizze").click();
+    calm(&mut h);
+    let d = h.state().m().unwrap();
+    assert!(d.section.is_none());
+    let Mode::Sketch(s) = &d.mode else { panic!() };
+    assert!((s.frame.o[2] - 7.0).abs() < 1e-9);
+    let n = |f: fn(&Sk) -> bool| s.sk.curves.values().filter(|c| f(&c.shape)).count();
+    assert_eq!([n(|s| matches!(s, Sk::Line { .. })), n(|s| matches!(s, Sk::Arc { .. })), n(|s| matches!(s, Sk::Circle { r, .. } if (r - 6.0).abs() < 0.02))], [4, 2, 1]);
+    shot(&mut h, "cad-schnitt-skizze2");
+    h.state_mut().sketch_done(true);
+    h.run_steps(3);
+    assert!(matches!(h.state().m().unwrap().design.model.steps.last().unwrap().kind, Kind::Sketch { .. }));
+    // Eine Ebene neben dem Körper gibt nichts her.
+    let far = pixelflop_cad::math::Frame { o: [0.0, 0.0, 90.0], ..pixelflop_cad::math::Frame::XY };
+    h.state_mut().sketch_new(pixelflop_cad::refs::PlaneRef::Free(far));
+    h.state_mut().cad_run(CadCmd::TakeCut);
+    let Mode::Sketch(s) = &h.state().m().unwrap().mode else { panic!() };
+    assert!(s.sk.is_empty());
+}
+
+#[test]
+fn left_turns_right_moves_and_the_wheel_only_zooms() {
+    let mut h = scene(serde_json::json!([boxed([0.0, 0.0, 0.0], [30.0, 20.0, 10.0])]));
+    let cam = |h: &H| h.state().m().unwrap().cam;
+    let drag = |h: &mut H, button: PointerButton| {
+        let a = pos2(500.0, 420.0);
+        h.event(Event::PointerMoved(a));
+        h.step();
+        h.event(Event::PointerButton { pos: a, button, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        for i in 1..=5 {
+            h.event(Event::PointerMoved(a + vec2(12.0, 6.0) * i as f32));
+            h.step();
+        }
+        h.event(Event::PointerButton { pos: a + vec2(60.0, 30.0), button, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+    };
+    let a = cam(&h);
+    drag(&mut h, PointerButton::Primary);
+    let b = cam(&h);
+    assert!(b.yaw != a.yaw && b.pitch != a.pitch && b.target == a.target);
+    drag(&mut h, PointerButton::Secondary);
+    let c = cam(&h);
+    assert!(c.yaw == b.yaw && c.pitch == b.pitch && c.target != b.target);
+    drag(&mut h, PointerButton::Middle);
+    assert!(cam(&h) == c);
+    // Ein Rechtsklick ohne Ziehen öffnet weiter das Menü.
+    let id = h.state().m().unwrap().design.state().bodies[0].id;
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Body(id), [0.0; 3])];
+    let at = at(&h, [0.0, 0.0, 10.0]);
+    h.event(Event::PointerMoved(at));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("Löschen").is_some());
+}
+
+/// Zieht mit links und gehaltener Zusatztaste.
+fn band(h: &mut H, a: Pos2, b: Pos2, modifiers: Modifiers) {
+    h.event(Event::PointerMoved(a));
+    h.run_steps(2);
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers });
+    h.step();
+    for i in 1..=6 {
+        h.event(Event::PointerMoved(a.lerp(b, i as f32 / 6.0)));
+        h.step();
+        if i == 5 && b.x > a.x {
+            shot(h, "cad-auswahlrahmen");
+        }
+    }
+    h.event(Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers });
+    h.step();
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.event(Event::PointerMoved(b));
+    h.run_steps(3);
+}
+#[test]
+fn command_drag_selects_with_a_box() {
+    let mut h = scene(serde_json::json!([boxed([-30.0, 0.0, 0.0], [20.0, 20.0, 10.0]), boxed([30.0, 0.0, 0.0], [20.0, 20.0, 10.0])]));
+    let ids: Vec<_> = h.state().m().unwrap().design.state().bodies.iter().map(|b| b.id).collect();
+    let around = |h: &H, x: [f64; 2], z: [f64; 2]| {
+        let mut r = Rect::NOTHING;
+        for (x, y, z) in [0, 1, 2, 3, 4, 5, 6, 7].map(|i| (x[i & 1], [-10.0, 10.0][i >> 1 & 1], z[i >> 2])) {
+            r.extend_with(at(h, [x, y, z]));
+        }
+        r.expand(6.0)
+    };
+    let sel = |h: &H| h.state().m().unwrap().sel.iter().map(|s| s.0.clone()).collect::<Vec<_>>();
+    let (cam, cmd) = (h.state().m().unwrap().cam, Modifiers::COMMAND);
+    // Nach rechts zählt nur, was ganz im Rahmen liegt.
+    let r = around(&h, [-40.0, -20.0], [0.0, 10.0]);
+    band(&mut h, r.min, r.max, cmd);
+    assert_eq!(sel(&h), [Pick::Body(ids[0])]);
+    // Mit Umschalt kommt etwas dazu, nach links reicht eine Berührung.
+    let c = at(&h, [30.0, 0.0, 10.0]);
+    band(&mut h, c + vec2(8.0, 8.0), c - vec2(8.0, 8.0), cmd | Modifiers::SHIFT);
+    assert_eq!(sel(&h), [Pick::Body(ids[0]), Pick::Body(ids[1])]);
+    // Ohne ganzen Körper sind es seine Flächen.
+    let r = around(&h, [-40.0, -20.0], [10.0, 10.0]);
+    band(&mut h, r.min, r.max, cmd);
+    assert!(matches!(sel(&h)[..], [Pick::Face(b, _)] if b == ids[0]), "{:?}", sel(&h));
+    assert!(h.state().m().unwrap().cam == cam);
+    // Ein offener Schritt nimmt nur, was er braucht: hier die vier oberen Kanten und die beiden senkrechten außen, die hintere ist verdeckt.
+    h.state_mut().mm().unwrap().sel.clear();
+    h.state_mut().cad_run(CadCmd::Fillet);
+    calm(&mut h);
+    band(&mut h, r.min, r.max, cmd);
+    calm(&mut h);
+    let Mode::Form(f) = &h.state().m().unwrap().mode else { panic!() };
+    let Kind::Fillet { edges, .. } = &f.kind else { panic!() };
+    assert_eq!(edges.len(), 6);
+}
+
+#[test]
+fn tools_are_arranged_by_dragging() {
+    let mut h = new_model(Theme::Dark);
+    let button = accesskit::Role::Button;
+    let place = |h: &H, n: &str, low: bool| h.query_all_by(|x| x.role() == button && x.label().as_deref() == Some(n)).map(|x| x.rect()).find(|r| (r.min.y > 175.0) == low);
+    let pull = |h: &mut H, a: Pos2, b: Pos2| {
+        h.event(egui::Event::PointerMoved(a));
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        for i in 1..=5 {
+            h.event(egui::Event::PointerMoved(a.lerp(b, i as f32 / 5.0)));
+            h.run_steps(1);
+        }
+        shot(h, "cad-leiste-ziehen");
+        h.event(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(4);
+    };
+    // Vom Menü in die Leiste: Ring vor den Quader.
+    let quader = place(&h, "Quader", false).unwrap();
+    assert!(place(&h, "Kegel", false).is_none() || h.state().set.ribbon.is_empty());
+    h.get_by_role_and_label(button, "Erstellen …").click();
+    h.run_steps(4);
+    shot(&mut h, "cad-leiste-menue");
+    let ring = place(&h, "Ring", true).unwrap();
+    assert!(ring.width() < 260.0, "das Menü ist nur so breit wie nötig: {}", ring.width());
+    pull(&mut h, ring.center(), quader.left_center() + egui::vec2(3.0, -10.0));
+    let (r, q) = (place(&h, "Ring", false).unwrap(), place(&h, "Quader", false).unwrap());
+    assert!(r.max.x <= q.min.x + 1.0 && matches!(h.state().m().unwrap().mode, Mode::Idle));
+    // Im Menü nach ganz oben.
+    if place(&h, "Kugel", true).is_none() {
+        h.get_by_role_and_label(button, "Erstellen …").click();
+        h.run_steps(4);
+    }
+    let (a, b) = (place(&h, "Kugel", true).unwrap(), place(&h, "Extrudieren", true).unwrap());
+    pull(&mut h, a.center(), b.center_top() + egui::vec2(0.0, 2.0));
+    assert!(place(&h, "Kugel", true).unwrap().min.y < place(&h, "Extrudieren", true).unwrap().min.y);
+    key(&mut h, Key::Escape);
+    // Aus der Leiste heraus nach unten nimmt es wieder weg, im Menü bleibt es.
+    let r = place(&h, "Ring", false).unwrap();
+    pull(&mut h, r.center(), pos2(600.0, 500.0));
+    assert!(place(&h, "Ring", false).is_none());
+    // In eine andere Gruppe und über einen Reiter in einen anderen Bereich.
+    let (e, f) = (place(&h, "Extrudieren", false).unwrap(), place(&h, "Fase", false).unwrap());
+    pull(&mut h, e.center(), f.left_center());
+    assert!(place(&h, "Extrudieren", false).unwrap().min.x > place(&h, "Verrunden", false).unwrap().min.x);
+    let e = place(&h, "Extrudieren", false).unwrap();
+    h.event(egui::Event::PointerMoved(e.center()));
+    h.run_steps(2);
+    let tab = h.get_by_role_and_label(accesskit::Role::Tab, "Metallbau").rect().center();
+    h.event(egui::Event::PointerButton { pos: e.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    for p in [e.center().lerp(tab, 0.5), tab, tab] {
+        h.event(egui::Event::PointerMoved(p));
+        h.run_steps(2);
+    }
+    let blech = place(&h, "Blech", false).unwrap();
+    h.event(egui::Event::PointerMoved(blech.left_center()));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: blech.left_center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    let e = place(&h, "Extrudieren", false).unwrap();
+    assert!(e.max.x <= place(&h, "Blech", false).unwrap().min.x + 1.0);
+    // Die Anordnung übersteht das Sichern, unbekannte Namen stören nicht.
+    let mut kept: pixelflop::settings::Settings = serde_json::from_str(&serde_json::to_string(&h.state().set).unwrap()).unwrap();
+    assert!(kept.ribbon == h.state().set.ribbon && kept.ribbon.len() == 3);
+    kept.ribbon.get_mut("Metal").unwrap().quick.as_mut().unwrap().push("Gibtsnicht".into());
+    h.state_mut().set.ribbon = kept.ribbon;
+    h.run_steps(3);
+    // Ein Klick startet weiterhin, ein Rechtsklick setzt alles zurück.
+    place(&h, "Extrudieren", false).unwrap();
+    h.get_by_role_and_label(button, "Metallbau …").click_secondary();
+    h.run_steps(4);
+    h.get_by_role_and_label(button, "Ganze Leiste zurücksetzen").click();
+    h.run_steps(4);
+    assert!(h.state().set.ribbon.is_empty() && place(&h, "Extrudieren", false).is_none());
 }

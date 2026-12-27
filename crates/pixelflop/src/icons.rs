@@ -410,7 +410,7 @@ fn colored(i: Icon) -> Option<&'static str> {
         Icon::CadSphere => "n F O 12 12 9.3 b F O 11 11 8 l F O 9 8.500 3.6",
         Icon::CadTorus => "b W 6.5 M 12 6.5 C 2.5 6.5 2.5 17.5 12 17.5 C 21.5 17.5 21.5 6.5 12 6.5 l W 1.8 M 5 10 C 7 6.200 17 6.200 19 10",
         Icon::CadPrism => "l F M 8 3 L 16 3 L 20.5 6.5 L 16 10 L 8 10 L 3.5 6.5 Z b F M 8 10 L 16 10 L 16 21 L 8 21 Z n F M 16 10 L 20.5 6.5 L 20.5 17.5 L 16 21 Z b F M 3.5 6.5 L 8 10 L 8 21 L 3.5 17.5 Z n M 8 10 L 8 21",
-        Icon::CadWedge => "l F M 3 18 L 9 13 L 21 5 L 15 9.5 Z b F M 3 18 L 15 9.5 L 15 21 Z n F M 15 9.5 L 21 5 L 21 16 L 15 21 Z",
+        Icon::CadWedge => "l F M 3 18 L 9 11 L 21 5 L 15 9.5 Z b F M 3 18 L 15 9.5 L 15 21 Z n F M 15 9.5 L 21 5 L 21 16 L 15 21 Z",
         Icon::CadCoil => "b W 2.6 M 6 5 C 6 2.5 18 2.5 18 6 C 18 8.5 6 7.5 6 10.5 C 6 13 18 11.5 18 14.5 C 18 17 6 15.5 6 18.5 C 6 21.5 18 21.5 18 19",
         Icon::CadHole => "l F M 3 9 L 12 4.5 L 21 9 L 12 13.5 Z b F M 3 9 L 12 13.5 L 12 20 L 3 15.5 Z n F M 21 9 L 12 13.5 L 12 20 L 21 15.5 Z d F M 8 9 C 8 6.8 16 6.8 16 9 C 16 11.2 8 11.2 8 9 Z o M 8 9 C 8 6.8 16 6.8 16 9 C 16 11.2 8 11.2 8 9 Z",
         Icon::CadThread => "b F M 7.5 3 L 16.5 3 L 16.5 21 L 7.5 21 Z o W 2 M 5.5 8.5 L 18.5 5.5 M 5.5 13 L 18.5 10 M 5.5 17.5 L 18.5 14.5",

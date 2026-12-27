@@ -128,13 +128,15 @@ fn shade(i: Solid, front: bool, far: bool) -> vec4f {
     let edge = pow(max(1.0 - cos, 0.0), 5.0);
     let look = select(-v.back.xyz, normalize(i.at - v.back.xyz * v.back.w), v.light.w > 0.5);
     let env = room(look - 2.0 * dot(n, look) * n, i.gloss);
-    if i.finish.x > 0.5 {
-        let f = c + (1.0 - c) * edge * 0.7;
-        return vec4f(c * k * 0.3 + f * (env * 0.95 + shine * 1.4), 1.0);
-    }
     let g = i.gloss * i.gloss;
     let mirror = env * (0.15 + 0.55 * edge) * g;
     let a = select(1.0, 1.0 - i.finish.y * (1.0 - 0.35 * edge * g), i.finish.y > 0.0);
+    if i.finish.x > 0.5 {
+        let f = c + (1.0 - c) * edge * 0.7;
+        let m = a * select(1.0, 0.35, far);
+        let s = select(1.0, 0.3, far) * select(1.0, 0.25 + 0.75 * m, i.finish.y > 0.0);
+        return vec4f(c * k * 0.3 * m + f * (env * 0.95 + shine * 1.4) * s, m);
+    }
     if far {
         return vec4f(c * k * a * 0.35 + (shine + mirror) * 0.3, a * 0.35);
     }

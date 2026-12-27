@@ -220,7 +220,7 @@ impl SketchEdit {
         }
         if self.tool != CadCmd::GridCopy {
             let o = p.o.unwrap_or(if self.tool == CadCmd::RingCopy { [0.0; 2] } else { mid });
-            hint(ui, &t("Drehmitte: {} – ein Klick auf eine freie Stelle oder einen Punkt verlegt sie.", "Center of rotation: {} – click an empty spot or a point to move it.").replace("{}", &format!("{}, {}", num(o[0]), num(o[1]))));
+            hint(ui, &t("Drehmitte: {} – ein Klick auf eine freie Stelle oder einen Punkt verlegt sie.", "Center of rotation: {} – click an empty spot or a point to move it.").replace("{}", &format!("{}, {} mm", num(o[0]), num(o[1]))));
         }
         let bad = self.plan_try().err();
         if let Some(e) = &bad {
@@ -273,7 +273,7 @@ impl SketchEdit {
             ui.horizontal(|ui| {
                 let field = |v: &mut f64, n: &str, ui: &mut Ui| {
                     ui.label(n);
-                    ui.add(DragValue::new(v).speed(0.01).max_decimals(3).range(-100.0..=100.0));
+                    ui.add(DragValue::new(v).speed(0.01).max_decimals(3).range(-100.0..=100.0).suffix(if unit == "°" { "°" } else { " mm" }));
                 };
                 if mode == 1 {
                     field(a, "±", ui);
@@ -307,8 +307,9 @@ impl SketchEdit {
         let r = self.change(|s, v| {
             let Some(mut r) = s.rules.remove(&i) else { return Err(Error::Pick) };
             let now = if let Rule::Dim { gauge, .. } = &r { s.measure(gauge) } else { 0.0 };
-            if let Rule::Dim { driven, value, .. } = &mut r {
+            if let Rule::Dim { driven, value, quiet, .. } = &mut r {
                 *driven = on;
+                *quiet = false;
                 if !on {
                     *value = ((now * 1e6).round() / 1e6).into();
                 }
