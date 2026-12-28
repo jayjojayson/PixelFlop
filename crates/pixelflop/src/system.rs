@@ -137,6 +137,7 @@ impl App {
         for f in pixelflop_sys::files() {
             self.open_path(f);
         }
+        self.screen_pick_tick(ui.ctx());
         let now = ui.input(|i| i.time);
         if pixelflop_sys::HAS_MENU {
             // Bei offenem Dialog darf nur er etwas ändern.

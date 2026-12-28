@@ -131,6 +131,7 @@ fn adjustments_neutral_and_effective() {
                 | Adjustment::Posterize { .. }
                 | Adjustment::Threshold { .. }
                 | Adjustment::GradientMap { .. }
+                | Adjustment::Grain { .. }
         );
         let o = apply_to_pixels(&p, &a);
         let same = p.data.iter().zip(&o.data).all(|(a, b)| a.abs_diff(*b) <= 1);

@@ -176,6 +176,12 @@ pub enum Adjustment {
     Invert,
     Posterize { levels: f32 },
     Threshold { level: f32 },
+    /// Diese vier brauchen ihre Stelle im Bild, siehe `near`.
+    Clarity { amount: f32 },
+    Dehaze { amount: f32 },
+    ShadowsHighlights { shadows: f32, highlights: f32, radius: f32 },
+    /// Korngröße in Pixeln.
+    Grain { amount: f32, size: f32, roughness: f32, color: bool },
 }
 
 impl Adjustment {
@@ -209,6 +215,10 @@ impl Adjustment {
                 reverse: false,
             },
             SelectiveColor { ranges: [[0.0; 4]; 9], absolute: false },
+            Clarity { amount: 0.0 },
+            Dehaze { amount: 0.0 },
+            ShadowsHighlights { shadows: 0.0, highlights: 0.0, radius: 30.0 },
+            Grain { amount: 25.0, size: 1.5, roughness: 50.0, color: false },
         ]
     }
 
@@ -245,6 +255,10 @@ impl Adjustment {
             Invert => ("Umkehren", "Invert"),
             Posterize { .. } => ("Tontrennung", "Posterize"),
             Threshold { .. } => ("Schwellenwert", "Threshold"),
+            Clarity { .. } => ("Klarheit", "Clarity"),
+            Dehaze { .. } => ("Dunst entfernen", "Dehaze"),
+            ShadowsHighlights { .. } => ("Tiefen/Lichter", "Shadows/Highlights"),
+            Grain { .. } => ("Körnung", "Grain"),
         };
         if de { d } else { e }
     }
@@ -256,6 +270,9 @@ impl Adjustment {
     /// Wie `compile`, Farben werden für das Farbmodell des Dokuments übersetzt.
     pub fn compile_for(&self, setup: &ColorSetup) -> Compiled {
         use Adjustment::*;
+        if crate::near::is_local(self) {
+            return Compiled::Local(crate::near::Local::new(self, setup));
+        }
         if setup.is_lab() {
             // In Lab rechnen Korrekturen in einem sehr großen RGB-Raum, sonst hätten sie keinen Sinn.
             let mut a = self.clone();
@@ -340,6 +357,8 @@ pub enum Compiled {
     Lab(Box<Compiled>),
     /// Ergebnis ist immer grau.
     Gray(Box<Compiled>),
+    /// Hängt von der Stelle im Bild ab.
+    Local(crate::near::Local),
 }
 
 #[inline]
@@ -363,6 +382,7 @@ impl Compiled {
             Compiled::Direct(a) => direct(a, c).map(|v| v.clamp(0.0, 1.0)),
             Compiled::Lab(i) => crate::color::wide_to_lab(i.apply(crate::color::lab_to_wide(c))),
             Compiled::Gray(i) => [lum(i.apply(c)); 3],
+            Compiled::Local(_) => c,
         }
     }
     /// Dasselbe für CMYK: `c` sind die umgekehrten Buntfarben, `k` das umgekehrte Schwarz.
@@ -371,7 +391,7 @@ impl Compiled {
         match self {
             Compiled::Lut(t) => (self.apply(c), sample_lut(&t[3], k)),
             Compiled::LumaMap(t, b) => (map_luma(t, lum(c) * k), map_luma(b, lum(c) * k)[0]),
-            Compiled::Lab(_) | Compiled::Gray(_) => (self.apply(c), k),
+            Compiled::Lab(_) | Compiled::Gray(_) | Compiled::Local(_) => (self.apply(c), k),
             Compiled::Direct(a) => {
                 let all = c.map(|v| v * k);
                 match a {
@@ -574,6 +594,9 @@ pub fn apply_to_pixels(p: &PixelBuf, a: &Adjustment) -> PixelBuf {
     apply_compiled(p, &a.compile())
 }
 pub fn apply_compiled(p: &PixelBuf, c: &Compiled) -> PixelBuf {
+    if let Compiled::Local(l) = c {
+        return l.pixels(p);
+    }
     let mut o = p.clone();
     o.planes().par_iter_mut().for_each(|(row, kr)| {
         for x in 0..row.len() {

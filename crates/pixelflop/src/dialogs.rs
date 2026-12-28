@@ -46,7 +46,7 @@ pub enum Op {
     /// Tiefen, Lichter, Radius.
     ShadowsHighlights([f32; 3]),
     /// Foto entwickeln, bei Kameradateien aus den Rohdaten.
-    Develop { v: Vec<f32>, #[serde(skip)] raw: Shared },
+    Develop { v: Vec<f32>, #[serde(skip)] areas: Vec<pixelflop_core::area::Area>, #[serde(skip)] raw: Shared },
     Gallery(Vec<crate::photo::Stage>),
     Carve(crate::photo::Carve),
     Calc(crate::photo::CalcSet),
@@ -84,7 +84,7 @@ impl Op {
             Op::Filter { id, v } => d.filter_active(id, v, fg, bg),
             Op::Adjust(a) => d.adjust_active(a),
             Op::ShadowsHighlights([s, h, r]) => d.map_active(|p| adjust::shadows_highlights(p, *s, *h, *r)),
-            Op::Develop { v, raw } => crate::photo::develop(&mut d, v, raw, fg, bg),
+            Op::Develop { v, areas, raw } => crate::photo::develop(&mut d, v, areas, raw, fg, bg),
             Op::Gallery(s) => s.iter().filter(|s| s.on).fold(false, |ok, s| d.filter_active(&s.id, &s.v, fg, bg) | ok),
             Op::Carve(c) => c.run(&mut d),
             Op::Calc(c) => c.run(&mut d),
@@ -872,7 +872,7 @@ impl App {
                 if let Op::Filter { id, v } = &l.op {
                     self.last_filter = Some((id.clone(), v.clone()));
                 }
-                if let Op::Develop { v, raw } = &l.op {
+                if let Op::Develop { v, raw, .. } = &l.op {
                     let v = v.clone();
                     if raw.0.is_some() {
                         if let Some(r) = self.by_uid(l.uid).and_then(|d| d.raw.as_mut()) {
@@ -1413,7 +1413,7 @@ impl App {
                             | slider(ui, t("Lichter abdunkeln", "Recover Highlights"), h, 0.0..=100.0, "%").changed()
                             | slider(ui, t("Radius", "Radius"), r, 1.0..=200.0, "px").changed()
                     }
-                    Op::Develop { v, raw } => self.develop_ui(ui, v, raw),
+                    Op::Develop { v, areas, raw } => self.develop_ui(ui, v, areas.len(), raw),
                     Op::Gallery(s) => self.gallery_ui(ui, s),
                     Op::Carve(c) => c.ui(ui),
                     Op::Calc(c) => self.calc_ui(ui, c),

@@ -520,7 +520,7 @@ fn paint_net_files_are_read() {
 #[test]
 #[ignore = "misst nur"]
 fn photo_timing() {
-    use pixelflop_core::{carve, filters, photo, segment, stitch};
+    use pixelflop_core::{area, carve, filters, photo, segment, stitch};
     let mut p = PixelBuf::new(6000, 4000);
     for y in 0..4000 {
         for x in 0..6000 {
@@ -540,6 +540,13 @@ fn photo_timing() {
     time("develop, nur Licht", &|| _ = photo::develop(&deep, &v));
     (v[8], v[11], v[12], v[13], v[14]) = (30.0, 30.0, 20.0, 25.0, 5.0);
     time("develop, alles", &|| _ = photo::develop(&deep, &v));
+    let stroke = |y: f32| area::Stroke { size: 0.05, soft: 0.6, flow: 0.8, erase: false, at: (0..120).map(|i| [i as f32 / 120.0, y + (i as f32 / 9.0).sin() * 0.1]).collect() };
+    let area = |f| area::Area { edges: true, v: v[..area::LOCAL].to_vec(), ..area::Area::new(f) };
+    let areas = vec![area(area::Form::Line { from: [0.5, 0.1], to: [0.5, 0.6] }), area(area::Form::Brush { strokes: (1..8).map(|i| stroke(i as f32 / 8.0)).collect() })];
+    time("develop, alles mit zwei Bereichen", &|| _ = photo::develop_areas(&deep, &v, &areas));
+    let mut mid = PixelBuf::filled(2048, 1365, [120, 90, 60, 255]);
+    mid.set_depth(32);
+    time("develop, 2048 mit zwei Bereichen", &|| _ = photo::develop_areas(&mid, &v, &areas));
     time("carve 90 %", &|| _ = carve::carve(&p, 5400, 4000, None));
     time("Himmel", &|| _ = segment::sky(&p));
     time("Fokus", &|| _ = segment::focus(&p));

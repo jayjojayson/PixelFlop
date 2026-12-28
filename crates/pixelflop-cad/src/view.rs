@@ -49,12 +49,16 @@ impl Camera {
     }
     /// Bildpunkt, Tiefe (größer ist näher) und Kehrwert der Entfernung; nichts hinter der Kamera.
     pub fn project(&self, p: V3, w: f64, h: f64) -> Option<([f64; 2], f64)> {
+        self.project_from(p, w, h, FAR)
+    }
+    /// Wie `project`, aus einem anderen Abstand.
+    pub fn project_from(&self, p: V3, w: f64, h: f64, far: f64) -> Option<([f64; 2], f64)> {
         let [r, u, b] = self.axes();
         let d = sub(p, self.target);
         let (x, y, z) = (dot(d, r), dot(d, u), dot(d, b));
         let k = h / self.span;
         if self.persp {
-            let q = self.span * FAR;
+            let q = self.span * far;
             let f = q / (q - z);
             return (q - z > q * 0.001).then_some(([w / 2.0 + x * k * f, h / 2.0 - y * k * f], f));
         }
@@ -62,11 +66,15 @@ impl Camera {
     }
     /// Strahl durch einen Bildpunkt.
     pub fn ray(&self, at: [f64; 2], w: f64, h: f64) -> (V3, V3) {
+        self.ray_from(at, w, h, FAR)
+    }
+    /// Wie `ray`, aus einem anderen Abstand: Der Ausschnitt am Ziel bleibt gleich, die Perspektive ändert sich.
+    pub fn ray_from(&self, at: [f64; 2], w: f64, h: f64, far: f64) -> (V3, V3) {
         let [r, u, b] = self.axes();
         let k = self.span / h;
         let p = add(self.target, add(mul(r, (at[0] - w / 2.0) * k), mul(u, (h / 2.0 - at[1]) * k)));
         if self.persp {
-            let eye = mad(self.target, b, self.span * FAR);
+            let eye = mad(self.target, b, self.span * far);
             (eye, unit(sub(p, eye)))
         } else {
             (mad(p, b, self.span * 50.0), mul(b, -1.0))

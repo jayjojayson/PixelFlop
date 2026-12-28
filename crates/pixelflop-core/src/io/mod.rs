@@ -199,7 +199,7 @@ pub fn open_bytes(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
     }
     if raw::is_raw(data, ext) {
         let p = raw::decode(data)?;
-        return Ok(Opened { doc: raw::document(&p, &raw::start_values(&p), name)?, notes: vec![] });
+        return Ok(Opened { doc: raw::document(&p, &raw::start_values(&p).into(), name)?, notes: vec![] });
     }
     flat::open(data, ext, name)
 }

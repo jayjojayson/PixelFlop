@@ -1,6 +1,7 @@
 //! Werkzeuge für Assistent, Skripte und MCP: Modelle bauen, beschreiben, ansehen und ausgeben.
 
 use super::paper::Edits;
+use super::studio::Ride;
 use super::{Mode, png};
 use crate::app::App;
 use crate::files::file_name;
@@ -11,6 +12,7 @@ use pixelflop_cad::asm::{Follow, Spot, Way};
 use pixelflop_cad::expr::{Num, Param, Vars, valid_name};
 use pixelflop_cad::extra::Variant;
 use pixelflop_cad::io as cad_io;
+use pixelflop_cad::light::{Form, Lamp, Lens, NORMAL};
 use pixelflop_cad::math::{Bounds, V2, V3, add2, dist, dist2, mul2};
 use pixelflop_cad::model::{Kind, MATERIALS, State};
 use pixelflop_cad::outline;
@@ -19,6 +21,7 @@ use pixelflop_cad::region::RegionRef;
 use pixelflop_cad::sketch::{At, Flow, Gauge, Id, ORIGIN, Rule, Shape, Sketch};
 use pixelflop_cad::skin::{Grain, Skin};
 use pixelflop_cad::solid::Surf;
+use pixelflop_cad::scene::{Place, Scene};
 use pixelflop_cad::trace::{Env, Shot};
 use pixelflop_cad::view::Camera;
 use pixelflop_cad::{Error, inspect};
@@ -28,9 +31,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const NAMES: [&str; 33] = [
+pub const NAMES: [&str; 35] = [
     "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "check_model", "to_relief", "undo_model", "save_model", "close_model",
-    "set_component", "add_joint", "set_joint", "parts_list", "set_variant", "render_model", "save_animation", "add_drawing", "describe_drawing", "view_drawing", "edit_drawing",
+    "set_component", "add_joint", "set_joint", "sweep_joint", "bolt_holes", "parts_list", "set_variant", "render_model", "save_animation", "add_drawing", "describe_drawing", "view_drawing", "edit_drawing",
     "cut_list", "flat_pattern", "nest_parts", "mill_part", "slice_model", "laser_cut", "analyze_part",
 ];
 
@@ -101,12 +104,99 @@ struct Args {
     auto: Option<Vec<String>>,
     bar: Option<f64>,
     kerf: Option<f64>,
+    clearance: Option<f64>,
+    axis: usize,
+    range: Option<[f64; 2]>,
+    set_limits: bool,
+    add: bool,
+    only: Vec<usize>,
+    head: Option<pixelflop_cad::parts::Stock>,
+    washers: Option<bool>,
+    thread: bool,
     k: Option<f64>,
     sheet: Option<[f64; 2]>,
     gap: Option<f64>,
     margin: Option<f64>,
     turns: Option<u32>,
     copies: Option<usize>,
+    camera: Option<String>,
+    focal_length: Option<f64>,
+    blur: Option<f64>,
+    focus: Option<V3>,
+    lights: Vec<Light>,
+    environment_image: PathBuf,
+    environment_light: Option<f32>,
+    environment_turn: Option<f64>,
+    background: Option<Place>,
+    background_photo: PathBuf,
+    background_scale: Option<f32>,
+    background_turn: Option<f32>,
+    background_blur: Option<f32>,
+    sun: Option<[f64; 2]>,
+    sunlight: Option<f32>,
+    motion: Option<String>,
+    render: bool,
+    cameras: Vec<String>,
+    back_to_start: bool,
+}
+/// Leuchte zum Rendern.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Light {
+    #[serde(rename = "type")]
+    form: Form,
+    direction: f64,
+    height: f64,
+    distance: f64,
+    size: Option<f64>,
+    color: Option<String>,
+    strength: f32,
+    beam: f64,
+    aim: Option<V3>,
+}
+impl Default for Light {
+    fn default() -> Self {
+        let l = Lamp::default();
+        Light { form: l.form, direction: l.way[0], height: l.way[1], distance: l.far, size: None, color: None, strength: l.power, beam: l.angle, aim: None }
+    }
+}
+impl Args {
+    /// Licht und Kamera zum Rendern.
+    fn shot(&mut self) -> Res<Shot> {
+        let base = Shot::default();
+        let lamps = std::mem::take(&mut self.lights)
+            .into_iter()
+            .map(|l| {
+                let new = Lamp::new(l.form);
+                let color = l.color.as_deref().map(crate::mcp::color).transpose()?.map_or(new.color, |c| [c[0], c[1], c[2]]);
+                Ok(Lamp { way: [l.direction, l.height], far: l.distance.clamp(0.05, 100.0), size: l.size.unwrap_or(new.size).clamp(0.005, 20.0), color, power: l.strength.clamp(0.0, 1000.0), angle: l.beam, aim: l.aim, ..new })
+            })
+            .collect::<Res<Vec<_>>>()?;
+        let own = !self.environment_image.as_os_str().is_empty();
+        let sky = own.then(|| super::studio::pano(&self.environment_image).map(std::sync::Arc::new)).transpose()?;
+        let photo = (!self.background_photo.as_os_str().is_empty()).then(|| super::studio::photo(&self.background_photo).map(std::sync::Arc::new)).transpose()?;
+        let set = Scene::default();
+        let scene = Scene { place: self.background.filter(|_| photo.is_none()), image: photo, scale: self.background_scale.unwrap_or(1.0), turn: self.background_turn.unwrap_or(0.0), haze: self.background_blur.unwrap_or(set.haze), ..set };
+        Ok(Shot {
+            scene,
+            env: self.environment.unwrap_or_default(),
+            transparent: self.transparent,
+            lamps,
+            lens: Lens { mm: self.focal_length.unwrap_or(NORMAL).clamp(10.0, 600.0), blur: self.blur.unwrap_or(0.0).clamp(0.0, 1.0), focus: self.focus },
+            glow: self.environment_light.unwrap_or(1.0).clamp(0.0, 100.0),
+            turn: self.environment_turn.unwrap_or(0.0),
+            sun: self.sun.unwrap_or(base.sun),
+            power: self.sunlight.unwrap_or(if own { 0.0 } else { 1.0 }).clamp(0.0, 100.0),
+            back: if own { None } else { base.back },
+            sky,
+            ..base
+        })
+    }
+}
+/// Gespeicherte Ansicht mit diesem Namen.
+fn camera(d: &super::CadDoc, name: &str) -> Res<usize> {
+    let v = &d.design.model.views;
+    v.iter().position(|v| v.name == name).ok_or_else(|| format!("There is no saved view {name}. Known: {}", v.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -478,7 +568,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
     if super::make::NAMES.contains(&name) {
         return super::make::run(app, name, v);
     }
-    let a: Args = read(v)?;
+    let mut a: Args = read(v)?;
     match name {
         "new_model" => {
             app.cad_new();
@@ -585,7 +675,9 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                 }
                 d.design.edit(t("Schritt löschen", "Delete Step"), |m| m.steps.retain(|x| x.id != a.step));
             } else {
-                if let Some(c) = a.changes.as_object() {
+                // Manche Modelle packen die Änderung noch einmal ein, wie bei add_feature.
+                let inner = a.changes.as_object().filter(|c| c.len() == 1).and_then(|c| c.get("feature")).filter(|f| f.is_object());
+                if let Some(c) = inner.unwrap_or(&a.changes).as_object() {
                     let mut v = serde_json::to_value(&s.kind).map_err(|e| e.to_string())?;
                     if matches!(s.kind, Kind::Sketch { .. }) {
                         let mut k = s.kind.clone();
@@ -678,7 +770,10 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                 (None, Some(c)) => d.copy_comp(c).ok_or_else(|| format!("There is no component {c}. See describe_model."))?,
                 (None, None) => {
                     let st = d.design.state();
-                    a.bodies.iter().try_for_each(|b| st.body(*b).map(|_| ())).map_err(say)?;
+                    if let Some(b) = a.bodies.iter().find(|b| st.body(**b).is_err()) {
+                        let all = st.bodies.iter().map(|b| format!("[{}, {}]", b.id.0, b.id.1)).collect::<Vec<_>>().join(", ");
+                        return Err(format!("There is no body [{}, {}]. A body is a pair [step, index]. This model has {all}. Give several bodies as separate pairs, for example [[2, 0], [7, 0]].", b.0, b.1));
+                    }
                     d.add_comp(a.bodies).ok_or("Give bodies for a new component, copy_of for a copy, or component to change one.")?
                 }
             };
@@ -731,6 +826,49 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                     j.follow = Some(Follow { joint: f, ratio: a.ratio.unwrap_or_else(|| 1.0.into()) });
                 }
             });
+        }
+        "sweep_joint" => {
+            let id = a.joint.ok_or("Missing argument: joint")?;
+            let j = d.design.model.asm.joint(id).ok_or_else(|| format!("There is no joint {id}. See describe_model."))?;
+            let turn = *j.way.free().get(a.axis).ok_or("This joint has no such motion.")?;
+            if j.off || j.follow.is_some() {
+                return Err("This joint is suppressed or follows another one. Sweep the joint that drives it.".into());
+            }
+            let air = a.clearance.unwrap_or(0.0).clamp(0.0, 1000.0);
+            let s = pixelflop_cad::sweep::sweep(&d.design.model, &d.design.state(), &d.design.vars, id, a.axis, a.range, air, &|b| d.hidden(b), &|_| true).ok_or("This joint cannot be moved.")?;
+            let meet = |m: Option<pixelflop_cad::sweep::Meet>| m.map(|m| json!({"at": r1(m.at), "bodies": m.pair, "names": m.pair.map(|b| d.body_name(b)), "point": r3(m.p), "distance": r1(m.gap)}));
+            let side = |i: usize| json!({"too_close": meet(s.near[i]), "contact": meet(s.hit[i]), "chain_stops": s.stuck[i].map(r1)});
+            let free = s.free(true);
+            let o = json!({"model": d.uid, "joint": id, "unit": if turn { "degrees" } else { "mm" }, "start": r1(s.start), "range": s.range.map(r1), "downward": side(0), "upward": side(1), "free_range": free.map(r1), "overlapping_at_start": s.base});
+            if a.set_limits && free != s.range {
+                d.limit_joint(id, &[(a.axis, free)]);
+            }
+            return Ok(Out::Json(o));
+        }
+        "bolt_holes" => {
+            use pixelflop_cad::bolts::{Hold, Wish, suit};
+            let wish = Wish { head: a.head.unwrap_or_default(), washers: a.washers.unwrap_or(true) };
+            let st = d.world.state.clone();
+            let list: Vec<_> = d.bolt_spots(&a.bodies).into_iter().map(|s| { let b = suit(&s, wish, &st); (s, b) }).collect();
+            if let Some(i) = a.only.iter().find(|i| **i >= list.len()) {
+                return Err(format!("There is no place {i}. Found: {}.", list.len()));
+            }
+            let v: Vec<Value> = list
+                .iter()
+                .enumerate()
+                .map(|(i, (s, b))| {
+                    let b = b.as_ref().map(|b| json!({"screw": b.head, "size": b.size, "length": b.len, "grip": r1(b.grip), "washers": b.washers(), "held_by": match b.hold { Hold::Nut => "nut", Hold::Thread => "thread", Hold::Insert => "insert" }, "collides": b.tight, "engages_too_little": b.short}));
+                    json!({"place": i, "at": r3(s.center()), "axis": r3(s.a), "smallest_hole": r1(s.d()), "bodies": s.bodies(), "suggestion": b})
+                })
+                .collect();
+            let mut o = json!({"model": d.uid, "places": v});
+            if a.add {
+                let pick: Vec<_> = list.into_iter().enumerate().filter(|(i, _)| a.only.is_empty() || a.only.contains(i)).filter_map(|(_, x)| x.1).collect();
+                if !pick.is_empty() {
+                    o["added_steps"] = json!(d.add_bolts(&pick, a.thread));
+                }
+            }
+            return Ok(Out::Json(o));
         }
         "parts_list" => {
             let v: Vec<Value> = super::assembly::parts_list(d).into_iter().map(|l| json!({"name": l.name, "quantity": l.count, "material": l.material, "grams_each": r1(l.weight), "size": r3(l.size)})).collect();
@@ -822,6 +960,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             });
         }
         "render_model" => {
+            let base = a.shot()?;
             let mut c = Camera { persp: true, ..d.cam };
             if let Some(v) = a.view.as_deref().filter(|v| *v != "current") {
                 c.look(side(v)?);
@@ -829,7 +968,14 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             let [w, h] = a.pixels.unwrap_or([1024, 768]).map(|v| v.clamp(64, 4096));
             d.pose();
             c.fit(&d.extent(), w as f64 / h as f64);
-            let shot = Shot { w, h, rays: a.quality.unwrap_or(48).clamp(1, 1000) as _, env: a.environment.unwrap_or_default(), transparent: a.transparent, ..Default::default() };
+            let mut shot = Shot { w, h, rays: a.quality.unwrap_or(48).clamp(1, 1000) as _, ..base };
+            if let Some(n) = &a.camera {
+                let v = &d.design.model.views[camera(d, n)?];
+                c = v.cam;
+                if let Some(l) = v.lens {
+                    shot.lens = Lens { mm: a.focal_length.unwrap_or(l.mm), blur: a.blur.unwrap_or(l.blur), focus: a.focus.or(l.focus) };
+                }
+            }
             let b = pixelflop_cad::trace::render(&d.render_parts(), &c, &shot, &|_| true).and_then(|p| PixelBuf::from_raw(w as u32, h as u32, p)).ok_or("The model could not be rendered.")?;
             let o = flat::ExportOptions { format: flat::Format::Png, ..Default::default() };
             let b = flat::encode(&b, &Default::default(), &o).map_err(|e| msg(e.message(de())).to_string())?;
@@ -841,6 +987,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             return Ok(Out::Json(json!({"saved": p.display().to_string(), "bytes": b.len()})));
         }
         "save_animation" => {
+            let shot = a.shot()?;
             let p = target(a.path, a.overwrite)?;
             let format = match pixelflop_core::io::extension(&p).as_str() {
                 "gif" => flat::Format::Gif,
@@ -863,17 +1010,33 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                 });
                 d.touch();
             }
-            if d.design.model.asm.study.keys.is_empty() {
+            let way = match a.motion.as_deref() {
+                None | Some("study") => Ride::Study,
+                Some("turntable") => Ride::Turn,
+                Some("orbit") => Ride::Orbit,
+                Some("flight") => Ride::Flight,
+                Some(m) => return Err(format!("Unknown motion {m}. Use study, turntable, orbit or flight.")),
+            };
+            if way == Ride::Flight && d.design.model.views.len() < 2 {
+                return Err("A flight needs at least two saved views in the model.".into());
+            }
+            if way == Ride::Study && d.design.model.asm.study.keys.is_empty() {
                 return Err("Give keys: [{\"joint\": number, \"time\": seconds, \"values\": [value]}].".into());
             }
             let mut o = super::assembly::FilmAsk { format, size: a.pixels.unwrap_or([640, 480]).map(|v| v.clamp(64, 1920)), fps: a.fps.unwrap_or(15).clamp(2, 50), ..Default::default() };
             o.opt.transparency = a.transparent;
+            (o.way, o.lit, o.round, o.rays) = (way, a.render, a.back_to_start, a.quality.unwrap_or(24).clamp(1, 1000) as _);
+            o.secs = a.seconds.unwrap_or(6.0).clamp(0.2, 120.0);
+            if !a.cameras.is_empty() {
+                let keep = a.cameras.iter().map(|n| camera(d, n)).collect::<Res<Vec<_>>>()?;
+                o.skip = (0..d.design.model.views.len()).filter(|i| !keep.contains(i)).collect();
+            }
             let mut x = d.twin();
             if let Some(v) = a.view.as_deref().filter(|v| *v != "current") {
                 x.cam.look(side(v)?);
             }
             x.cam.fit(&x.extent(), o.size[0] as f64 / o.size[1] as f64 / 1.3);
-            super::assembly::film_write(x, &o, &p, "").map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
+            super::assembly::film_write(x, &o, &shot, &p, "").map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
             return Ok(Out::Json(json!({"saved": p.display().to_string()})));
         }
         "undo_model" => {

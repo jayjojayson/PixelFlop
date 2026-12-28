@@ -1,9 +1,10 @@
 //! Was nur das Betriebssystem weiß: Farbprofil des Monitors, Dateien aus dem Finder, Menüleiste und Trackpad auf dem Mac,
-//! Druck und Lage des Stifts auf Mac und Windows.
+//! Druck und Lage des Stifts auf Mac und Windows, Farben von irgendwo auf dem Bildschirm.
 //!
 //! Auf Systemen ohne die jeweilige Funktion tun die Aufrufe nichts.
 
 pub mod heif;
+pub mod pick;
 pub mod sound;
 pub mod swap;
 pub mod video;
@@ -75,7 +76,6 @@ fn set_pen(p: Option<Pen>) {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn wake() {
     if let Ok(w) = WAKE.lock()
         && let Some(w) = &*w
@@ -88,7 +88,7 @@ fn wake() {
 pub fn listen() {
     os::listen();
 }
-/// Wird gerufen, sobald `files` oder `picks` etwas liefern.
+/// Wird gerufen, sobald `files`, `picks` oder `pick::take` etwas liefern.
 pub fn on_event(f: impl Fn() + Send + 'static) {
     if let Ok(mut w) = WAKE.lock() {
         *w = Some(Box::new(f));

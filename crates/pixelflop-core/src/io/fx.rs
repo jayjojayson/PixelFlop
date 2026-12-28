@@ -187,6 +187,8 @@ pub(super) fn write_adjustment(a: &Adjustment) -> Vec<(&'static [u8; 4], Vec<u8>
         Invert => vec![(b"nvrt", vec![])],
         Posterize { levels } => one(b"post", w().i2(levels.clamp(2.0, 255.0)).n2(0)),
         Threshold { level } => one(b"thrs", w().i2(level.clamp(1.0, 255.0)).n2(0)),
+        // Kennt das Format nicht. Ein eigener Block, den andere Programme übergehen.
+        Clarity { .. } | Dehaze { .. } | ShadowsHighlights { .. } | Grain { .. } => vec![(b"pfAj", serde_json::to_vec(a).unwrap_or_default())],
     }
 }
 
@@ -356,6 +358,11 @@ pub(super) fn read_adjustment(key: &[u8; 4], b: &mut Rd) -> Result<Option<Adjust
         b"nvrt" => Invert,
         b"post" => Posterize { levels: i(b)?.clamp(2.0, 255.0) },
         b"thrs" => Threshold { level: i(b)?.clamp(1.0, 255.0) },
+        b"pfAj" => {
+            let d = b.take(b.d.len() - b.p)?;
+            let end = d.iter().rposition(|c| *c != 0).map_or(0, |i| i + 1);
+            return Ok(serde_json::from_slice(&d[..end]).ok());
+        }
         _ => return Ok(None),
     }))
 }

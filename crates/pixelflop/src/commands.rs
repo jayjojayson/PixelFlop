@@ -341,7 +341,7 @@ impl Cmd {
             SaveSel, QuickMask, LastFilter, ZoomIn, ZoomOut, Fit, Zoom100, Zoom200, Rulers, Grid, Guides, Snap, PixelGrid, NewGuide, ClearGuides, HidePanels, Fullscreen, FollowSystem,
             Palette, Shortcuts, CheckUpdate, Website, About,
         ];
-        v.extend((0..Adjustment::catalog().len()).map(Adjust));
+        v.extend((0..LOCAL).map(Adjust));
         v.extend(Extra::ALL.iter().map(|x| X(*x)));
         v.extend((0..=pixelflop_core::smart::StackMode::ALL.len()).map(|i| X(Extra::Stack(i))));
         v.extend((0..Pane::ALL.len()).map(|i| X(Extra::Pane(i))));
@@ -394,6 +394,8 @@ const BALANCE: usize = 6;
 const BW: usize = 7;
 const LOOKUP: usize = 10;
 const INVERT: usize = 11;
+/// Ab hier gibt es dieselbe Wirkung direkt auf Pixel schon als eigenen Befehl oder Filter.
+const LOCAL: usize = 16;
 
 pub fn keys_text(m: Modifiers, k: Key) -> String {
     let mac = cfg!(target_os = "macos");
@@ -1319,7 +1321,6 @@ impl App {
             _ => None,
         };
         let wide = |ui: &mut Ui| ui.set_min_width(220.0);
-        let cat = Adjustment::catalog().len();
         MenuBar::new().ui(ui, |ui| {
             if self.set.simple {
                 self.simple_menus(ui, &toggled, &mut go);
@@ -1390,7 +1391,7 @@ impl App {
                 sub(ui, t("Einfügen spezial", "Paste Special"), |ui| items!(ui, X(Extra::PasteInPlace), X(Extra::PasteInto), X(Extra::PasteOutside), X(Extra::ClipNew)));
                 items!(ui, Clear);
                 crate::custom::line(ui);
-                items!(ui, Fill, FillFg, FillBg, ContentFill, X(Extra::Carve), StrokeSel);
+                items!(ui, Fill, FillFg, FillBg, ContentFill, X(Extra::Carve), StrokeSel, X(Extra::PickScreen));
                 sub(ui, t("Mit KI erzeugen", "Generate with AI"), |ui| items!(ui, X(Extra::MakeImage), X(Extra::MakeFill), X(Extra::MakeChange)));
                 crate::custom::line(ui);
                 items!(ui, Transform, Warp, X(Extra::Puppet), X(Extra::PerspWarp));
@@ -1415,7 +1416,7 @@ impl App {
                 });
                 sub(ui, t("Korrekturen", "Adjustments"), |ui| {
                     wide(ui);
-                    for i in 0..cat {
+                    for i in 0..LOCAL {
                         item(ui, Adjust(i));
                         if matches!(i, 4 | LOOKUP) {
                             crate::custom::line(ui);
@@ -1451,7 +1452,7 @@ impl App {
                 items!(ui, DupLayer, DelLayer, RenameLayer);
                 crate::custom::line(ui);
                 sub(ui, t("Neue Einstellungsebene", "New Adjustment Layer"), |ui| {
-                    for i in 0..cat {
+                    for i in 0..Adjustment::catalog().len() {
                         item(ui, AdjLayer(i));
                     }
                 });

@@ -250,6 +250,19 @@ impl App {
         ui.spacing_mut().item_spacing.x = 0.0;
         let (mut close, mut pick) = (None, None);
         let cad = self.m().is_some();
+        // Kommt das Bild aus „Fotos“, steht rechts der Weg zurück.
+        if !cad && self.d().is_some_and(|d| d.photo.is_some()) {
+            let c = Cmd::X(crate::more::Extra::PicsBack);
+            let w = r.width().min(230.0);
+            let mut right = ui.new_child(UiBuilder::new().max_rect(r.with_min_x(r.max.x - w).shrink2(vec2(6.0, 3.0))).layout(Layout::right_to_left(Align::Center)));
+            let s = crate::widgets::primary(&mut right, &c.name()).on_hover_text(t("Legt die geänderte Fassung neben das Original und zeigt sie in „Fotos“. Das Original bleibt unverändert.", "Puts the changed version next to the original and shows it in Photos. The original stays unchanged."));
+            let w = s.rect.width() + 16.0;
+            ui = ui.new_child(UiBuilder::new().max_rect(r.with_max_x(r.max.x - w)).layout(Layout::left_to_right(Align::Center)));
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if s.clicked() {
+                return self.run(c);
+            }
+        }
         let both = !self.cad.docs.is_empty();
         let pics = self.docs.iter().enumerate().map(|(i, d)| ((false, i), format!("{} · {:.0} %", d.title, d.view.map_or(100.0, |v| v.zoom * 100.0)), d.title.clone(), d.dirty()));
         let list: Vec<_> = pics.chain(self.cad.docs.iter().enumerate().map(|(i, d)| ((true, i), crate::cad::cad_stem(&d.title), d.title.clone(), d.dirty()))).collect();
@@ -432,7 +445,8 @@ impl App {
             if let Some(s) = self.cad_status() {
                 ui.label(small(s));
                 crate::widgets::vline(ui);
-                if let Some(b) = self.busy.first() {
+                if self.work_ui(ui) {
+                } else if let Some(b) = self.busy.first() {
                     ui.add(Spinner::new().size(13.0).color(k.accent2));
                     ui.label(small(format!("{b} …")));
                 } else {
@@ -490,7 +504,8 @@ impl App {
                 }
                 crate::widgets::vline(ui);
             }
-            if self.making.is_some() {
+            if self.work_ui(ui) {
+            } else if self.making.is_some() {
                 ui.add(Spinner::new().size(13.0).color(k.accent2));
                 ui.label(small(format!("{} …", t("Bild wird erzeugt", "Generating image"))));
                 if ui.add(Button::new(RichText::new(t("Abbrechen", "Cancel")).size(11.5).color(k.accent2)).frame(false)).clicked() {

@@ -173,6 +173,9 @@ pub struct Saved {
     pub hidden: Vec<BodyId>,
     #[serde(default)]
     pub off: Vec<u32>,
+    /// Objektiv, wenn die Ansicht als Kamera zum Rendern gemerkt wurde.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<crate::light::Lens>,
 }
 
 // ---- Verknüpfte Dateien ----

@@ -1,6 +1,7 @@
 //! Rohdaten von Kameras. Das Lesen der Herstellerformate übernimmt `rawler`, Farbe und Entwicklung rechnen wir selbst.
 
 use super::{Error, Result};
+use crate::area::Recipe;
 use crate::buffer::{PixelBuf, lumaf};
 use crate::color::{decode_srgb, encode_srgb};
 use crate::document::{Document, Layer, size_ok};
@@ -90,8 +91,8 @@ pub fn start_values(p: &PixelBuf) -> Vec<f32> {
 }
 
 /// Entwickeltes Bild als Dokument mit 16 Bit.
-pub fn document(p: &PixelBuf, v: &[f32], name: &str) -> Result<Document> {
-    let mut o = photo::develop(p, v);
+pub fn document(p: &PixelBuf, r: &Recipe, name: &str) -> Result<Document> {
+    let mut o = r.develop(p);
     o.set_depth(16);
     let mut d = Document::from_layers(o.w, o.h, 300.0, vec![Layer::raster(name, o, 0, 0)]);
     d.depth = 16;

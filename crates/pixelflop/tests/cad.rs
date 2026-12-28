@@ -1328,7 +1328,7 @@ fn joints_move_parts_and_studies_play() {
     let p = std::env::temp_dir().join(format!("pixelflop-cad-{}", std::process::id())).join("studie.gif");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let ask = pixelflop::cad::assembly::FilmAsk { size: [160, 120], fps: 4, ..Default::default() };
-    pixelflop::cad::assembly::film_write(model(&h).twin(), &ask, &p, "").unwrap();
+    pixelflop::cad::assembly::film_write(model(&h).twin(), &ask, &Default::default(), &p, "").unwrap();
     let n = pixelflop_core::anim::decode(&std::fs::read(&p).unwrap()).unwrap().layers.len();
     assert_eq!(n, (end * 4.0) as usize);
     h.state_mut().cad_run(CadCmd::Study);
@@ -1534,10 +1534,206 @@ fn finishes_views_and_probes() {
     h.state_mut().cad.shot = shot.clone();
     key(&mut h, Key::Escape);
     let docs = h.state().docs.len();
-    h.state_mut().cad_ask_done(pixelflop::cad::looks::CadAsk::Render(Box::new(pixelflop::cad::looks::RenderAsk::new(shot))));
+    h.state_mut().cad_ask_done(pixelflop::cad::looks::CadAsk::Render(Box::new(pixelflop::cad::studio::RenderAsk::new(shot))));
     calm(&mut h);
     assert_eq!(h.state().docs.len(), docs + 1);
     assert_eq!((h.state().docs[docs].doc.width, h.state().docs[docs].doc.height), (160, 120));
+}
+
+#[test]
+fn rendering_has_lights_cameras_and_movies() {
+    use pixelflop::cad::looks::CadAsk;
+    use pixelflop::cad::studio::{Page, RenderAsk, Ride};
+    use pixelflop::dialogs::Dialog;
+    use pixelflop::more::Ask;
+    fn ask(h: &mut H) -> &mut RenderAsk {
+        match &mut h.state_mut().dialog {
+            Some(Dialog::Ask(Ask::Cad(CadAsk::Render(r)))) => r,
+            _ => panic!("Fenster fehlt"),
+        }
+    }
+    /// Wartet, bis die Vorschau da ist.
+    fn look(h: &mut H, name: &str) {
+        for _ in 0..150 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        shot(h, name);
+    }
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let dir = std::env::temp_dir().join(format!("pixelflop-studio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    h.state_mut().cad_run(CadCmd::Render);
+    h.run_steps(3);
+    look(&mut h, "studio-picture");
+    // Leuchten über das Menü, die Stärke wirkt in der Vorschau
+    h.get_by_label("Licht").click();
+    h.run_steps(3);
+    for n in ["Flächenlicht", "Strahler"] {
+        h.get_by_label("+ Leuchte").click();
+        h.run_steps(3);
+        h.get_by_label(n).click();
+        h.run_steps(3);
+    }
+    assert_eq!(ask(&mut h).shot.lamps.len(), 2);
+    let s = &mut ask(&mut h).shot;
+    (s.power, s.glow) = (0.0, 0.25);
+    (s.lamps[0].color, s.lamps[1].color) = ([255, 190, 120], [90, 150, 255]);
+    s.lamps[1].power = 2.0;
+    look(&mut h, "studio-light");
+    // Ein Klick ins Bild richtet die gewählte Leuchte aus
+    let mid = h.get_by_label("Ins Bild klicken, wohin die Leuchte zeigen soll.").rect();
+    let spot = pos2(mid.min.x + 200.0, mid.min.y - 150.0);
+    press(&mut h, spot, spot);
+    h.run_steps(3);
+    let aim = ask(&mut h).shot.lamps[1].aim;
+    assert!(aim.is_some());
+    // Kamera merken: Sie steht danach als Ansicht im Modell
+    h.get_by_label("Kamera").click();
+    h.run_steps(3);
+    let l = &mut ask(&mut h).shot.lens;
+    (l.mm, l.blur, l.focus) = (85.0, 0.6, aim);
+    look(&mut h, "studio-camera");
+    h.get_by_label("Als Kamera merken").click();
+    h.run_steps(3);
+    assert_eq!(model(&h).design.model.views[0].lens.unwrap().mm, 85.0);
+    // Eigenes Umgebungsbild
+    let sky = dir.join("raum.png");
+    let mut b = pixelflop_core::buffer::PixelBuf::new(128, 64);
+    for y in 0..64 {
+        for x in 0..128 {
+            b.set(x, y, if (x - 40).abs() < 10 && (y - 20).abs() < 8 { [255, 240, 200, 255] } else if y < 32 { [40, 60, 110, 255] } else { [50, 44, 40, 255] });
+        }
+    }
+    std::fs::write(&sky, pixelflop_core::io::flat::encode(&b, &Default::default(), &pixelflop_core::io::flat::ExportOptions { format: pixelflop_core::io::flat::Format::Png, ..Default::default() }).unwrap()).unwrap();
+    h.get_by_label("Umgebung").click();
+    ask(&mut h).shot.pano = Some(sky);
+    ask(&mut h).shot.back = None;
+    look(&mut h, "studio-around");
+    assert!(ask(&mut h).shot.sky.is_some());
+    // Film: Drehteller und Fahrt
+    let mut v = model(&h).design.model.views[0].clone();
+    (v.cam.yaw, v.cam.span, v.name) = (v.cam.yaw + 1.2, v.cam.span * 0.6, "Nah".into());
+    h.state_mut().mm().unwrap().design.edit("x", |m| m.views.push(v));
+    ask(&mut h).page = Page::Film;
+    look(&mut h, "studio-turn");
+    ask(&mut h).film.way = Ride::Flight;
+    ask(&mut h).at = 0.5;
+    look(&mut h, "studio-flight");
+    let (shot0, base) = (ask(&mut h).shot.clone(), ask(&mut h).film.clone());
+    let p = dir.join("a.gif");
+    let read = |p: &std::path::Path| pixelflop_core::anim::decode(&std::fs::read(p).unwrap()).unwrap().layers;
+    for (way, lit) in [(Ride::Turn, true), (Ride::Orbit, true), (Ride::Flight, true), (Ride::Turn, false)] {
+        let a = pixelflop::cad::assembly::FilmAsk { way, lit, size: [96, 72], fps: 4, secs: 2.0, rays: 4, ..base.clone() };
+        pixelflop::cad::assembly::film_write(model(&h).twin(), &a, &shot0, &p, "").unwrap();
+        assert_eq!(read(&p).len(), 8, "{way:?}");
+        // Abbrechen lässt nichts zurück
+        std::fs::remove_file(&p).unwrap();
+        assert!(!pixelflop::cad::assembly::film_make(model(&h).twin(), &a, &shot0, None, &p, "", &|x| x < 0.3).unwrap());
+        assert!(!p.exists());
+    }
+    // Dasselbe als Video, soweit das System eines schreiben kann
+    for v in [pixelflop::film::Kind::H264, pixelflop::film::Kind::Avi].into_iter().filter(|v| v.works()) {
+        let p = dir.join(format!("a.{}", v.ext()));
+        let a = pixelflop::cad::assembly::FilmAsk { way: Ride::Turn, lit: true, size: [160, 120], fps: 4, secs: 1.0, rays: 2, video: Some(v), ..base.clone() };
+        pixelflop::cad::assembly::film_write(model(&h).twin(), &a, &shot0, &p, "").unwrap();
+        assert!(std::fs::metadata(&p).unwrap().len() > 500);
+    }
+    // Beim Rendern merkt sich das Modell sein Licht
+    key(&mut h, Key::Escape);
+    let r = RenderAsk::new(pixelflop_cad::trace::Shot { w: 120, h: 90, rays: 4, ..shot0 });
+    h.state_mut().cad_ask_done(CadAsk::Render(Box::new(r)));
+    calm(&mut h);
+    h.state_mut().set_space(true);
+    h.run_steps(2);
+    let b = pixelflop_cad::io::save(&model(&h).to_save(), None).unwrap();
+    let m = pixelflop_cad::io::load(&b).unwrap();
+    assert_eq!(m.shot.unwrap().lamps.len(), 2);
+    assert_eq!(m.views.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rendering_stands_on_a_realistic_ground() {
+    use pixelflop::cad::looks::CadAsk;
+    use pixelflop::cad::studio::{RenderAsk, Ride};
+    use pixelflop::dialogs::Dialog;
+    use pixelflop::more::Ask;
+    use pixelflop_cad::scene::Place;
+    fn ask(h: &mut H) -> &mut RenderAsk {
+        match &mut h.state_mut().dialog {
+            Some(Dialog::Ask(Ask::Cad(CadAsk::Render(r)))) => r,
+            _ => panic!("Fenster fehlt"),
+        }
+    }
+    let wait = |h: &mut H, name: &str| {
+        for _ in 0..300 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        shot(h, name);
+    };
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let dir = std::env::temp_dir().join(format!("pixelflop-kulisse-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    h.state_mut().cad_run(CadCmd::Render);
+    h.run_steps(3);
+    h.get_by_label("Umgebung").click();
+    h.run_steps(3);
+    ask(&mut h).shot.transparent = true;
+    h.run_steps(2);
+    for (from, to, place) in [("Farbe oder Umgebung", "Tisch im Raum", Place::Table), ("Tisch im Raum", "Wiese", Place::Meadow)] {
+        h.get_by_value(from).click();
+        h.run_steps(3);
+        h.get_by_label(to).click();
+        h.run_steps(3);
+        let s = &ask(&mut h).shot;
+        assert_eq!((s.scene.place, s.transparent), (Some(place), false));
+        wait(&mut h, &format!("kulisse-fenster-{place:?}"));
+    }
+    // Beim Drehteller steht der Himmel still, kreist die Kamera, zieht er vorbei.
+    ask(&mut h).shot.scene.place = Some(Place::Table);
+    let mut shot0 = ask(&mut h).shot.clone();
+    let p = dir.join("a.png");
+    let mut moved = |way| {
+        let a = pixelflop::cad::assembly::FilmAsk { way, lit: true, format: pixelflop_core::io::flat::Format::Png, size: [96, 72], fps: 4, secs: 1.0, rays: 24, ..ask(&mut h).film.clone() };
+        pixelflop::cad::assembly::film_write(model(&h).twin(), &a, &shot0, &p, "").unwrap();
+        let l = pixelflop_core::anim::decode(&std::fs::read(&p).unwrap()).unwrap().layers;
+        assert_eq!(l.len(), 4);
+        let at = |i: usize, x: i32, y: i32| l[i].pixels.get(x, y)[1] as f32;
+        (0..96).flat_map(|x| (0..8).map(move |y| (x, y))).map(|(x, y)| (at(0, x, y) - at(1, x, y)).abs()).sum::<f32>() / 768.0
+    };
+    let (still, round) = (moved(Ride::Turn), moved(Ride::Orbit));
+    assert!(round > still * 3.0, "{still} {round}");
+    ask(&mut h).page = pixelflop::cad::studio::Page::Film;
+    for (way, at) in [(Ride::Turn, 0.0), (Ride::Turn, 0.2), (Ride::Orbit, 0.2), (Ride::Orbit, 0.6)] {
+        (ask(&mut h).film.way, ask(&mut h).at) = (way, at);
+        wait(&mut h, &format!("kulisse-film-{way:?}-{}", (at * 10.0) as i32));
+    }
+    ask(&mut h).page = pixelflop::cad::studio::Page::Around;
+    // Eigenes Foto: Die Ecken des Bildes sind genau das Foto
+    let file = dir.join("foto.png");
+    let mut b = pixelflop_core::buffer::PixelBuf::new(64, 48);
+    for y in 0..48 {
+        for x in 0..64 {
+            b.set(x, y, if y < 24 { [120, 170, 220, 255] } else { [90, 80, 70, 255] });
+        }
+    }
+    std::fs::write(&file, pixelflop_core::io::flat::encode(&b, &Default::default(), &pixelflop_core::io::flat::ExportOptions { format: pixelflop_core::io::flat::Format::Png, ..Default::default() }).unwrap()).unwrap();
+    ask(&mut h).shot.scene.place = None;
+    ask(&mut h).shot.scene.photo = Some(file);
+    wait(&mut h, "kulisse-fenster-foto");
+    assert!(ask(&mut h).shot.scene.image.is_some());
+    shot0 = pixelflop_cad::trace::Shot { w: 64, h: 48, rays: 4, ..ask(&mut h).shot.clone() };
+    key(&mut h, Key::Escape);
+    let n = h.state().docs.len();
+    h.state_mut().cad_ask_done(CadAsk::Render(Box::new(RenderAsk::new(shot0))));
+    calm(&mut h);
+    let px = h.state().docs[n].doc.layers[0].pixels.get(1, 1);
+    assert_eq!(px, [120, 170, 220, 255]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2532,4 +2728,59 @@ fn tools_are_arranged_by_dragging() {
     h.get_by_role_and_label(button, "Ganze Leiste zurücksetzen").click();
     h.run_steps(4);
     assert!(h.state().set.ribbon.is_empty() && place(&h, "Extrudieren", false).is_none());
+}
+#[test]
+fn bolts_are_suggested_and_inserted() {
+    use serde_json::json;
+    let mut h = scene(json!([
+        boxed([0.0; 3], [80.0, 50.0, 6.0]),
+        {"type": "hole", "spots": {"on": {"plane": {"face": {"at": [0, 0, 6]}}, "at": [[-25, 0], [25, 0]]}}, "d": 5.5},
+        boxed([0.0, 0.0, 6.0], [80.0, 50.0, 8.0]),
+        {"type": "hole", "spots": {"on": {"plane": {"face": {"at": [0, 0, 14]}}, "at": [[-25, 0], [25, 0]]}}, "d": 5.5},
+    ]));
+    h.state_mut().cad_run(CadCmd::Bolts);
+    calm(&mut h);
+    let Some(pixelflop::dialogs::Dialog::Ask(pixelflop::more::Ask::Cad(pixelflop::cad::looks::CadAsk::Bolts(a)))) = &h.state().dialog else { panic!("Vorschläge fehlen: {:?}, {} Körper", h.state().toasts.iter().map(|t| &t.text).collect::<Vec<_>>(), model(&h).world.state.bodies.len()) };
+    assert_eq!(a.list.len(), 2);
+    assert!(a.list.iter().all(|x| x.2 && x.1.as_ref().is_some_and(|b| b.size == "M5")));
+    shot(&mut h, "schrauben-vorschlag");
+    let n = model(&h).design.model.steps.len();
+    h.get_by_label("Einsetzen").click();
+    calm(&mut h);
+    let d = model(&h);
+    // Zwei Scheiben, Schraube und Mutter, je ein Schritt für beide Stellen.
+    assert_eq!((d.design.model.steps.len(), d.design.state().bodies.len()), (n + 4, 2 + 8));
+    assert!(d.design.model.steps.iter().all(|s| d.design.error(s.id).is_none()));
+    shot(&mut h, "schrauben-fertig");
+}
+#[test]
+fn joint_sweep_reports_and_limits() {
+    let mut h = hinge();
+    h.state_mut().cad_run(CadCmd::Joint);
+    calm(&mut h);
+    let Mode::Join(j) = &mut h.state_mut().mm().unwrap().mode else { panic!("Gelenk") };
+    j.keep = false;
+    click(&mut h, [-12.0 + 5.2, 50.0, 6.0]);
+    click(&mut h, [-30.0, 0.0, 16.0]);
+    calm(&mut h);
+    let id = model(&h).design.model.asm.joints[0].id;
+    // Ein Pfosten auf der Platte steht der Tür im Weg.
+    let d = h.state_mut().mm().unwrap();
+    d.design.add("Pfosten", Kind::Primitive { shape: pixelflop_cad::make::Prim::Box, on: Default::default(), at: [(-20.0).into(), 40.0.into(), 0.0.into()], size: [8.0.into(), 8.0.into(), 60.0.into()], turn: 0.0.into(), op: Default::default(), targets: vec![] }).unwrap();
+    d.touch();
+    h.state_mut().cad.air = 1.0;
+    h.state_mut().cad_run(CadCmd::SweepJoint);
+    calm(&mut h);
+    let s = model(&h).swept(id).expect("Ergebnis").list[0].clone();
+    let (near, hit) = (s.near[1].or(s.near[0]).unwrap(), s.hit[1].or(s.hit[0]).unwrap());
+    assert!(near.gap > 0.5 && near.at.abs() < hit.at.abs(), "{s:?}");
+    h.state_mut().mm().unwrap().go_meet(id, 0, hit);
+    calm(&mut h);
+    let d = model(&h);
+    assert!((d.world.pose.values[&id][0] - hit.at).abs() < 1e-3 && d.mark.is_some() && d.swept(id).is_some());
+    shot(&mut h, "gelenk-fahrt");
+    let f = s.free(true);
+    h.state_mut().mm().unwrap().limit_joint(id, &[(0, f)]);
+    let r = model(&h).design.model.asm.joint(id).unwrap().range(0, &Default::default());
+    assert!(r[0].unwrap() >= f[0] && r[1].unwrap() <= f[1]);
 }

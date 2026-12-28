@@ -301,6 +301,24 @@ Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohn
 | Ziehen im Zeichenpanel | Ringe zum Drehen von Körpern, zwei Pfeile bei der Extrusion mit zwei Seiten |
 | Bedienung | Links drehen, rechts verschieben, Mausrad zoomt, Auswahlrahmen mit Cmd oder Strg; schlankes Menü, alle Werkzeuge in den Reitern |
 
+### Seit 0.3.4: Vorher/Nachher und Rendern wie im Fotostudio
+
+| Bereich | Umfang |
+|---|---|
+| Vorher/Nachher in „Fotos“ | Bearbeitet, Original oder geteiltes Bild mit verschiebbarer Linie; Tasten B und T |
+| Fotos in der Bildbearbeitung | Übergabe samt Entwicklung, Speichern legt `<Name>_changed_copy` neben das Original, Ebenen bleiben erhalten, beide bilden einen Stapel |
+| Bereiche in der Fotoentwicklung | Verlauf, Kreis und Pinsel mit eigenen Reglern, Rand an Kanten im Motiv, Anzeige in Rot; einzeln oder gemeinsam auf viele Fotos übertragbar |
+| Kamera beim Rendern | Brennweite, Schärfentiefe mit Klick in die Vorschau, Kameras im Modell merken |
+| Licht beim Rendern | Flächenlicht, Punktlicht und Strahler; eigenes Rundumbild als HDR, EXR, JPG oder PNG, drehbar |
+| Gerenderter Film | Objekt dreht sich, Kamera kreist um das feststehende Objekt, Kamerafahrt und Bewegungsstudie als GIF, WebP, PNG oder Video, mit Fortschritt und Abbrechen |
+| Hintergrund beim Rendern | Wiese, Betonboden, Holzbretter, Tisch im Raum, Marmorplatte oder eigenes Foto; getrennt vom Licht, mit Schatten, Maßstab, Drehung und Unschärfe der Ferne; für Bild und Film |
+| Schraubenverbindungen | übereinander liegende Löcher finden, Schraube, Scheiben und Mutter in passender Größe vorschlagen und einsetzen |
+| Gelenk durchfahren | erste Berührung und unterschrittenen Mindestabstand melden, Stelle zeigen, freien Bereich als Grenzen übernehmen |
+| Auswahlpinsel | Auswahl aufmalen mit weicher Kante und sichtbarer Farbfläche |
+| Einstellungsebenen | dazu Klarheit, Dunst entfernen, Lichter und Tiefen, Körnung |
+| Kurvenstift | Punkte setzen, die Linie rundet sich von selbst; Ecken mit Alt oder Doppelklick |
+| Pipette | mit Lupe; „Vom Bildschirm“ nimmt Farben außerhalb des Fensters auf |
+
 ### Seit 0.2.4: MCP über das Netzwerk
 
 Unter Einstellungen › KI lässt sich der Zugang für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine einschalten.

@@ -10,7 +10,7 @@ use pixelflop::commands::Cmd;
 use pixelflop::dialogs::Dialog;
 use pixelflop::more::{Ask, Extra};
 use pixelflop::photos::ask::PicsAsk;
-use pixelflop::photos::{Place, View};
+use pixelflop::photos::{Half, Place, View};
 use pixelflop::settings::Settings;
 use pixelflop::theme::Theme;
 use pixelflop_core::buffer::PixelBuf;
@@ -54,7 +54,7 @@ fn settle(h: &mut H) {
         assert!(start.elapsed().as_secs() < 120, "Fotos hängen");
         h.step();
         let a = h.state();
-        calm = if a.busy.is_empty() && !a.pics.waiting() { calm + 1 } else { 0 };
+        calm = if a.busy.is_empty() && !(a.pics.on && a.pics.waiting()) { calm + 1 } else { 0 };
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -238,7 +238,7 @@ fn many_photos_are_developed_together() {
     h.state_mut().photo_folder(d.clone());
     settle(&mut h);
     let names = ["DSC_0107.jpg", "DSC_0108.jpg", "DSC_0109.jpg", "DSC_0110.jpg"];
-    let dev = |n: &str| shelf::side(&d.join(n)).and_then(|s| s.develop).unwrap_or(vec![0.0; photo::COUNT]);
+    let dev = |n: &str| shelf::side(&d.join(n)).and_then(|s| s.develop).map_or(vec![0.0; photo::COUNT], |r| r.v);
     pick(&mut h, &names);
     h.state_mut().set.photo.thumb = 150.0;
     h.get_by_label("4 Fotos gemeinsam einstellen");
@@ -312,9 +312,9 @@ fn develop_transfers_and_opens() {
     shot(&mut h, "fotos-uebertragen");
     h.get_by_label("Übertragen").click();
     settle(&mut h);
-    let raw = shelf::side(&d.join("RAW_1.dng")).unwrap().develop.unwrap();
+    let raw = shelf::side(&d.join("RAW_1.dng")).unwrap().develop.unwrap().v;
     assert_eq!((raw[2], raw[4]), (v[2], v[4]));
-    let j = shelf::side(&d.join("DSC_0109.jpg")).unwrap().develop.unwrap();
+    let j = shelf::side(&d.join("DSC_0109.jpg")).unwrap().develop.unwrap().v;
     assert_eq!((j[0], j[2], j[10]), (0.0, v[2], 0.0));
     key(&mut h, Key::Z, Modifiers::COMMAND);
     settle(&mut h);
@@ -411,4 +411,300 @@ fn heic_photos_show_up_and_develop() {
     let f = h.state().pics.all[0].facts.clone().expect("gelesen");
     assert_eq!(f.info.shot.as_ref().map(|s| s.iso), Some(640));
     assert_eq!((f.w, f.h), (land(4, 1.0, 0.0).w, land(4, 1.0, 0.0).h));
+}
+
+#[test]
+fn before_and_after_can_be_switched_and_split() {
+    let d = folder("before");
+    let mut h = app(Theme::Dark);
+    h.state_mut().photo_folder(d.clone());
+    settle(&mut h);
+    pick(&mut h, &["DSC_0107.jpg"]);
+    key(&mut h, Key::T, Modifiers::NONE);
+    assert!(h.state().pics.half == Half::After, "ohne Bearbeitung gibt es kein Vorher");
+    let mut v = vec![0.0; photo::COUNT];
+    (v[0], v[2], v[4], v[5], v[10]) = (45.0, 0.6, -40.0, 45.0, 60.0);
+    h.state_mut().photo_develop(vec![d.join("DSC_0107.jpg")], v, (0..photo::COUNT).collect());
+    settle(&mut h);
+    shot(&mut h, "fotos-nachher");
+    key(&mut h, Key::B, Modifiers::NONE);
+    settle(&mut h);
+    assert!(h.state().pics.half == Half::Before);
+    shot(&mut h, "fotos-vorher");
+    key(&mut h, Key::B, Modifiers::NONE);
+    assert!(h.state().pics.half == Half::After);
+    h.get_by_label("Geteilt").click();
+    settle(&mut h);
+    assert!(h.state().pics.half == Half::Split);
+    // Die Linie folgt der Maus, auch im vergrößerten Bild.
+    let drag = |h: &mut H, by: f32| {
+        let a = h.get_by_label("Trennlinie zwischen Original und Bearbeitet").rect().center();
+        for (p, down) in [(a, true), (a + vec2(by / 2.0, 0.0), true), (a + vec2(by, 0.0), false)] {
+            h.event(Event::PointerMoved(p));
+            h.run_steps(2);
+            if p == a || !down {
+                h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+                h.run_steps(2);
+            }
+        }
+    };
+    drag(&mut h, 150.0);
+    let s = h.state().pics.split;
+    assert!(s > 0.6 && s < 0.9, "{s}");
+    settle(&mut h);
+    shot(&mut h, "fotos-geteilt");
+    h.state_mut().run(Cmd::ZoomIn);
+    h.state_mut().run(Cmd::ZoomIn);
+    settle(&mut h);
+    drag(&mut h, -300.0);
+    assert!(h.state().pics.split < s - 0.2 && h.state().pics.pan == Vec2::ZERO, "die Linie verschiebt nicht das Bild");
+    shot(&mut h, "fotos-geteilt-zoom");
+    // Die Teilung bleibt beim Blättern, „Original“ nicht.
+    h.state_mut().pics.half = Half::Before;
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    settle(&mut h);
+    assert!(h.state().pics.half == Half::After);
+}
+
+#[test]
+fn photos_go_to_the_editor_and_come_back() {
+    let d = folder("round");
+    let src = d.join("DSC_0107.jpg");
+    let before = std::fs::read(&src).unwrap();
+    let mut h = app(Theme::Dark);
+    h.state_mut().photo_folder(d.clone());
+    settle(&mut h);
+    let count = h.state().pics.shown.len();
+    h.state_mut().photo_mark(std::slice::from_ref(&src), |s| {
+        (s.info.rating, s.label, s.info.keywords) = (4, 3, vec!["Küste".into()]);
+        let mut v = vec![0.0; photo::COUNT];
+        v[0] = 40.0;
+        s.develop = Some(v.into());
+    });
+    pick(&mut h, &["DSC_0107.jpg"]);
+    settle(&mut h);
+    shot(&mut h, "fotos-knopf");
+    h.get_by_label("Im Bildeditor bearbeiten").click();
+    settle(&mut h);
+    let a = h.state_mut();
+    assert!(!a.pics.on && !a.d().unwrap().dirty());
+    let edit = |a: &mut App| {
+        let r = a.d().unwrap().doc.rect();
+        a.edit("Ebene", |d, _| {
+            let mut b = PixelBuf::new(r.w() as u32 / 3, r.h() as u32 / 3);
+            for y in 0..b.h as i32 {
+                for x in 0..b.w as i32 {
+                    b.set(x, y, [230, 40, 40, 255]);
+                }
+            }
+            let l = pixelflop_core::document::Layer::raster("Rot", b, 40, 40);
+            d.active = l.id;
+            d.layers.push(l);
+            true
+        })
+    };
+    assert!(edit(a));
+    settle(&mut h);
+    shot(&mut h, "editor-zurueck");
+    h.get_by_label("Speichern und zurück zu Fotos").click();
+    settle(&mut h);
+    let copy = d.join("DSC_0107_changed_copy.jpg");
+    assert!(copy.is_file() && shelf::layers(&copy).is_file());
+    assert_eq!(std::fs::read(&src).unwrap(), before, "Original unverändert");
+    let a = h.state();
+    assert!(a.pics.on && a.pics.view == View::Single && a.pics.cur.as_ref() == Some(&copy));
+    let m = a.pics.photo(&copy).unwrap().marks();
+    assert_eq!((m.info.rating, m.label, m.info.keywords.clone(), m.develop.is_none()), (4, 3, vec!["Küste".to_string()], true));
+    assert!(m.info.shot.is_some(), "Aufnahmedaten bleiben");
+    assert_eq!(a.pics.shown.len(), count, "Original und Fassung liegen als ein Stapel");
+    assert_eq!(a.pics.stack(&src), [src.clone(), copy.clone()]);
+    key(&mut h, Key::T, Modifiers::NONE);
+    settle(&mut h);
+    shot(&mut h, "fotos-fassung-geteilt");
+    key(&mut h, Key::G, Modifiers::NONE);
+    settle(&mut h);
+    shot(&mut h, "fotos-gestapelt");
+    h.get_by_label("Stapel DSC_0107.jpg").click();
+    settle(&mut h);
+    assert_eq!(h.state().pics.shown.len(), count + 1);
+    shot(&mut h, "fotos-aufgeklappt");
+
+    // Die Fassung öffnet sich wieder mit Ebenen; Speichern erneuert sie, statt eine zweite anzulegen.
+    while h.state().docs.iter().any(|_| true) {
+        h.state_mut().drop_doc(0);
+    }
+    h.state_mut().photo_edit(vec![copy.clone()]);
+    settle(&mut h);
+    assert_eq!(h.state().d().unwrap().doc.layers.len(), 2);
+    assert!(edit(h.state_mut()));
+    h.state_mut().run(Cmd::Save);
+    settle(&mut h);
+    assert!(!h.state().pics.on && !h.state().d().unwrap().dirty());
+    assert!(!d.join("DSC_0107_changed_copy-2.jpg").exists());
+    assert_eq!(pixelflop_core::io::open(&shelf::layers(&copy)).unwrap().doc.layers.len(), 3);
+    // Vom Original aus neu begonnen, bleibt die erste Fassung bestehen.
+    h.state_mut().photo_edit(vec![src.clone()]);
+    settle(&mut h);
+    assert!(edit(h.state_mut()));
+    h.state_mut().run(Cmd::Save);
+    settle(&mut h);
+    assert!(d.join("DSC_0107_changed_copy-2.jpg").is_file());
+    // Ohne Änderung führt der Knopf nur zurück.
+    h.state_mut().photo_edit(vec![d.join("DSC_0108.jpg")]);
+    settle(&mut h);
+    h.state_mut().run(Cmd::X(Extra::PicsBack));
+    settle(&mut h);
+    assert!(h.state().pics.on && !d.join("DSC_0108_changed_copy.jpg").exists());
+    // Umbenennen nimmt Fassungen und Ebenen mit.
+    let to = d.join("Bucht.jpg");
+    let photos: Vec<_> = vec![h.state().pics.photo(&src).unwrap().clone()];
+    let plan = shelf::plan(&photos.iter().collect::<Vec<_>>(), &shelf::Pattern { text: "Bucht".into(), ..Default::default() });
+    h.state_mut().photo_rename(plan);
+    settle(&mut h);
+    assert!(to.is_file() && d.join("Bucht_changed_copy.jpg").is_file() && d.join("Bucht_changed_copy-2.pixelflop").is_file());
+    assert_eq!(h.state().pics.stack(&to).len(), 3);
+}
+
+#[test]
+fn areas_are_drawn_adjusted_and_transferred() {
+    use pixelflop_core::area::{Form, Recipe};
+    let d = folder("areas");
+    std::fs::write(d.join("RAW_1.dng"), dng::dng(600, 400, 1, |x, y| [0.1 + x as f32 / 1500.0, 0.25, 0.1 + y as f32 / 1200.0])).unwrap();
+    let src = d.join("DSC_0107.jpg");
+    let before = std::fs::read(&src).unwrap();
+    let mut h = app(Theme::Dark);
+    h.set_size(vec2(1440.0, 1500.0));
+    h.state_mut().photo_folder(d.clone());
+    settle(&mut h);
+    let recipe = |n: &str| shelf::side(&d.join(n)).and_then(|s| s.develop).unwrap_or_default();
+    fn at(h: &H, x: f32, y: f32) -> Pos2 {
+        let r = h.state().pics.local.place;
+        r.min + vec2(x, y) * r.size()
+    }
+    let pull = |h: &mut H, path: &[Pos2]| {
+        let press = |h: &mut H, p: Pos2, down: bool| {
+            h.event(Event::PointerMoved(p));
+            h.step();
+            h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+            h.step();
+        };
+        press(h, path[0], true);
+        for p in path {
+            h.event(Event::PointerMoved(*p));
+            h.step();
+        }
+        settle(h);
+        press(h, path[path.len() - 1], false);
+        settle(h);
+    };
+    let turn = |h: &mut H, name: &str, by: f32| {
+        let s = h.get_by_label(name).rect().center() + vec2(0.0, 20.0);
+        let c = Pos2::new(h.get_by_label("Neuer Bereich: Kreis").rect().center().x, s.y);
+        pull(h, &[c, c + vec2(by, 0.0)]);
+    };
+    // Verlauf aus der Übersicht heraus: Das Werkzeug öffnet das Einzelbild.
+    pick(&mut h, &["DSC_0107.jpg"]);
+    settle(&mut h);
+    h.get_by_label("Neuer Bereich: Verlauf").click();
+    settle(&mut h);
+    assert!(h.state().pics.view == View::Single);
+    let (a, b) = (at(&h, 0.5, 0.05), at(&h, 0.5, 0.5));
+    pull(&mut h, &[a, b]);
+    shot(&mut h, "bereich-verlauf-neu");
+    let r = recipe("DSC_0107.jpg");
+    let Form::Line { from, to } = r.areas[0].form else { panic!() };
+    assert!((from[1] - 0.05).abs() < 0.01 && (to[1] - 0.5).abs() < 0.01 && h.state().pics.local.sel == Some(r.areas[0].id));
+    turn(&mut h, "Belichtung", -35.0);
+    turn(&mut h, "Temperatur", -30.0);
+    let r = recipe("DSC_0107.jpg");
+    assert!(r.areas[0].v[photo::EXPOSURE] < -0.5 && r.areas[0].v[0] < -10.0 && r.v.iter().all(|v| *v == 0.0), "{r:?}");
+    shot(&mut h, "bereich-verlauf");
+    // Der Griff verschiebt das Ende, der mittlere den ganzen Verlauf.
+    let (a, b) = (at(&h, 0.5, 0.5), at(&h, 0.5, 0.6));
+    pull(&mut h, &[a, b]);
+    let Form::Line { from, to } = recipe("DSC_0107.jpg").areas[0].form else { panic!() };
+    assert!((from[1] - 0.05).abs() < 0.01 && (to[1] - 0.6).abs() < 0.01);
+    // Kreis
+    h.get_by_label("Neuer Bereich: Kreis").click();
+    h.run_steps(2);
+    let (a, b) = (at(&h, 0.6, 0.65), at(&h, 0.8, 0.85));
+    pull(&mut h, &[a, b]);
+    turn(&mut h, "Belichtung", 35.0);
+    turn(&mut h, "Sättigung", 40.0);
+    shot(&mut h, "bereich-kreis");
+    // Pinsel: Auftragen, dann im selben Bereich radieren
+    h.get_by_label("Neuer Bereich: Pinsel").click();
+    h.run_steps(2);
+    let path: Vec<Pos2> = (0..30).map(|i| at(&h, 0.08 + i as f32 * 0.012, 0.8 + (i as f32 * 0.4).sin() * 0.05)).collect();
+    pull(&mut h, &path);
+    shot(&mut h, "bereich-pinsel-neu");
+    h.get_by_label("Radieren").click();
+    h.run_steps(2);
+    pull(&mut h, &path[..4]);
+    turn(&mut h, "Belichtung", 40.0);
+    let r = recipe("DSC_0107.jpg");
+    let Form::Brush { strokes } = &r.areas[2].form else { panic!() };
+    assert!(r.areas.len() == 3 && strokes.len() == 2 && strokes[0].at.len() > 10 && strokes[1].erase);
+    shot(&mut h, "bereich-pinsel");
+    key(&mut h, Key::M, Modifiers::NONE);
+    settle(&mut h);
+    shot(&mut h, "bereich-rot");
+    key(&mut h, Key::M, Modifiers::NONE);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    settle(&mut h);
+    assert!(h.state().pics.view == View::Single && h.state().pics.local.sel.is_none());
+    shot(&mut h, "bereich-ganzes");
+    // Klick auf den Punkt wählt den Bereich, Entf löscht ihn, ein Schritt zurück holt ihn wieder.
+    let p = at(&h, 0.6, 0.65);
+    pull(&mut h, &[p]);
+    assert_eq!(h.state().pics.local.sel, Some(r.areas[1].id));
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(recipe("DSC_0107.jpg").areas.len(), 2);
+    h.state_mut().run(Cmd::Undo);
+    settle(&mut h);
+    assert_eq!(recipe("DSC_0107.jpg"), r);
+    // Nur die Bereiche auf andere Fotos übertragen, auch auf eine Kameradatei
+    h.state_mut().run(Cmd::Copy);
+    let mine = Recipe { v: vec![0.0; photo::COUNT], areas: vec![pixelflop_core::area::Area::new(Form::Line { from: [0.0; 2], to: [1.0; 2] })] };
+    h.state_mut().photo_apply(vec![d.join("DSC_0108.jpg")], mine.clone(), false);
+    settle(&mut h);
+    h.state_mut().run(Cmd::X(Extra::PicsGrid));
+    let many = ["DSC_0108.jpg", "DSC_0109.jpg", "RAW_1.dng"];
+    pick(&mut h, &many);
+    h.state_mut().run(Cmd::X(Extra::PicsPaste));
+    let Some(Dialog::Ask(Ask::Pics(PicsAsk::Paste { on, areas, add, .. }))) = &mut h.state_mut().dialog else { panic!() };
+    assert!(*areas);
+    (*on, *add) = ([false; 5], true);
+    h.run_steps(3);
+    shot(&mut h, "bereich-uebertragen");
+    h.get_by_label("Übertragen").click();
+    settle(&mut h);
+    assert_eq!(recipe("DSC_0108.jpg").areas.len(), 4);
+    assert!(recipe("DSC_0109.jpg").areas == r.areas && recipe("RAW_1.dng").areas == r.areas);
+    assert!(recipe("RAW_1.dng").v[11] == 30.0, "Startwerte der Kameradatei bleiben");
+    // Eine spätere Änderung trifft denselben Bereich auf allen markierten Fotos.
+    h.get_by_label("Verlauf 1").click();
+    h.run_steps(3);
+    let old = recipe("DSC_0109.jpg").areas[1].clone();
+    h.state_mut().pics.local.sel = Some(r.areas[1].id);
+    h.run_steps(2);
+    turn(&mut h, "Kontrast", 40.0);
+    let new = recipe("DSC_0109.jpg").areas[1].clone();
+    assert!(new.v[3] > 5.0 && old.v[3] == 0.0);
+    assert!(recipe("RAW_1.dng").areas[1] == new && recipe("DSC_0108.jpg").area(new.id) == Some(&new) && recipe("DSC_0107.jpg") == r);
+    shot(&mut h, "bereich-viele");
+    // Ausgabe und Bildbearbeitung sehen die Bereiche ebenfalls.
+    let side = shelf::side(&src);
+    let (px, ..) = shelf::finished(&src, side.as_ref()).unwrap();
+    let plain = shelf::finished(&src, None).unwrap().0;
+    let (w, t) = (px.w as i32, px.h as i32);
+    assert!(px.get(w / 2, 5)[0] + 20 < plain.get(w / 2, 5)[0]);
+    assert!(px.get(w * 6 / 10, t * 65 / 100)[1] > plain.get(w * 6 / 10, t * 65 / 100)[1] + 10);
+    assert_eq!(px.get(w - 3, t - 3), plain.get(w - 3, t - 3));
+    pick(&mut h, &["RAW_1.dng"]);
+    h.state_mut().run(Cmd::X(Extra::PicsEdit));
+    settle(&mut h);
+    assert_eq!(h.state().d().unwrap().raw.as_ref().unwrap().areas.len(), 3);
+    shot(&mut h, "bereich-editor");
+    assert_eq!(std::fs::read(&src).unwrap(), before, "Original unverändert");
 }

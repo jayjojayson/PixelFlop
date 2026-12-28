@@ -95,6 +95,7 @@ fn texts() -> Texts {
     pixelflop_cad::asm::Way::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     pixelflop_cad::skin::Grain::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     add(pixelflop_cad::skin::Grain::Image(0).name(true), pixelflop_cad::skin::Grain::Image(0).name(false));
+    pixelflop_cad::scene::Place::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     pixelflop_cad::trace::Env::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     pixelflop_core::figures::all().iter().for_each(|x| add(x.de, x.en));
     pixelflop_cad::model::Kind::NAMES.iter().for_each(|x| add(x.1, x.2));

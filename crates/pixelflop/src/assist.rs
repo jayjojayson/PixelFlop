@@ -51,6 +51,7 @@ impl Assist {
     fn event(&mut self, ctx: &Context, e: Event) {
         match e {
             Event::Text(s) => self.lines.push(Line::Model(s)),
+            Event::Note(s) => self.lines.push(Line::Note(s)),
             Event::Tool { name, args } => self.lines.push(Line::Tool { name, args, ok: None, why: String::new() }),
             Event::Done { ok, text, image } => {
                 if let Some(Line::Tool { ok: o, why, .. }) = self.lines.iter_mut().rev().find(|l| matches!(l, Line::Tool { ok: None, .. })) {
@@ -75,6 +76,10 @@ impl Assist {
 /// Befehle der Kommandozeile, die auch im Programm gehen.
 const OUTER: [&str; 4] = ["convert", "info", "actions", "run"];
 
+/// Gelingt dasselbe Werkzeug noch vor der nächsten Nachricht?
+fn mended(rest: &[Line], tool: &str) -> bool {
+    rest.iter().take_while(|l| !matches!(l, Line::Me(_))).any(|l| matches!(l, Line::Tool { name, ok: Some(true), .. } if name == tool))
+}
 impl App {
     pub fn open_assist(&mut self, tab: usize) {
         let same = self.help.open && self.help.tab == tab;
@@ -182,7 +187,7 @@ impl App {
             Err(e) => self.help.lines.push(Line::Error(e)),
             Ok((name, args)) => self.assist_run(move |p, stop| {
                 let r = p.call(&name, args, false, stop)?;
-                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "save_animation" | "render_model" | "describe_drawing" | "view_drawing" | "cut_list" | "flat_pattern" | "nest_parts" | "mill_part" | "slice_model" | "laser_cut" | "analyze_part");
+                let quiet = !matches!(name.as_str(), "list_images" | "describe_image" | "list_options" | "save_image" | "list_models" | "describe_model" | "check_model" | "save_model" | "parts_list" | "sweep_joint" | "bolt_holes" | "save_animation" | "render_model" | "describe_drawing" | "view_drawing" | "cut_list" | "flat_pattern" | "nest_parts" | "mill_part" | "slice_model" | "laser_cut" | "analyze_part");
                 p.post(move |a| match r {
                     Out::Image(b) => {
                         let c = a.ctx.clone();
@@ -369,7 +374,7 @@ impl App {
                     hint(ui, &format!("{} {}.", t("Deine Nachrichten und, falls erlaubt, Ansichten des Bildes gehen an", "Your messages and, if allowed, views of the image are sent to"), self.set.ai.provider.name()));
                 }
             }
-            for l in &self.help.lines {
+            for (i, l) in self.help.lines.iter().enumerate() {
                 match l {
                     Line::Me(s) => {
                         Frame::new().fill(k.soft).corner_radius(k.rad(0.8)).inner_margin(Margin::symmetric(9, 6)).show(ui, |ui| ui.add(Label::new(s).wrap().selectable(true)));
@@ -382,11 +387,13 @@ impl App {
                         let (mark, c) = match ok {
                             None => ("…", k.muted),
                             Some(true) => ("•", k.accent2),
+                            // Ein Fehlversuch, den das Modell danach selbst verbessert hat, ist kein Fehler mehr.
+                            Some(false) if mended(&self.help.lines[i + 1..], name) => ("↻", k.muted),
                             Some(false) => ("!", k.danger),
                         };
                         let r = ui.add(Label::new(RichText::new(format!("{mark} {name}  {args}")).size(11.0).color(c)).truncate());
                         if !why.is_empty() {
-                            r.on_hover_text(why);
+                            r.on_hover_text(if mark == "↻" { format!("{}\n{why}", t("Dieser Versuch passte nicht, das Modell hat ihn selbst verbessert:", "This attempt did not fit, the model corrected it itself:")) } else { why.clone() });
                         }
                     }
                     Line::Picture(x) => {

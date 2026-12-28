@@ -32,6 +32,91 @@ pub struct SubPath {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<BoolOp>,
 }
+impl SubPath {
+    /// Rundet die Linie um Punkt `i` herum. Runde Punkte bekommen die Tangente des Kreises durch sich und ihre Nachbarn,
+    /// so werden Punkte auf einem Kreis auch wieder einer. Punkte ohne `smooth` bleiben Ecken.
+    pub fn round_at(&mut self, smooth: &[bool], i: usize) {
+        let n = self.anchors.len();
+        if i >= n || smooth.len() != n {
+            return;
+        }
+        let ring = self.closed && n > 2;
+        let near = |d: isize| {
+            let k = i as isize + d;
+            if ring { Some(k.rem_euclid(n as isize) as usize) } else { usize::try_from(k).ok().filter(|k| *k < n) }
+        };
+        for k in [-1, 0, 1].into_iter().filter_map(near).filter(|k| ring || (*k > 0 && k + 1 < n)) {
+            let (a, p, b) = (self.anchors[(k + n - 1) % n].p, self.anchors[k].p, self.anchors[(k + 1) % n].p);
+            self.anchors[k] = if smooth[k] { bend(a, p, b) } else { Anchor::corner(p) };
+        }
+        if ring {
+            return;
+        }
+        // Die Enden setzen den Bogen ihres Nachbarn spiegelbildlich fort.
+        for (k, m) in [(0, 1), (n - 1, n.saturating_sub(2))] {
+            let p = self.anchors[k].p;
+            self.anchors[k] = Anchor::corner(p);
+            if n < 3 || !smooth[k] || !smooth[m] {
+                continue;
+            }
+            let q = self.anchors[m];
+            let h = if k == 0 { q.hin } else { q.hout };
+            let (t, v) = ([h[0] - q.p[0], h[1] - q.p[1]], [p[0] - q.p[0], p[1] - q.p[1]]);
+            let f = 2.0 * (t[0] * v[0] + t[1] * v[1]) / (v[0] * v[0] + v[1] * v[1]).max(1e-9);
+            let e = [p[0] + t[0] - f * v[0], p[1] + t[1] - f * v[1]];
+            if k == 0 { self.anchors[k].hout = e } else { self.anchors[k].hin = e }
+        }
+    }
+    /// Welche Punkte rund sind. Enden zählen als rund, ihnen sieht man es nicht an.
+    pub fn smooth(&self) -> Vec<bool> {
+        let n = self.anchors.len();
+        self.anchors.iter().enumerate().map(|(i, a)| a.hin != a.p || a.hout != a.p || (!self.closed && (i == 0 || i + 1 == n))).collect()
+    }
+    /// Abschnitt, der `q` am nächsten kommt, mit seinem Abstand.
+    pub fn nearest(&self, q: [f32; 2]) -> Option<(usize, f32)> {
+        let n = self.anchors.len();
+        let segs = if self.closed { n } else { n.saturating_sub(1) };
+        let mut best: Option<(usize, f32)> = None;
+        for i in 0..segs {
+            let (a, b) = (&self.anchors[i], &self.anchors[(i + 1) % n]);
+            let at = |t: f32| {
+                let u = 1.0 - t;
+                [0, 1].map(|c| u * u * u * a.p[c] + 3.0 * u * u * t * a.hout[c] + 3.0 * u * t * t * b.hin[c] + t * t * t * b.p[c])
+            };
+            let mut last = a.p;
+            for j in 1..=32 {
+                let next = at(j as f32 / 32.0);
+                let (v, w) = ([next[0] - last[0], next[1] - last[1]], [q[0] - last[0], q[1] - last[1]]);
+                let t = ((v[0] * w[0] + v[1] * w[1]) / (v[0] * v[0] + v[1] * v[1]).max(1e-9)).clamp(0.0, 1.0);
+                let d = (w[0] - t * v[0]).hypot(w[1] - t * v[1]);
+                if best.is_none_or(|b| d < b.1) {
+                    best = Some((i, d));
+                }
+                last = next;
+            }
+        }
+        best
+    }
+}
+/// Punkt mit Griffen für den Bogen von `a` über `p` nach `b`.
+fn bend(a: [f32; 2], p: [f32; 2], b: [f32; 2]) -> Anchor {
+    let (v, w) = ([p[0] - a[0], p[1] - a[1]], [b[0] - p[0], b[1] - p[1]]);
+    let (l, m) = (v[0].hypot(v[1]), w[0].hypot(w[1]));
+    if l < 1e-3 || m < 1e-3 {
+        return Anchor::corner(p);
+    }
+    let t = [v[0] / l * m + w[0] / m * l, v[1] / l * m + w[1] / m * l];
+    let s = t[0].hypot(t[1]);
+    // Genau zurück: Dort gibt es keine Tangente.
+    if s < 1e-3 * (l + m) {
+        return Anchor::corner(p);
+    }
+    let t = [t[0] / s, t[1] / s];
+    // Grifflänge, mit der ein Kreisbogen über dieser Sehne getroffen wird.
+    let len = |c: [f32; 2], l: f32| 2.0 * l / (3.0 * (1.0 + ((c[0] * t[0] + c[1] * t[1]) / l).max(0.0)));
+    let (x, y) = (len(v, l), len(w, m));
+    Anchor { p, hin: [p[0] - t[0] * x, p[1] - t[1] * x], hout: [p[0] + t[0] * y, p[1] + t[1] * y] }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoolOp {
     #[default]
@@ -430,4 +515,46 @@ pub fn render(s: &ShapeSpec) -> (PixelBuf, i32, i32) {
         }
     }
     (out, r.x0, r.y0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_on_a_circle_round_to_that_circle() {
+        let at = |i: usize| {
+            let a = [0.0f32, 0.9, 1.6, 2.9, 3.6, 5.0][i];
+            [100.0 + 50.0 * a.cos(), 80.0 + 50.0 * a.sin()]
+        };
+        let mut s = SubPath { anchors: (0..6).map(|i| Anchor::corner(at(i))).collect(), closed: true, op: None };
+        (0..6).for_each(|i| s.round_at(&[true; 6], i));
+        for i in 0..120 {
+            let a = i as f32 / 120.0 * std::f32::consts::TAU;
+            let d = s.nearest([100.0 + 50.0 * a.cos(), 80.0 + 50.0 * a.sin()]).unwrap().1;
+            assert!(d < 0.12, "{i}: {d}");
+        }
+        // Offen bleiben die Bögen zwischen den Punkten Kreisbögen.
+        s.closed = false;
+        (0..6).for_each(|i| s.round_at(&[true; 6], i));
+        let d = s.nearest([100.0 + 50.0 * 0.45f32.cos(), 80.0 + 50.0 * 0.45f32.sin()]).unwrap().1;
+        assert!(d < 0.1, "{d}");
+        assert_eq!(s.smooth(), [true; 6]);
+    }
+
+    #[test]
+    fn corners_and_short_paths_stay_straight() {
+        let mut s = SubPath { anchors: [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]].map(Anchor::corner).to_vec(), closed: false, op: None };
+        s.round_at(&[true, false, true], 1);
+        assert!(s.anchors.iter().all(|a| a.hin == a.p && a.hout == a.p));
+        s.anchors.truncate(2);
+        s.round_at(&[true, true], 1);
+        assert!(s.anchors.iter().all(|a| a.hin == a.p && a.hout == a.p));
+        // Doppelte und genau zurücklaufende Punkte haben keine Tangente.
+        s.anchors.push(Anchor::corner([0.0, 0.0]));
+        s.round_at(&[true; 3], 1);
+        assert!(s.anchors.iter().all(|a| a.hin.iter().chain(&a.hout).all(|v| v.is_finite())));
+        s.anchors.clear();
+        s.round_at(&[], 0);
+    }
 }

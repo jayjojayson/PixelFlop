@@ -15,6 +15,7 @@ use crate::theme::tk;
 use crate::widgets::*;
 use eframe::egui::*;
 use pixelflop_core::adjust::Adjustment;
+use pixelflop_core::area::{Area, Recipe};
 use pixelflop_core::blend::BlendMode;
 use pixelflop_core::buffer::{Mask, PixelBuf};
 use pixelflop_core::calc::{self, From, Plane, Source};
@@ -50,6 +51,8 @@ pub struct Raw {
     pub layer: LayerId,
     pub pixels: Arc<PixelBuf>,
     pub values: Vec<f32>,
+    /// Bereiche aus „Fotos“, die bei jeder Entwicklung mitwirken
+    pub areas: Vec<Area>,
 }
 
 /// Ein Filter in der Galerie.
@@ -122,9 +125,9 @@ impl CalcSet {
     }
 }
 
-pub fn develop(d: &mut Document, v: &[f32], raw: &Shared, fg: [u8; 4], bg: [u8; 4]) -> bool {
+pub fn develop(d: &mut Document, v: &[f32], areas: &[Area], raw: &Shared, fg: [u8; 4], bg: [u8; 4]) -> bool {
     let Some(p) = &raw.0 else { return d.filter_active("develop", v, fg, bg) };
-    let mut o = photo::develop(p, v);
+    let mut o = photo::develop_areas(p, v, areas);
     o.set_depth(d.depth.max(8));
     let Some(l) = d.active_mut().filter(|l| l.is_raster() && !l.lock_pixels) else { return false };
     l.pixels = Arc::new(o);
@@ -142,18 +145,18 @@ pub fn open_raw(p: &Path) -> Option<Done> {
     // Eine frühere Entwicklung aus der Begleitdatei gilt weiter.
     let kept = pixelflop_core::shelf::side(&p).and_then(|s| s.develop);
     let r = std::fs::read(&p).map_err(io::Error::from).and_then(|b| io::raw::decode(&b)).and_then(|raw| {
-        let v = kept.unwrap_or_else(|| io::raw::start_values(&raw));
+        let v = kept.unwrap_or_else(|| io::raw::start_values(&raw).into());
         let d = io::raw::document(&raw, &v, &stem(&file_name(&p)))?;
         Ok((raw, v, d))
     });
     Some(Box::new(move |a: &mut App| match r {
-        Ok((raw, values, doc)) => {
+        Ok((raw, Recipe { v: values, areas }, doc)) => {
             let layer = doc.active;
             a.add_doc(doc, file_name(&p), Some(p.clone()), t("Öffnen", "Open"));
             a.set.add_recent(&p);
             a.set.save();
             if let Some(d) = a.dm() {
-                d.raw = Some(Raw { layer, pixels: Arc::new(raw), values });
+                d.raw = Some(Raw { layer, pixels: Arc::new(raw), values, areas });
             }
             if a.dialog.is_none() {
                 a.extra(Extra::Develop);
@@ -167,8 +170,8 @@ pub fn open_raw(p: &Path) -> Option<Done> {
 }
 
 /// Öffnet ein Foto mit seiner Entwicklung aus dem Fotobereich. Ohne Pfad, damit Speichern nie das Original trifft.
-pub fn open_developed(p: &Path, v: Vec<f32>) -> Done {
-    let side = pixelflop_core::meta::Side { develop: Some(v), ..Default::default() };
+pub fn open_developed(p: &Path, r: Recipe, from: crate::photos::Origin) -> Done {
+    let side = pixelflop_core::meta::Side { develop: Some(r), ..Default::default() };
     let r = pixelflop_core::shelf::finished(p, Some(&side));
     let name = file_name(p);
     Box::new(move |a: &mut App| match r {
@@ -176,7 +179,10 @@ pub fn open_developed(p: &Path, v: Vec<f32>) -> Done {
             let depth = px.depth();
             let mut d = Document::from_layers(px.w, px.h, dpi, vec![Layer::raster(stem(&name), px, 0, 0)]);
             (d.depth, d.color) = (depth, color);
-            a.add_doc(d, stem(&name), None, t("Öffnen", "Open"));
+            a.add_doc(d, name, None, t("Öffnen", "Open"));
+            if let Some(d) = a.dm() {
+                (d.photo, d.saved) = (Some(from), Some(d.hist.current().id));
+            }
         }
         Err(e) => a.error(format!("{name}: {}", msg(e.message(de())))),
     })
@@ -243,11 +249,11 @@ impl App {
                     let r = d.raw.as_ref().filter(|r| r.layer == d.doc.active)?;
                     let l = d.doc.active_layer()?;
                     // Nach Beschnitt oder Größenänderung passen die Rohdaten nicht mehr auf die Ebene.
-                    (l.is_raster() && l.rect() == r.pixels.rect() && !l.lock_pixels).then(|| (r.pixels.clone(), r.values.clone()))
+                    (l.is_raster() && l.rect() == r.pixels.rect() && !l.lock_pixels).then(|| (r.pixels.clone(), r.values.clone(), r.areas.clone()))
                 });
                 let op = match raw {
-                    Some((p, v)) => Op::Develop { v, raw: Shared(Some(p)) },
-                    None => Op::Develop { v: vec![0.0; photo::COUNT], raw: Shared(None) },
+                    Some((p, v, areas)) => Op::Develop { v, areas, raw: Shared(Some(p)) },
+                    None => Op::Develop { v: vec![0.0; photo::COUNT], areas: vec![], raw: Shared(None) },
                 };
                 self.open_live(op);
             }
@@ -316,7 +322,7 @@ impl App {
 
     // ---- Vorschaudialoge ----
 
-    pub fn develop_ui(&mut self, ui: &mut Ui, v: &mut [f32], raw: &Shared) -> bool {
+    pub fn develop_ui(&mut self, ui: &mut Ui, v: &mut [f32], areas: usize, raw: &Shared) -> bool {
         let Some(f) = filters::find("develop") else { return false };
         let mut ch = false;
         let mut part = |ui: &mut Ui, title: &str, r: std::ops::Range<usize>, v: &mut [f32]| {
@@ -347,6 +353,9 @@ impl App {
             }
             hint(ui, if raw.0.is_some() { t("Rechnet aus den Rohdaten der Kamera, solange das Bild geöffnet ist.", "Works from the camera's raw data while the image is open.") } else { t("Wirkt auf die aktive Ebene.", "Applies to the active layer.") });
         });
+        if areas > 0 {
+            hint(ui, &t("{} Bereiche aus „Fotos“ wirken mit.", "{} areas from Photos are applied as well.").replace("{}", &areas.to_string()));
+        }
         ch
     }
 

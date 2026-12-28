@@ -314,7 +314,21 @@ fn box_row(src: &[f32], dst: &mut [f32], w: usize, ch: usize, r: usize) {
     for c in 0..ch {
         let at = |i: isize| src[i.clamp(0, w as isize - 1) as usize * ch + c] as f64;
         let mut s: f64 = (-(r as isize)..=r as isize).map(at).sum();
-        for x in 0..w {
+        // In der Mitte liegt alles in der Zeile, dort entfällt die Prüfung am Rand.
+        let (lo, hi) = (r.min(w), w.saturating_sub(r + 1).max(r.min(w)));
+        for x in 0..lo {
+            dst[x * ch + c] = s as f32 * k;
+            s += at(x as isize + r as isize + 1) - at(x as isize - r as isize);
+        }
+        if hi > lo {
+            let new = src[(lo + r + 1) * ch + c..].iter().step_by(ch);
+            let old = src[(lo - r) * ch + c..].iter().step_by(ch);
+            for ((d, n), o) in dst[lo * ch + c..].iter_mut().step_by(ch).zip(new).zip(old).take(hi - lo) {
+                *d = s as f32 * k;
+                s += *n as f64 - *o as f64;
+            }
+        }
+        for x in hi..w {
             dst[x * ch + c] = s as f32 * k;
             s += at(x as isize + r as isize + 1) - at(x as isize - r as isize);
         }
@@ -322,10 +336,15 @@ fn box_row(src: &[f32], dst: &mut [f32], w: usize, ch: usize, r: usize) {
 }
 fn transpose_ch(a: &[f32], w: usize, h: usize, ch: usize) -> Vec<f32> {
     let mut o = vec![0f32; a.len()];
-    o.par_chunks_mut(h * ch).enumerate().for_each(|(x, col)| {
+    // Immer mehrere Spalten zugleich, sonst lädt jeder Bildpunkt eine neue Zeile in den Zwischenspeicher.
+    const BLOCK: usize = 16;
+    o.par_chunks_mut(h * ch * BLOCK).enumerate().for_each(|(i, cols)| {
+        let x = i * BLOCK;
         for y in 0..h {
-            let s = (y * w + x) * ch;
-            col[y * ch..y * ch + ch].copy_from_slice(&a[s..s + ch]);
+            for (j, col) in cols.chunks_exact_mut(h * ch).enumerate() {
+                let s = (y * w + x + j) * ch;
+                col[y * ch..y * ch + ch].copy_from_slice(&a[s..s + ch]);
+            }
         }
     });
     o

@@ -40,6 +40,8 @@ pub fn with_ext(p: PathBuf, ext: &str) -> PathBuf {
 pub struct Backup {
     pub title: String,
     pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub photo: Option<crate::photos::Origin>,
     #[serde(skip)]
     pub file: PathBuf,
 }
@@ -96,7 +98,7 @@ fn orphans() -> (Vec<Backup>, Vec<PathBuf>) {
         for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
             if ["pixelflop", pixelflop_cad::io::EXT].contains(&io::extension(&f).as_str()) {
                 let info = std::fs::read(f.with_extension("json")).ok().and_then(|b| serde_json::from_slice::<Backup>(&b).ok());
-                let mut b = info.unwrap_or(Backup { title: file_name(&f), path: None, file: PathBuf::new() });
+                let mut b = info.unwrap_or(Backup { title: file_name(&f), path: None, photo: None, file: PathBuf::new() });
                 b.file = f;
                 v.push(b);
             }
@@ -286,6 +288,7 @@ impl App {
         let steps = self.set.history_steps;
         let mut d = Doc::new(doc, title, path, first, steps);
         d.comp = self.compositor();
+        d.photo = d.path.as_ref().and_then(|p| self.pics.handed(p));
         self.docs.push(d);
         self.cur = self.docs.len() - 1;
         self.act = crate::canvas::Act::None;
@@ -300,6 +303,9 @@ impl App {
         self.finish_modes();
         if !save_as {
             if let Some(ok) = self.smart_store(i) {
+                return ok;
+            }
+            if let Some(ok) = self.photo_store(i) {
                 return ok;
             }
         }
@@ -325,7 +331,7 @@ impl App {
                 d.saved = Some(d.hist.current().id);
                 d.title = file_name(&path);
                 d.path = Some(path.clone());
-                d.parent = None;
+                (d.parent, d.photo) = (None, None);
                 let uid = d.uid;
                 self.session.forget(uid);
                 self.set.add_recent(&path);
@@ -463,13 +469,13 @@ impl App {
         }
         for d in self.cad.docs.iter().filter(|d| d.dirty()) {
             if let Some([file, info]) = self.session.files3d(d.uid) {
-                let b = Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() };
+                let b = Backup { title: d.title.clone(), path: d.path.clone(), photo: None, file: PathBuf::new() };
                 let _ = crate::cad::backup(&d.to_save(), &d.past, &b, &file, &info);
             }
         }
         for d in self.docs.iter().filter(|d| d.dirty()) {
             if let Some([file, info]) = self.session.files(d.uid) {
-                let b = Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() };
+                let b = Backup { title: d.title.clone(), path: d.path.clone(), photo: d.photo.clone(), file: PathBuf::new() };
                 let _ = project::encode(&d.doc).and_then(|x| write_atomic(&file, &x)).and_then(|()| write_atomic(&info, &serde_json::to_vec(&b).unwrap_or_default()));
             }
         }
@@ -591,6 +597,7 @@ impl App {
                         // Gilt als ungesichert, bis der Nutzer selbst speichert.
                         d.saved = Some(u64::MAX);
                         d.autosaved = u64::MAX;
+                        d.photo = b.photo.or(d.photo.take());
                     }
                 }
                 Err(_) => failed += 1,
@@ -622,7 +629,7 @@ impl App {
         }
         self.last_autosave = now;
         self.ctx.request_repaint_after_secs(every as f32 + 1.0);
-        let due: Vec<_> = self.docs.iter().filter(|d| d.dirty() && d.autosaved != d.hist.current().id).map(|d| (d.uid, d.hist.current().id, d.hist.now().clone(), d.title.clone(), d.path.clone())).collect();
+        let due: Vec<_> = self.docs.iter().filter(|d| d.dirty() && d.autosaved != d.hist.current().id).map(|d| (d.uid, d.hist.current().id, d.hist.now().clone(), d.title.clone(), d.path.clone(), d.photo.clone())).collect();
         if due.is_empty() && !self.cad.docs.iter().any(crate::cad::CadDoc::dirty) {
             return;
         }
@@ -630,10 +637,10 @@ impl App {
             return;
         }
         self.cad_autosave();
-        for (uid, id, doc, title, path) in due {
+        for (uid, id, doc, title, path, photo) in due {
             let Some([file, info]) = self.session.files(uid) else { continue };
             self.spawn(t("Sichere", "Backing up"), move || {
-                let b = Backup { title, path, file: PathBuf::new() };
+                let b = Backup { title, path, photo, file: PathBuf::new() };
                 let r = project::encode(&doc).and_then(|d| write_atomic(&file, &d)).and_then(|()| write_atomic(&info, &serde_json::to_vec(&b).unwrap_or_default()));
                 Box::new(move |a: &mut App| {
                     match (r, a.by_uid(uid)) {

@@ -4,6 +4,7 @@ use crate::math::*;
 use crate::model::circle_of;
 use crate::solid::{Op, Solid, Surf, boolean, near_seg, near_tri, ray_tri};
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 /// Was gemessen wird.
 #[derive(Clone, Copy)]
@@ -110,6 +111,52 @@ pub fn gap(a: Thing, b: Thing) -> Gap {
         if p == q { w } else { 90.0 - w }
     });
     Gap { d: best.0, a: best.1, b: best.2, angle }
+}
+/// Zwei Dreiecke, die sich nah kommen: ihre Flächen, der Abstand und die beiden Punkte.
+#[derive(Clone, Copy, Debug)]
+pub struct Close {
+    pub fa: u32,
+    pub fb: u32,
+    pub d: f64,
+    pub a: V3,
+    pub b: V3,
+}
+/// Alle Flächenpaare, die näher als `limit` beieinander liegen, je mit ihrer engsten Stelle. `skip` lässt Stellen aus.
+pub fn close(a: &Solid, b: &Solid, limit: f64, skip: &(dyn Fn((u32, u32), V3) -> bool + Sync)) -> Vec<Close> {
+    let boxed = |t: &[V3; 3]| {
+        let mut x = Bounds::default();
+        t.iter().for_each(|p| x.add(*p));
+        x
+    };
+    let pick = |s: &Solid, o: &Bounds| (0..s.tris.len()).map(|i| (s.of[i], s.tri(i))).map(|(f, t)| (f, t, boxed(&t))).filter(|t| t.2.touches(o, limit)).collect::<Vec<_>>();
+    let (la, lb) = (pick(a, &b.bounds()), pick(b, &a.bounds()));
+    let join = |mut m: HashMap<(u32, u32), Close>, c: Close| {
+        m.entry((c.fa, c.fb)).and_modify(|x| if c.d < x.d { *x = c }).or_insert(c);
+        m
+    };
+    la.par_iter()
+        .fold(HashMap::new, |mut m, (fa, t, bt)| {
+            for (fb, u, _) in lb.iter().filter(|u| u.2.touches(bt, limit)) {
+                let mut best = (f64::INFINITY, t[0], u[0]);
+                let mut put = |d: f64, p: V3, q: V3| if d < best.0 { best = (d, p, q) };
+                for k in 0..3 {
+                    let (p, q) = (near_tri(*u, t[k]), near_tri(*t, u[k]));
+                    put(dist(p, t[k]), t[k], p);
+                    put(dist(q, u[k]), q, u[k]);
+                    for l in 0..3 {
+                        let (d, p, q) = seg_seg([t[k], t[(k + 1) % 3]], [u[l], u[(l + 1) % 3]]);
+                        put(d, p, q);
+                    }
+                }
+                if best.0 < limit && !skip((*fa, *fb), lerp(best.1, best.2, 0.5)) {
+                    m = join(m, Close { fa: *fa, fb: *fb, d: best.0, a: best.1, b: best.2 });
+                }
+            }
+            m
+        })
+        .reduce(HashMap::new, |m, n| n.into_values().fold(m, join))
+        .into_values()
+        .collect()
 }
 /// Länge einer Kante und, falls rund, ihr Radius.
 pub fn edge_size(s: &Solid, e: usize) -> (f64, Option<f64>) {

@@ -117,6 +117,7 @@ cads! {
     Thread Create CadThread "" false "Gewinde" "Thread" "Gewinde auf einen runden Bolzen schneiden" "Cut a thread onto a round rod";
     Rib Create CadRib "" false "Rippe oder Steg" "Rib or Web" "Aus einer Linie eine Verstärkung bis zum Körper bauen" "Turn a line into a reinforcement up to the body";
     Part Kit CadScrew "" false "Normteil" "Standard Part" "Schraube, Mutter, Scheibe, Einpressmutter oder Lager mit passender Bohrung" "Screw, nut, washer, insert or bearing with a matching hole";
+    Bolts Kit CadBolts "" false "Schraubenverbindungen" "Bolted Joints" "Übereinander liegende Löcher finden und Schraube, Scheiben und Mutter dazu vorschlagen" "Find aligned holes and suggest screw, washers and nut for them";
     Gear Kit CadGear "" false "Zahnrad" "Gear" "Stirnrad, Hohlrad oder Zahnstange mit Evolventenzähnen" "Spur gear, ring gear or rack with involute teeth";
     Pulley Kit CadPulley "" false "Riemenscheibe" "Pulley" "Für Zahnriemen wie GT2, HTD oder T5" "For timing belts such as GT2, HTD or T5";
     Splined Kit CadSplined "" false "Keilwelle" "Splined Shaft" "Welle mit geraden Keilen oder die passende Nabe" "Shaft with straight splines or the matching hub";
@@ -199,6 +200,7 @@ cads! {
     CompCopy Asm Duplicate "" false "Bauteil kopieren" "Copy Component" "Die Kopie folgt jeder Änderung am Vorbild" "The copy follows every change to the original";
     Joint Asm CadJoint "J" false "Gelenk" "Joint" "Zwei Bauteile verbinden: starr, drehend, schiebend oder als Kugel" "Connect two components: rigid, revolute, sliding or ball";
     Contact Asm CadContact "" false "Kontakt" "Contact" "Zwei Bauteile festlegen, die sich nicht durchdringen dürfen" "Choose two components that must not pass through each other";
+    SweepJoint Asm CadRange "" false "Gelenk durchfahren" "Sweep Joint" "Ein Gelenk über seinen ganzen Bereich bewegen und melden, wo sich Teile zuerst berühren oder zu nah kommen" "Move a joint through its whole range and report where parts first touch or come too close";
     Study Asm CadStudy "" false "Bewegungsstudie" "Motion Study" "Gelenke über die Zeit bewegen und als Animation ausgeben" "Move joints over time and export the animation";
     Explode Asm CadExplode "" false "Explosionsansicht" "Exploded View" "Teile auseinanderziehen, ohne das Modell zu ändern" "Pull the parts apart without changing the model";
     PartList Asm CadList "" false "Stückliste" "Parts List" "Teile mit Anzahl, Werkstoff und Gewicht" "Parts with quantity, material and weight";

@@ -17,7 +17,7 @@ Dateiformate    Zeitleiste      neu starten
 ```
 
 Dazu kommt `pixelflop-sys`: die Verbindung zum Betriebssystem. Nur dieses kleine Paket darf unsicheren Code enthalten, in allen anderen
-verbietet ihn der Compiler. Es reicht unter macOS Dateien aus dem Finder, die Menüleiste und den Stiftdruck weiter und fragt unter Windows und X11 nach
+verbietet ihn der Compiler. Es reicht unter macOS Dateien aus dem Finder, die Menüleiste und den Stiftdruck weiter, nimmt Farben vom Bildschirm auf und fragt unter Windows und X11 nach
 dem Farbprofil des Monitors.
 
 Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschirm testbar.
@@ -30,6 +30,7 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `color` | Farbmodus, ICC-Profile, Umrechnung zwischen Profilen, Bildschirmdarstellung und Farbproof |
 | `document` | Dokument, Ebenenbaum mit Gruppen, Masken, Schnittmasken, Ebenenstile |
 | `blend` / `compose` | Mischmodi und Zusammenrechnen der Ebenen, parallel über alle Prozessorkerne |
+| `near` | Klarheit, Dunst, Lichter und Tiefen und Körnung als Einstellungsebene: Rechnungen, die auch die Umgebung eines Bildpunkts brauchen |
 | `adjust` | Nicht-destruktive Einstellungsebenen und dieselben Korrekturen direkt auf Pixel |
 | `filters` | Weichzeichnen, Schärfen, Verzerren, Stilisieren, Rendern |
 | `selection` | Rechteck, Ellipse, Lasso, Zauberstab, weiche Kante, Erweitern, Farbbereich |
@@ -42,6 +43,7 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `scene` | Beleuchtung, Baum und Rahmen |
 | `io::fx` | Einstellungsebenen, Füllungen und Ebenenstile in PSD |
 | `io::presets` | Vorgabedateien anderer Programme und eigene Sammlungen |
+| `area` | Bereiche der Entwicklung: Verlauf, Kreis und Pinselstriche mit eigenen Reglern, unabhängig von der Bildgröße |
 | `photo` / `io::raw` | RAW-Dateien lesen und entwickeln, Objektiv- und Weitwinkelkorrektur |
 | `shelf` / `output` | Fotos: Vorschau, Angaben neben dem Original, Suche, Serien, Umbenennen; Ausgabevorgaben und Wasserzeichen |
 | `stitch` | Aufnahmen ausrichten und überblenden, Panorama, HDR |
@@ -125,6 +127,9 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `model` / `expr` | Schritte, Zeitleiste, Rückgängig, Parameter und Formeln mit Einheiten |
 | `asm` | Bauteile, Kopien, Gelenke, Kontakte und Bewegungsstudie |
 | `skin` / `trace` | Texturen und Oberflächen, gerendertes Bild mit Licht und Umgebung, Krümmung und Zugänglichkeit |
+| `light` / `ride` | Objektiv, eigene Leuchten und Rundumbild beim Rendern; Drehteller, Kreis um das Modell und Kamerafahrt |
+| `scene` | Kulissen zum Rendern: gerechnete Böden, Grashalme und unscharfe Ferne, dazu eigene Fotos |
+| `bolts` / `sweep` | Löcher übereinander finden und verschrauben; Gelenke durchfahren und Berührungen melden |
 | `extra` | Auswahlhilfen, verknüpfte Dateien, Verlauf und Vergleich |
 | `brick` | Eigene Bausteine als Skript, mit festen Grenzen für Zeit und Größe |
 | `sheet` | Technische Zeichnungen: sichtbare und verdeckte Linien, Schnitte, Maße und Zeichen, Schriftfeld, Ausgabe als PDF, DXF und SVG |

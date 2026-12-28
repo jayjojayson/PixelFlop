@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::lang::{de, msg};
 use crate::mcp::{Out, read};
 use crate::remote::Res;
+use pixelflop_core::area::{Area, Form, LOCAL, Stroke};
 use pixelflop_core::io::flat;
 use pixelflop_core::meta::LABELS;
 use pixelflop_core::output::{Preset, Size, Watermark};
@@ -32,6 +33,7 @@ struct Args {
     remove_keywords: Vec<String>,
     title: Option<String>,
     develop: Option<serde_json::Map<String, Value>>,
+    areas: Option<Vec<Local>>,
     reset: bool,
     pattern: Option<String>,
     start: Option<u32>,
@@ -39,6 +41,37 @@ struct Args {
     folder: Option<PathBuf>,
     size: Option<u32>,
     watermark: Option<String>,
+}
+/// Ein Bereich, wie ihn ein Werkzeugaufruf beschreibt. Orte und Größen als Anteil des Fotos.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Local {
+    #[serde(rename = "type")]
+    kind: String,
+    from: Option<[f32; 2]>,
+    to: Option<[f32; 2]>,
+    center: Option<[f32; 2]>,
+    size: Option<[f32; 2]>,
+    angle: f32,
+    points: Vec<[f32; 2]>,
+    width: Option<f32>,
+    feather: Option<f32>,
+    invert: bool,
+    edges: bool,
+    amount: Option<f32>,
+    develop: serde_json::Map<String, Value>,
+}
+impl Local {
+    fn form(&self) -> Res<Area> {
+        let soft = self.feather.unwrap_or(50.0) / 100.0;
+        let form = match (self.kind.as_str(), self.from, self.to, self.center) {
+            ("gradient", Some(from), Some(to), _) => Form::Line { from, to },
+            ("radial", _, _, Some(mid)) => Form::Round { mid, size: self.size.unwrap_or([0.2; 2]), turn: self.angle, soft },
+            ("brush", ..) if !self.points.is_empty() => Form::Brush { strokes: vec![Stroke { size: self.width.unwrap_or(0.1) / 2.0, soft, flow: 1.0, erase: false, at: self.points.clone() }] },
+            _ => return Err("An area needs type gradient with from and to, radial with center, or brush with points; positions from 0 to 1.".into()),
+        };
+        Ok(Area { invert: self.invert, edges: self.edges, amount: self.amount.unwrap_or(1.0), ..Area::new(form) })
+    }
 }
 fn label(s: &str) -> Res<u8> {
     if s.is_empty() || s.eq_ignore_ascii_case("none") {
@@ -82,6 +115,9 @@ pub fn about(p: &Photo) -> Value {
     }
     if m.develop.is_some() {
         o["developed"] = json!(true);
+        if let Some(n) = m.develop.as_ref().map(|r| r.areas.len()).filter(|n| *n > 0) {
+            o["areas"] = json!(n);
+        }
     }
     if !m.info.keywords.is_empty() {
         o["keywords"] = json!(m.info.keywords);
@@ -127,18 +163,28 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
         "view_photo" => {
             let d = std::fs::read(&a.path).map_err(|e| format!("{}: {e}", a.path.display()))?;
             let side = shelf::side(&a.path);
-            let (p, _) = shelf::picture(&a.path, &d, side.as_ref().and_then(|s| s.develop.as_deref()), a.max_size.unwrap_or(1024).clamp(64, 4096)).map_err(fail)?;
+            let (p, _) = shelf::picture(&a.path, &d, side.as_ref().and_then(|s| s.develop.as_ref()), a.max_size.unwrap_or(1024).clamp(64, 4096)).map_err(fail)?;
             return flat::encode(&p, &Default::default(), &flat::ExportOptions { format: flat::Format::Png, ..Default::default() }).map(Out::Image).map_err(fail);
         }
         "mark_photos" => {
             let l = a.label.as_deref().map(label).transpose()?;
             let f = filters::find("develop").ok_or("")?;
-            let mut dev = vec![];
-            for (k, v) in a.develop.iter().flatten() {
-                let i = f.params.iter().position(|p| p.en.eq_ignore_ascii_case(k)).ok_or_else(|| format!("Unknown develop value {k}. Available: {}", f.params.iter().map(|p| format!("{} ({} to {})", p.en, p.min, p.max)).collect::<Vec<_>>().join(", ")))?;
-                let v = v.as_f64().ok_or_else(|| format!("{k} must be a number"))? as f32;
-                dev.push((i, v.clamp(f.params[i].min, f.params[i].max)));
-            }
+            let read = |m: &serde_json::Map<String, Value>, local: bool| -> Res<Vec<(usize, f32)>> {
+                let list = &f.params[..if local { LOCAL } else { photo::COUNT }];
+                m.iter().map(|(k, v)| {
+                    let i = list.iter().position(|p| p.en.eq_ignore_ascii_case(k)).ok_or_else(|| format!("Unknown develop value {k}. Available: {}", list.iter().map(|p| format!("{} ({} to {})", p.en, if local { -p.max } else { p.min }, p.max)).collect::<Vec<_>>().join(", ")))?;
+                    let v = v.as_f64().ok_or_else(|| format!("{k} must be a number"))? as f32;
+                    Ok((i, v.clamp(if local { -list[i].max } else { list[i].min }, list[i].max)))
+                }).collect()
+            };
+            let dev = a.develop.as_ref().map(|m| read(m, false)).transpose()?.unwrap_or_default();
+            let areas = a.areas.map(|l| {
+                l.into_iter().map(|l| {
+                    let mut o = l.form()?;
+                    read(&l.develop, true)?.into_iter().for_each(|(i, x)| o.v[i] = x);
+                    Ok(o.tidy())
+                }).collect::<Res<Vec<Area>>>()
+            }).transpose()?;
             for p in &a.paths {
                 let q = Photo::new(p.clone());
                 let data = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -158,14 +204,15 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                 if a.reset {
                     s.develop = None;
                 }
-                if !dev.is_empty() {
-                    let mut v = match s.develop.take() {
-                        Some(v) => v,
-                        None if shelf::is_raw(p) => shelf::base(p, &data, 1024).map_err(fail)?.start,
-                        None => vec![0.0; photo::COUNT],
+                if !dev.is_empty() || areas.is_some() {
+                    let mut r = match s.develop.take() {
+                        Some(r) => r,
+                        None if shelf::is_raw(p) => shelf::base(p, &data, 1024).map_err(fail)?.start.into(),
+                        None => vec![0.0; photo::COUNT].into(),
                     };
-                    dev.iter().for_each(|(i, x)| v[*i] = *x);
-                    s.develop = Some(v);
+                    dev.iter().for_each(|(i, x)| r.v[*i] = *x);
+                    r.areas = areas.clone().unwrap_or(r.areas);
+                    s.develop = Some(r).filter(|r| shelf::is_raw(p) || !r.is_plain());
                 }
                 s.own = true;
                 s.info.shot = None;

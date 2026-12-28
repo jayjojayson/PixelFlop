@@ -237,7 +237,7 @@ struct Rec {
 const LONG_KEYS: &[&[u8; 4]] = &[b"LMsk", b"Lr16", b"Lr32", b"Layr", b"Mt16", b"Mt32", b"Mtrn", b"Alph", b"FMsk", b"lnk2", b"FEid", b"FXid", b"PxSD"];
 const FILL_KEYS: &[&[u8; 4]] = &[b"SoCo", b"GdFl", b"PtFl"];
 const ADJ_KEYS: &[&[u8; 4]] = &[
-    b"levl", b"curv", b"expA", b"vibA", b"hue ", b"hue2", b"blnc", b"blwh", b"phfl", b"mixr", b"clrL", b"nvrt", b"post", b"thrs", b"grdm", b"selc", b"brit",
+    b"levl", b"curv", b"expA", b"vibA", b"hue ", b"hue2", b"blnc", b"blwh", b"phfl", b"mixr", b"clrL", b"nvrt", b"post", b"thrs", b"grdm", b"selc", b"brit", b"pfAj",
 ];
 
 pub fn decode(data: &[u8], name: &str) -> Result<Opened> {

@@ -38,6 +38,7 @@ tools! {
     LassoMagnet, LassoMagnet, "L", "Magnetisches Lasso", "Magnetic Lasso", "An einer Kante entlang ziehen, die Linie rastet ein", "Drag along an edge, the line snaps to it";
     ObjectSelect, ObjectSelect, "W", "Objektauswahl", "Object Selection", "Rahmen oder Lasso grob um einen Gegenstand ziehen, er wird darin gefunden", "Drag a frame or lasso around an object, it is found inside";
     QuickSelect, QuickSelect, "W", "Schnellauswahl", "Quick Selection", "Über das Motiv malen, Alt zieht ab", "Paint over the subject, Alt subtracts";
+    SelectBrush, SelectBrush, "W", "Auswahlpinsel", "Selection Brush", "Malt die Auswahl direkt auf, Alt nimmt weg; Härte und Deckkraft bestimmen die Kante", "Paints the selection directly, Alt removes; hardness and opacity shape the edge";
     Wand, Wand, "W", "Zauberstab", "Magic Wand", "Klick wählt ähnliche Farben", "Click selects similar colors";
     Crop, Crop, "C", "Freistellen", "Crop", "Rahmen ziehen, Eingabe übernimmt, Esc verwirft", "Drag the frame, Enter applies, Esc cancels";
     PerspCrop, PerspCrop, "C", "Perspektivisch freistellen", "Perspective Crop", "Rahmen ziehen, Ecken auf das schräge Motiv setzen, Eingabe entzerrt", "Drag a frame, put the corners on the slanted subject, Enter straightens it";
@@ -74,6 +75,7 @@ tools! {
     Burn, Burn, "O", "Nachbelichter", "Burn", "Dunkelt beim Malen ab", "Darkens while painting";
     Sponge, Sponge, "O", "Schwamm", "Sponge", "Ändert die Sättigung beim Malen", "Changes saturation while painting";
     Pen, Pen, "P", "Zeichenstift", "Pen", "Klick setzt Ecken, Ziehen Kurven, der erste Punkt schließt den Pfad", "Click for corners, drag for curves, first point closes the path";
+    PenCurve, PenCurve, "P", "Kurvenstift", "Curvature Pen", "Klicks setzen Punkte, die Linie rundet sich von selbst; Alt oder Doppelklick macht eine Ecke, Ziehen verschiebt", "Click to add points, the line curves by itself; Alt or double-click makes a corner, drag to move";
     PenFree, PenFree, "P", "Freiform-Zeichenstift", "Freeform Pen", "Freihand zeichnen, daraus wird ein Pfad", "Draw freehand to create a path";
     PathSelect, PathSelect, "A", "Direktauswahl", "Direct Selection", "Ankerpunkte und Griffe ziehen, Rücktaste löscht", "Drag anchors and handles, Backspace deletes";
     Text, Text, "T", "Text", "Type", "Klick setzt Punkttext, Ziehen einen Absatz, Klick auf Text bearbeitet ihn", "Click for point text, drag for a paragraph, click text to edit";
@@ -98,7 +100,7 @@ pub const GROUPS: &[&[Tool]] = {
         &[Move, Artboard, Frame],
         &[MarqueeRect, MarqueeEllipse, MarqueeRow, MarqueeCol],
         &[Lasso, LassoPoly, LassoMagnet],
-        &[QuickSelect, ObjectSelect, Wand],
+        &[QuickSelect, SelectBrush, ObjectSelect, Wand],
         &[Crop, PerspCrop, Slice],
         &[Eyedropper, Sampler, Ruler, Note, Count],
         &[SpotHeal, Heal, Patch, ContentMove, RedEye],
@@ -109,7 +111,7 @@ pub const GROUPS: &[&[Tool]] = {
         &[Gradient, Bucket],
         &[Blur, Sharpen, Smudge, Liquify],
         &[Dodge, Burn, Sponge],
-        &[Pen, PenFree],
+        &[Pen, PenCurve, PenFree],
         &[Text],
         &[PathSelect],
         &[ShapeRect, ShapeEllipse, ShapeTriangle, ShapePolygon, ShapeStar, ShapeLine, ShapeArrow, ShapeHeart, ShapeBubble, ShapeOwn],
@@ -123,12 +125,12 @@ pub const BREAKS: &[usize] = &[0, 3, 5, 13, 17];
 impl Tool {
     pub fn paints(self) -> bool {
         use Tool::*;
-        matches!(self, SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Correct | Stamp | PatternStamp | HistoryBrush | ArtHistory | Eraser | EraserBg | Blur | Sharpen | Smudge | Liquify | Dodge | Burn | Sponge)
+        matches!(self, SelectBrush | SpotHeal | Heal | Brush | Pencil | ColorReplace | Mixer | Correct | Stamp | PatternStamp | HistoryBrush | ArtHistory | Eraser | EraserBg | Blur | Sharpen | Smudge | Liquify | Dodge | Burn | Sponge)
     }
     /// Werkzeuge, die Deckung sammeln, können symmetrisch malen.
     pub fn mirrors(self) -> bool {
         use Tool::*;
-        matches!(self, Brush | Pencil | ColorReplace | Correct | PatternStamp | HistoryBrush | Eraser | Dodge | Burn | Sponge)
+        matches!(self, SelectBrush | Brush | Pencil | ColorReplace | Correct | PatternStamp | HistoryBrush | Eraser | Dodge | Burn | Sponge)
     }
     pub fn has_brush(self) -> bool {
         self.paints() || self == Tool::QuickSelect
@@ -139,7 +141,7 @@ impl Tool {
     }
     pub fn selects(self) -> bool {
         use Tool::*;
-        matches!(self, MarqueeRect | MarqueeEllipse | MarqueeRow | MarqueeCol | Lasso | LassoPoly | LassoMagnet | QuickSelect | ObjectSelect | Wand)
+        matches!(self, MarqueeRect | MarqueeEllipse | MarqueeRow | MarqueeCol | Lasso | LassoPoly | LassoMagnet | QuickSelect | SelectBrush | ObjectSelect | Wand)
     }
 }
 
@@ -231,6 +233,14 @@ pub struct ToolOpts {
     pub clone_scale: f32,
     /// Kunstprotokollpinsel: Strichart, Bereich und Toleranz.
     pub art: Art,
+    /// Farbfläche, die beim Auswahlpinsel über dem Ausgewählten liegt.
+    pub veil: bool,
+    pub veil_color: [u8; 4],
+    /// Lupe an der Pipette.
+    pub loupe: bool,
+    /// Der nächste Strich nimmt weg, auch ohne Alt-Taste.
+    #[serde(skip)]
+    pub erase: bool,
 }
 
 fn png() -> Format {
@@ -261,6 +271,7 @@ impl Default for ToolOpts {
         for t in [Tool::Dodge, Tool::Burn, Tool::Sponge] {
             brushes.insert(t, b(80.0, 0.0, 0.3, 1.0));
         }
+        brushes.insert(Tool::SelectBrush, b(60.0, 0.7, 1.0, 1.0));
         brushes.insert(Tool::QuickSelect, b(30.0, 1.0, 1.0, 1.0));
         Self {
             brushes,
@@ -318,6 +329,10 @@ impl Default for ToolOpts {
             clone_turn: 0.0,
             clone_scale: 1.0,
             art: Art::default(),
+            veil: true,
+            veil_color: [40, 130, 255, 255],
+            loupe: true,
+            erase: false,
         }
     }
 }
@@ -341,6 +356,8 @@ pub struct PaintSet {
     pub clone_turn: f32,
     pub clone_scale: f32,
     pub art: Art,
+    /// Auswahl- und Korrekturpinsel nehmen weg, statt aufzutragen.
+    pub erase: bool,
 }
 impl Default for PaintSet {
     fn default() -> Self {
@@ -366,13 +383,14 @@ impl ToolOpts {
             clone_turn: self.clone_turn,
             art: self.art,
             clone_scale: self.clone_scale,
+            erase: self.erase,
         }
     }
     pub fn use_paint_set(&mut self, s: &PaintSet) {
         (self.tone, self.saturate, self.aligned, self.all_layers, self.pattern) = (s.tone, s.saturate, s.aligned, s.all_layers, s.pattern);
         (self.mixer, self.bg_tolerance, self.bg_sample, self.bg_contiguous, self.bg_protect) = (s.mixer, s.bg_tolerance, s.bg_sample, s.bg_contiguous, s.bg_protect);
         (self.liquify, self.symmetry, self.correct) = (s.liquify, s.symmetry, s.correct);
-        (self.clone_turn, self.clone_scale) = (s.clone_turn, s.clone_scale);
+        (self.clone_turn, self.clone_scale, self.erase) = (s.clone_turn, s.clone_scale, s.erase);
     }
     pub fn brush(&self, t: Tool) -> Brush {
         self.brushes.get(&t).cloned().unwrap_or_default()

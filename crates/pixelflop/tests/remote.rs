@@ -238,6 +238,15 @@ fn builds_an_assembly_over_mcp() {
     let c = v["joints"][0]["moving"].clone();
     let v = ok(&mut s, "set_component", json!({"model": m, "copy_of": c, "name": "Zweiter", "position": [0, 90, "lang / 2"]}));
     assert_eq!(v["components"].as_array().unwrap().len(), 3);
+    // Eine doppelt eingepackte Änderung gilt trotzdem, eine falsche Körperliste erklärt sich.
+    ok(&mut s, "edit_step", json!({"model": m, "step": 1, "changes": {"feature": {"size": [80, 60, 7]}}}));
+    ok(&mut s, "edit_step", json!({"model": m, "step": 1, "changes": {"size": [80, 60, 6]}}));
+    let e = call(&mut s, "set_component", json!({"model": m, "bodies": [[1, 3]]})).to_string();
+    assert!(e.contains("[step, index]") && e.contains("[1, 0]"), "{e}");
+    let v = ok(&mut s, "sweep_joint", json!({"model": m, "joint": id, "range": [0, 90], "clearance": 0.5}));
+    assert_eq!((&v["unit"], &v["range"], &v["start"]), (&json!("degrees"), &json!([0.0, 90.0]), &json!(45.0)), "{v}");
+    let v = ok(&mut s, "bolt_holes", json!({"model": m}));
+    assert_eq!(v["places"].as_array().unwrap().len(), 0, "{v}");
     let v = ok(&mut s, "parts_list", json!({"model": m}));
     assert_eq!(v["parts"].as_array().unwrap().iter().map(|p| p["quantity"].as_u64().unwrap()).sum::<u64>(), 3, "{v}");
     ok(&mut s, "set_variant", json!({"model": m, "name": "kurz", "values": {"lang": 40}, "use": true}));
@@ -250,6 +259,10 @@ fn builds_an_assembly_over_mcp() {
     ok(&mut s, "save_animation", json!({"model": m, "path": p, "keys": [{"joint": id, "time": 0, "values": [0]}, {"joint": id, "time": 1, "values": [90]}], "fps": 4, "pixels": [96, 64]}));
     assert!(std::fs::read(&p).unwrap().starts_with(b"GIF8"));
     assert_eq!(call(&mut s, "save_animation", json!({"model": m, "path": p}))["isError"], true);
+    ok(&mut s, "save_animation", json!({"model": m, "path": p, "overwrite": true, "motion": "turntable", "render": true, "quality": 2, "seconds": 1, "fps": 4, "pixels": [96, 64], "lights": [{"type": "spot", "color": "#ff8800", "strength": 2}], "blur": 0.3, "focal_length": 85}));
+    assert_eq!(call(&mut s, "save_animation", json!({"model": m, "path": p, "overwrite": true, "motion": "flight"}))["isError"], true);
+    ok(&mut s, "render_model", json!({"model": m, "pixels": [64, 64], "quality": 2, "lights": [{"direction": 20, "height": 60}], "sunlight": 0, "sun": [10, 40]}));
+    ok(&mut s, "render_model", json!({"model": m, "pixels": [64, 48], "quality": 2, "background": "table", "background_blur": 0.2, "background_turn": 40}));
     // Erst nach dem Sichern und Laden zeigt sich, ob alles in der Datei steht.
     let p = d.join("hebel.pixelflop3d");
     ok(&mut s, "save_model", json!({"model": m, "path": p}));
@@ -367,6 +380,11 @@ fn photos_over_mcp_and_command_line() {
     let (a, b) = (d.join("a.jpg"), d.join("b.jpg"));
     let before = std::fs::read(&a).unwrap();
     ok(&mut s, "mark_photos", json!({"paths": [a], "stars": 4, "label": "green", "add_keywords": ["Test"], "develop": {"Exposure": 1.0}}));
+    ok(&mut s, "mark_photos", json!({"paths": [a], "areas": [{"type": "gradient", "from": [0.5, 0.0], "to": [0.5, 0.4], "develop": {"Exposure": -1.0}}, {"type": "radial", "center": [0.5, 0.5], "size": [0.1, 0.2], "invert": true, "develop": {"Saturation": -40}}, {"type": "brush", "points": [[0.1, 0.1], [0.4, 0.2]], "edges": true, "develop": {"Sharpness": -20}}]}));
+    let r = pixelflop_core::shelf::side(std::path::Path::new(&a)).unwrap().develop.unwrap();
+    assert_eq!((r.v[2], r.areas.len(), r.areas[0].v[2], r.areas[2].v[11]), (1.0, 3, -1.0, -20.0));
+    let e = call(&mut s, "mark_photos", json!({"paths": [a], "areas": [{"type": "gradient"}]}));
+    assert!(e.to_string().contains("from and to"), "{e}");
     let e = call(&mut s, "mark_photos", json!({"paths": [a], "develop": {"Nope": 1}}));
     assert!(e["isError"] == true && e.to_string().contains("Exposure"), "{e}");
     let v = ok(&mut s, "list_photos", json!({"path": d, "stars": 3}));

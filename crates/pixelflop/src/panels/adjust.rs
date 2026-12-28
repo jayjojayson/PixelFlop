@@ -350,6 +350,25 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
                 }
             }
         }
+        Adjustment::Clarity { amount } => {
+            ch |= s(ui, t("Stärke", "Amount"), amount, -100.0, 100.0, "%");
+            hint(ui, t("Hebt Strukturen in den Mitteltönen hervor, negative Werte zeichnen weich.", "Brings out structure in the midtones, negative values soften."));
+        }
+        Adjustment::Dehaze { amount } => {
+            ch |= s(ui, t("Stärke", "Amount"), amount, -100.0, 100.0, "%");
+            hint(ui, t("Negative Werte fügen Dunst hinzu.", "Negative values add haze."));
+        }
+        Adjustment::ShadowsHighlights { shadows, highlights, radius } => {
+            ch |= s(ui, t("Tiefen aufhellen", "Lift Shadows"), shadows, 0.0, 100.0, "%");
+            ch |= s(ui, t("Lichter abdunkeln", "Recover Highlights"), highlights, 0.0, 100.0, "%");
+            ch |= s(ui, t("Radius", "Radius"), radius, 1.0, 200.0, "px");
+        }
+        Adjustment::Grain { amount, size, roughness, color } => {
+            ch |= s(ui, t("Stärke", "Amount"), amount, 0.0, 100.0, "%");
+            ch |= s(ui, t("Korngröße", "Grain Size"), size, 1.0, 20.0, "px");
+            ch |= s(ui, t("Unregelmäßigkeit", "Roughness"), roughness, 0.0, 100.0, "%");
+            ch |= ui.checkbox(color, t("Farbiges Korn", "Colored Grain")).changed();
+        }
         Adjustment::Invert => hint(ui, t("Diese Korrektur hat keine Einstellungen.", "This adjustment has no settings.")),
         Adjustment::Posterize { levels } => ch |= s(ui, t("Stufen", "Levels"), levels, 2.0, 64.0, ""),
         Adjustment::Threshold { level } => {

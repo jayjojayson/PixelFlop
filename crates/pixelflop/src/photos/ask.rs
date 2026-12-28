@@ -1,6 +1,6 @@
 //! Dialoge des Fotobereichs: Umbenennen, Sammlungen, Übertragen und Ausgabe samt Wasserzeichen.
 
-use super::{Place, glance, parts};
+use super::{Change, Drag, Place, glance, parts};
 use crate::app::App;
 use crate::dialogs::{Dialog, End, field, footer};
 use crate::files::file_name;
@@ -10,6 +10,7 @@ use crate::plus::folder;
 use crate::theme::tk;
 use crate::widgets::*;
 use eframe::egui::*;
+use pixelflop_core::area::Recipe;
 use pixelflop_core::buffer::PixelBuf;
 use pixelflop_core::io::flat::Format;
 use pixelflop_core::output::{Keep, Preset, Size, Watermark};
@@ -33,8 +34,8 @@ pub enum PicsAsk {
     Rename { list: Vec<PathBuf>, pattern: Pattern },
     Collect { list: Vec<PathBuf>, into: Option<usize>, name: String, smart: bool },
     /// Welche Reglergruppen übertragen werden
-    Paste { list: Vec<PathBuf>, v: Vec<f32>, on: [bool; 5] },
-    Look { name: String, v: Vec<f32> },
+    Paste { list: Vec<PathBuf>, r: Recipe, on: [bool; 5], areas: bool, add: bool },
+    Look { name: String, r: Recipe },
     Output(Box<Out>),
 }
 impl PicsAsk {
@@ -100,11 +101,11 @@ impl App {
         self.pics_dialog(PicsAsk::Collect { list, into: None, name: String::new(), smart });
     }
     pub fn ask_paste(&mut self) {
-        let Some(v) = self.pics.clip.clone() else {
+        let Some(r) = self.pics.clip.clone() else {
             return self.toast(t("Kopiere zuerst die Entwicklung eines Fotos.", "Copy the develop settings of a photo first."));
         };
         if let Some(list) = self.pics_chosen() {
-            self.pics_dialog(PicsAsk::Paste { list, v, on: [true; 5] });
+            self.pics_dialog(PicsAsk::Paste { list, areas: !r.areas.is_empty(), r, on: [true; 5], add: false });
         }
     }
     pub fn ask_output(&mut self) {
@@ -172,13 +173,17 @@ impl App {
                 }
                 footer(ui, "OK", if *smart { !name.trim().is_empty() && !self.set.photo.folders.is_empty() } else { !list.is_empty() && (!new || !name.trim().is_empty()) })
             }
-            PicsAsk::Paste { list, on, .. } => {
+            PicsAsk::Paste { list, r, on, areas, add } => {
                 hint(ui, &format!("{} {}", list.len(), t("Fotos bekommen diese Einstellungen. Die Originale bleiben unverändert.", "photos get these settings. The originals stay unchanged.")));
                 ui.add_space(4.0);
                 for (i, (n, _)) in parts().into_iter().enumerate() {
                     ui.checkbox(&mut on[i], n);
                 }
-                footer(ui, t("Übertragen", "Transfer"), on.contains(&true))
+                if !r.areas.is_empty() {
+                    ui.checkbox(areas, format!("{} ({})", t("Bereiche", "Areas"), r.areas.len()));
+                    ui.add_enabled_ui(*areas, |ui| ui.indent("bereiche", |ui| ui.checkbox(add, t("Vorhandene Bereiche behalten", "Keep existing areas"))));
+                }
+                footer(ui, t("Übertragen", "Transfer"), on.contains(&true) || *areas)
             }
             PicsAsk::Look { name, .. } => {
                 field(ui, t("Name", "Name"), |ui| _ = ui.add(TextEdit::singleline(name).desired_width(180.0)));
@@ -382,14 +387,19 @@ impl App {
                 }
                 self.toast(t("Sammlung gesichert.", "Collection saved."));
             }
-            PicsAsk::Paste { list, v, on } => {
+            PicsAsk::Paste { list, r, on, areas, add } => {
                 let which = parts().into_iter().zip(on).filter(|p| p.1).flat_map(|p| p.0.1).collect();
-                self.photo_develop(list, v, which);
+                let areas = match (areas, add) {
+                    (false, _) => Change::Keep,
+                    (true, true) => Change::More(r.areas),
+                    (true, false) => Change::All(r.areas),
+                };
+                self.photo_change(list, Drag { v: r.v, which, from: None, areas });
             }
-            PicsAsk::Look { name, v } => {
+            PicsAsk::Look { name, r } => {
                 let name = name.trim().to_string();
                 self.set.photo.looks.retain(|l| l.0 != name);
-                self.set.photo.looks.push((name, v));
+                self.set.photo.looks.push((name, r));
                 self.set.save();
             }
             PicsAsk::Output(o) => {

@@ -58,6 +58,7 @@ impl Call {
             || crate::photos::tools::NAMES.contains(&self.name.as_str())
             // Ein Pfad schreibt eine Datei, ohne ihn ist es nur ein Blick.
             || matches!(self.name.as_str(), "render_model" | "flat_pattern" | "nest_parts" | "mill_part" | "slice_model" | "laser_cut") && !self.args["path"].is_null()
+            || self.name == "render_model" && ["environment_image", "background_photo"].iter().any(|k| !self.args[*k].is_null())
     }
     /// Verstößt der Aufruf einer Erweiterung gegen ihre Rechte?
     fn barred(&self) -> bool {

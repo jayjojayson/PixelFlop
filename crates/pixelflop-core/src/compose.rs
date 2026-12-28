@@ -7,6 +7,7 @@ use crate::blend::{BlendMode, blend, blend_black};
 use crate::buffer::{IRect, PixelBuf};
 use crate::color::{ColorSetup, Proof, lab_to_wide, print_ink, to_screen, to_srgb, wide_to_lab};
 use crate::document::*;
+use crate::near::{self, Around, Sign};
 use crate::shape::VectorMask;
 use crate::style::{Piece, StyleRender, render_style};
 use rayon::prelude::*;
@@ -54,6 +55,8 @@ pub struct Compositor {
     cache: Mutex<HashMap<LayerId, CacheEntry>>,
     /// Für CMYK übersetzte Pixel von Text, Formen und Smartobjekten.
     inks: Mutex<HashMap<LayerId, (Arc<PixelBuf>, u64, Arc<PixelBuf>)>>,
+    /// Umgebungskarten der Einstellungsebenen, die eine brauchen.
+    maps: Mutex<Option<(Sign, Arc<HashMap<LayerId, Arc<Around>>>)>>,
 }
 
 /// Vormultiplizierte Farben eines Streifens.
@@ -79,6 +82,9 @@ struct Ctx<'a> {
     adj: &'a HashMap<LayerId, Compiled>,
     inks: &'a HashMap<LayerId, Arc<PixelBuf>>,
     setup: &'a ColorSetup,
+    maps: &'a HashMap<LayerId, Arc<Around>>,
+    /// Hält fest, was unter dieser Ebene liegt.
+    tap: Option<(LayerId, &'a Mutex<HashMap<i32, Vec<Px>>>)>,
 }
 
 #[inline]
@@ -363,7 +369,11 @@ impl Ctx<'_> {
     }
 
     fn adjust(&self, l: &Layer, acc: &mut Band) {
+        if let Some((_, out)) = self.tap.filter(|t| t.0 == l.id) {
+            out.lock().unwrap_or_else(|e| e.into_inner()).insert(acc.r.y0, acc.px.clone());
+        }
         let Some(c) = self.adj.get(&l.id) else { return };
+        let near = if let Compiled::Local(c) = c { Some((c, self.maps.get(&l.id).map(|m| &**m))) } else { None };
         let veil = l.veil();
         let k0 = l.opacity * l.fill;
         for y in acc.r.y0..acc.r.y1 {
@@ -379,7 +389,9 @@ impl Ctx<'_> {
                 }
                 let cb = [b[0] / a, b[1] / a, b[2] / a];
                 let normal = matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough);
-                let mut n = if self.setup.is_cmyk() {
+                let mut n = if let Some((c, map)) = near {
+                    c.at(cb, b[4] / a, x0 + i as i32, y, map)
+                } else if self.setup.is_cmyk() {
                     let kb = b[4] / a;
                     let (n, mut kn) = c.apply_ink(cb, kb);
                     if !normal {
@@ -532,6 +544,37 @@ impl Compositor {
         out
     }
 
+    /// Karten für alle Einstellungsebenen, die auf ihre Umgebung schauen, von unten nach oben.
+    fn maps_for(&self, doc: &Document, layers: &[Layer], styles: &HashMap<LayerId, Arc<StyleRender>>, adj: &HashMap<LayerId, Compiled>, inks: &HashMap<LayerId, Arc<PixelBuf>>) -> Arc<HashMap<LayerId, Arc<Around>>> {
+        let list = near::needing(layers);
+        if list.is_empty() {
+            return Default::default();
+        }
+        let open = || self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        let sign = Sign::new(layers, doc.rect(), doc.color.key());
+        if let Some(m) = open().as_ref().filter(|m| m.0.same(&sign)) {
+            return m.1.clone();
+        }
+        let mut maps = HashMap::new();
+        for l in list {
+            let LayerKind::Adjustment(a) = &l.kind else { continue };
+            let row = |y: i32| {
+                let out = Mutex::default();
+                let ctx = Ctx { doc: doc.rect(), styles, adj, inks, setup: &doc.color, maps: &maps, tap: Some((l.id, &out)) };
+                let r = IRect::new(0, y, doc.width as i32, y + 1);
+                ctx.list(layers, &mut Band::new(r));
+                out.into_inner().unwrap_or_else(|e| e.into_inner()).remove(&y).unwrap_or_else(|| Band::new(r).px)
+            };
+            let map = Around::new(a, doc.rect(), &doc.color, &row);
+            if let Some(m) = map {
+                maps.insert(l.id, Arc::new(m));
+            }
+        }
+        let maps = Arc::new(maps);
+        *open() = Some((sign, maps.clone()));
+        maps
+    }
+
     /// Ausschnitt für den Bildschirm: 8 Bit sRGB, auf Wunsch mit simuliertem Druck.
     pub fn view(&self, doc: &Document, region: IRect, proof: &Proof) -> PixelBuf {
         let mut o = to_screen(self.preview(doc, region), &doc.color, proof);
@@ -582,7 +625,8 @@ impl Compositor {
         if let Some(o) = fast.and_then(|f| f.render(&Scene { doc, layers, region, styles: &styles, adj: &adj, inks: &inks })) {
             return o;
         }
-        let ctx = Ctx { doc: doc.rect(), styles: &styles, adj: &adj, inks: &inks, setup: &doc.color };
+        let maps = self.maps_for(doc, layers, &styles, &adj, &inks);
+        let ctx = Ctx { doc: doc.rect(), styles: &styles, adj: &adj, inks: &inks, setup: &doc.color, maps: &maps, tap: None };
         let mut out = doc.blank(region.w() as u32, region.h() as u32);
         if region.is_empty() {
             return out;

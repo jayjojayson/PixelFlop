@@ -667,7 +667,7 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
         CadCmd::Door => Kind::Opening { spots: on_face(), fit: Fit::Door, w: n("885"), h: n("2010"), sill: n("0"), panes: n("1"), left: false, away: false, open: n("0") },
         CadCmd::Window => Kind::Opening { spots: on_face(), fit: Fit::Window, w: n("1200"), h: n("1200"), sill: n("900"), panes: n("2"), left: false, away: false, open: n("0") },
         CadCmd::Gap => Kind::Opening { spots: on_face(), fit: Fit::Gap, w: n("1000"), h: n("2100"), sill: n("0"), panes: n("1"), left: false, away: false, open: n("0") },
-        CadCmd::Part => Kind::Part { spots: on_face(), kind: Stock::Socket, size: "M3".into(), len: n("12"), sunk: true, thread: false, bore: true, show: true, play: n("0.2"), flip: false, targets: vec![] },
+        CadCmd::Part => Kind::Part { spots: on_face(), kind: Stock::Socket, size: "M3".into(), len: n("12"), sunk: true, thread: false, bore: true, show: true, play: n("0.2"), flip: false, lift: n("0"), targets: vec![] },
         CadCmd::Extrude => Kind::Extrude { sketch: if last == 0 { open() } else { last }, profiles: vec![], extent: Extent::default(), start: n("0"), flip: false, taper: n("0"), thin: (last == 0 && open() != 0).then(wall), op: Op::New, targets: vec![] },
         CadCmd::Revolve => Kind::Revolve { sketch: last, profiles: vec![], axis: AxisRef::Z, angle: n("360"), middle: false, op: Op::New, targets: vec![] },
         CadCmd::Sweep => Kind::Sweep { sketch: last, profiles: vec![], path: 0, curves: vec![], twist: n("0"), op: Op::New, targets: vec![] },
@@ -1380,7 +1380,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
             spots_ui(ui, spots);
         }
-        Kind::Part { spots, kind, size, len, sunk, thread, bore, show, play, flip, .. } => {
+        Kind::Part { spots, kind, size, len, sunk, thread, bore, show, play, flip, lift, .. } => {
             ui.horizontal(|ui| {
                 if choice(ui, "stock", kind, &Stock::ALL.map(|s| (s, stock_name(s))), 168.0) && !kind.sizes().contains(&size.as_str()) {
                     *size = if *kind == Stock::Bearing { "608" } else { "M3" }.into();
@@ -1404,6 +1404,9 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             ui.checkbox(show, t("Teil als Körper zeigen", "Show the part as a body"));
             if *show && (kind.screw() || *kind == Stock::Nut) {
                 ui.checkbox(thread, t("Echtes Gewinde", "Real thread"));
+            }
+            if *show {
+                num_field(ui, t("Abstand zur Fläche", "Distance to the Face"), lift, v, mm, &mut false);
             }
             ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
             if let Some(m) = metric(size).filter(|_| kind.screw() && *bore) {

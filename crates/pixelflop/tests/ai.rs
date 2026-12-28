@@ -179,6 +179,38 @@ fn files_need_permission_and_errors_explain_themselves() {
     assert!(!d.join("keys.json").exists());
 }
 
+/// Vermittler melden Störungen auch in Antworten, die als gelungen gelten.
+#[test]
+fn passing_trouble_is_retried_and_explained() {
+    home("retry");
+    let mut a = headless();
+    let doc = with_image(&mut a);
+    let view = json!({"choices": [{"message": {"role": "assistant", "content": null, "reasoning_details": [{"type": "reasoning.text", "text": "hm"}], "tool_calls": [{"id": "t", "type": "function", "function": {"name": "view_image", "arguments": json!({"document": doc, "max_size": 64}).to_string()}}]}}]});
+    let down = json!({"error": {"code": 502, "message": "Provider returned error", "metadata": {"provider_name": "Beispiel", "raw": "{\"error\":{\"message\":\"overloaded\"}}"}}});
+    let empty = json!({"choices": [{"message": {"role": "assistant", "content": ""}}]});
+    let end = json!({"choices": [{"message": {"role": "assistant", "content": [{"type": "text", "text": "Fertig."}]}}]});
+    let half = json!({"choices": [{"error": {"code": "400", "message": "bad request"}, "message": {"role": "assistant", "content": "Hal"}}]});
+    let blind = json!({"error": {"code": 404, "message": "No endpoints found that support image input"}});
+    let (url, log) = service(vec![(200, view.clone()), (200, down), (200, empty), (200, end.clone()), (200, view), (404, blind), (200, end), (200, half)]);
+    connect(&mut a, Provider::OpenRouter, &url);
+    a.set.ai.conn_mut(Provider::OpenRouter).model = "openrouter/free".into();
+    for _ in 0..2 {
+        a.assist_send("Schau hin");
+        until(&mut a, "Ende", |a| !a.help.busy());
+        assert!(errors(&a).is_empty(), "{:?}", errors(&a));
+        assert!(matches!(a.help.lines.last(), Some(Line::Model(s)) if s == "Fertig."));
+    }
+    {
+        let log = log.lock().unwrap();
+        let pics = |i: usize| log[i].body["messages"].to_string().matches("data:image/png").count();
+        assert_eq!([1, 2, 3, 5, 6].map(pics), [1, 1, 0, 1, 0], "erst nach zwei Fehlern oder auf Ansage ohne Bild");
+        assert!(!log[1].body["messages"].to_string().contains("reasoning"));
+    }
+    a.assist_send("Weiter");
+    until(&mut a, "Fehler", |a| !a.help.busy());
+    assert!(errors(&a)[0].contains("400") && errors(&a)[0].contains("bad request"));
+}
+
 #[test]
 fn stopping_ends_the_work() {
     home("stop");

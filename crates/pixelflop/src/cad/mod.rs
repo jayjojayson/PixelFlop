@@ -4,6 +4,7 @@ pub mod assembly;
 pub mod band;
 pub mod card;
 pub mod cmd;
+pub mod fasten;
 pub mod form;
 pub mod free;
 pub mod looks;
@@ -17,6 +18,7 @@ pub mod laser;
 pub mod make;
 pub mod shop;
 pub mod slicer;
+pub mod studio;
 pub mod tools;
 pub mod view;
 pub mod world;
@@ -124,6 +126,8 @@ pub struct CadDoc {
     /// Ziel einer Kamerafahrt.
     pub goal: Option<Camera>,
     pub sel: Vec<(Pick, V3)>,
+    /// Licht und Kamera, wie sie im Fenster „Rendern“ zuletzt standen.
+    pub shot: Option<pixelflop_cad::trace::Shot>,
     pub hover: Option<(Pick, V3)>,
     /// Anfang des Auswahlrahmens, solange er aufgezogen wird.
     pub band: Option<Pos2>,
@@ -146,6 +150,9 @@ pub struct CadDoc {
     pub set: pixelflop_cad::asm::Values,
     pub lead: Option<u32>,
     pub film: Option<world::Film>,
+    /// Zuletzt durchfahrenes Gelenk und die Fundstelle, die gerade gezeigt wird.
+    pub swept: Option<fasten::Swept>,
+    pub mark: Option<V3>,
     /// Fertigen oder Berechnen, solange es offen ist.
     pub bench: Option<Box<bench::Bench>>,
     /// Explosionsansicht, 0 bis 1.
@@ -184,6 +191,7 @@ impl CadDoc {
             cam: Camera::default(),
             goal: None,
             sel: vec![],
+            shot: None,
             hover: None,
             band: None,
             mode: Mode::Idle,
@@ -202,6 +210,8 @@ impl CadDoc {
             set: Default::default(),
             lead: None,
             film: None,
+            swept: None,
+            mark: None,
             bench: None,
             spread: 0.0,
             apart: false,
@@ -228,6 +238,7 @@ impl CadDoc {
         self.play = None;
         self.dirty = *self.settled() != self.saved;
         self.clash.clear();
+        self.mark = None;
         (self.probe, self.diff) = (None, None);
         if let Some(f) = &mut self.film {
             (f.run, f.since) = (None, None);
@@ -465,6 +476,8 @@ pub struct Cad {
     pub lift: Option<ribbon::Lift>,
     /// Erlaubte Abweichung einer Skizze aus dem Schnitt; 0 richtet sich nach der Größe.
     pub trace: f64,
+    /// Kleinster erlaubter Abstand beim Durchfahren eines Gelenks.
+    pub air: f64,
     /// Flächen der schwebenden Boxen über der Ansicht.
     pub cards: Vec<eframe::egui::Rect>,
     /// Zeichnet die Ansicht auf der Grafikkarte, wenn sie dafür taugt.
@@ -474,6 +487,10 @@ pub struct Cad {
     pub search: String,
     /// Einstellungen des letzten gerenderten Bildes.
     pub shot: pixelflop_cad::trace::Shot,
+    /// Laufende Berechnungen von Bildern und Filmen.
+    pub work: Vec<studio::Work>,
+    /// Gemessene Strahlen je Sekunde, für die geschätzte Dauer.
+    pub speed: f64,
     /// Zuletzt gesehener Stand verknüpfter Dateien.
     pub seen: std::collections::HashMap<PathBuf, Option<crate::smart::Stamp>>,
     /// Gefundene Druckprogramme.
@@ -929,7 +946,7 @@ impl App {
             CadCmd::Edges => (d.edges, d.rev) = (!d.edges, d.rev + 1),
             CadCmd::Wire => (d.wire, d.rev) = (!d.wire, d.rev + 1),
             CadCmd::Origin => (d.origin, d.guide, d.rev) = (!d.origin, false, d.rev + 1),
-            c if matches!(c.group(), cmd::Group::Asm) || matches!(c, CadCmd::Link | CadCmd::Relink) => self.asm_run(c),
+            c if matches!(c.group(), cmd::Group::Asm) || matches!(c, CadCmd::Link | CadCmd::Relink | CadCmd::Bolts) => self.asm_run(c),
             c if c.shows() => self.looks_run(c),
             CadCmd::Brick if crate::ext::first_brick().is_none() => self.ext_manage(),
             c => self.form_new(c),
@@ -1085,7 +1102,7 @@ impl App {
     // ---- Sicherungen ----
 
     pub fn cad_autosave(&mut self) {
-        let due: Vec<_> = self.cad.docs.iter().filter(|d| d.dirty() && (d.autosaved != d.rev || matches!(&d.mode, Mode::Sketch(s) if s.changed()))).map(|d| (d.uid, d.rev, d.to_save(), d.past.clone(), Backup { title: d.title.clone(), path: d.path.clone(), file: PathBuf::new() })).collect();
+        let due: Vec<_> = self.cad.docs.iter().filter(|d| d.dirty() && (d.autosaved != d.rev || matches!(&d.mode, Mode::Sketch(s) if s.changed()))).map(|d| (d.uid, d.rev, d.to_save(), d.past.clone(), Backup { title: d.title.clone(), path: d.path.clone(), photo: None, file: PathBuf::new() })).collect();
         for (uid, rev, m, past, b) in due {
             let Some([file, info]) = self.session.files3d(uid) else { return };
             self.spawn(t("Sichere", "Backing up"), move || {

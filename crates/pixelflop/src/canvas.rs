@@ -6,7 +6,7 @@ use crate::commands::Cmd;
 use crate::doc::{Doc, Grey, Target, View};
 use crate::lang::t;
 use crate::theme::{semibold, tk};
-use crate::tools::{MarqueeStyle, ShapeMode, Tool};
+use crate::tools::{MarqueeStyle, PaintSet, ShapeMode, Tool};
 use crate::widgets::{checker, checker_quad};
 use eframe::egui::*;
 use pixelflop_core::adjust::GradientStop;
@@ -43,6 +43,7 @@ pub enum Act {
     TextBox { from: P, to: P },
     Pen { sub: usize, i: usize },
     PenFree(Vec<P>),
+    Curve { sub: usize, i: usize },
     PathDrag { sub: usize, i: usize, part: u8 },
     Ruler,
     RedEye { from: P, to: P },
@@ -281,11 +282,18 @@ impl App {
         Some(to_screen(b, &d.doc.color, &Proof::default()))
     }
     fn pick(&mut self, p: P, back: bool) {
+        let Some((c, ink)) = self.probe(p) else { return };
+        // Beim Loslassen werden die genauen Druckanteile gemerkt.
+        self.picked = ink.map(|i| (back, i)).or(self.picked);
+        if back { self.bg = c } else { self.fg = c }
+    }
+    /// Farbe des Gesamtbilds an dieser Stelle, bei Druckfarben mit ihren Anteilen.
+    fn probe(&self, p: P) -> Option<([u8; 4], Option<[f32; 4]>)> {
         let n = self.opt.sample;
-        let Some(d) = self.d() else { return };
+        let d = self.d()?;
         let r = IRect::from_size(p[0].floor() as i32 - n / 2, p[1].floor() as i32 - n / 2, n as u32, n as u32).intersect(&d.doc.rect());
         if r.is_empty() {
-            return;
+            return None;
         }
         let b = d.comp.render(&d.doc, r);
         let (mut s, mut a) = ([0f32; 4], 0f32);
@@ -297,16 +305,14 @@ impl App {
             a += q[3];
         }
         if a <= 0.0 {
-            return;
+            return None;
         }
         let v = s.map(|v| v / a);
         let setup = &d.doc.color;
-        let c = if setup.is_cmyk() {
-            // Beim Loslassen werden die genauen Druckanteile gemerkt.
+        Some(if setup.is_cmyk() {
             let ink = v.map(|v| (255.0 - v) / 2.55);
             let c = setup.rgb_of(ink);
-            self.picked = Some((back, ink));
-            [c[0], c[1], c[2], 255]
+            ([c[0], c[1], c[2], 255], Some(ink))
         } else {
             let mut one = d.doc.blank(1, 1);
             one.put(0, 0, [v[0], v[1], v[2], 255.0]);
@@ -315,9 +321,8 @@ impl App {
             }
             one.set_depth(8);
             let c = one.get(0, 0);
-            [c[0], c[1], c[2], 255]
-        };
-        if back { self.bg = c } else { self.fg = c }
+            ([c[0], c[1], c[2], 255], None)
+        })
     }
 
     // ---- Verschieben ----
@@ -627,10 +632,13 @@ impl App {
         if tool == Tool::Correct && !self.aim_correction() {
             return;
         }
-        let erase = tool == Tool::Correct && self.ctx.input(|i| i.modifiers.alt);
+        let pick = tool == Tool::SelectBrush;
+        let alt = self.ctx.input(|i| i.modifiers.alt);
+        let erase = self.opt.erase || (alt || pick && self.opt.combine == Combine::Subtract) && (pick || tool == Tool::Correct);
         let brush = self.opt.brush(tool);
-        let mask = tool != Tool::Correct && self.d().is_some_and(|d| d.grey().is_some());
-        let mut track = Box::new(actions::Stroke { tool: format!("{tool:?}"), brush: brush.clone(), set: self.opt.paint_set(), mask, offset: None, points: vec![], pens: vec![] });
+        let mask = !pick && tool != Tool::Correct && self.d().is_some_and(|d| d.grey().is_some());
+        let set = PaintSet { erase, ..self.opt.paint_set() };
+        let mut track = Box::new(actions::Stroke { tool: format!("{tool:?}"), brush: brush.clone(), set, mask, offset: None, points: vec![], pens: vec![] });
         let (fg, bg) = (self.fg, self.bg);
         let name = tool.name().to_string();
         let uid = self.d().map(|d| d.uid);
@@ -646,13 +654,13 @@ impl App {
             _ => vec![],
         };
         let from = if line { self.last_paint.filter(|l| Some(l.0) == uid).map(|l| l.1) } else { None };
-        if let Some(target) = self.d().and_then(|d| d.grey()) {
+        if let Some(target) = self.d().and_then(|d| if pick { Some(Grey::Quick) } else { d.grey() }) {
             let grey = |c: [u8; 4]| {
                 let v = luma(c[0], c[1], c[2]);
                 [v, v, v, 255]
             };
             let (kind, color) = match tool {
-                Tool::Correct => (PaintKind::Brush, if erase { [0, 0, 0, 255] } else { [255; 4] }),
+                Tool::Correct | Tool::SelectBrush => (PaintKind::Brush, if erase { [0, 0, 0, 255] } else { [255; 4] }),
                 Tool::Brush => (PaintKind::Brush, grey(fg)),
                 Tool::Pencil => (PaintKind::Pencil, grey(fg)),
                 Tool::Mixer => {
@@ -673,6 +681,10 @@ impl App {
             };
             let Some(d) = self.dm() else { return };
             let full = d.doc.rect();
+            if pick && d.doc.selection.is_none() {
+                // Ohne Auswahl beginnt man mit nichts, nicht mit allem.
+                d.doc.selection = Some(Arc::new(Mask::new(d.doc.width, d.doc.height, 0)));
+            }
             if target == Grey::Mask {
                 let Some(m) = d.doc.active_mut().and_then(|l| l.mask.as_mut()) else { return };
                 let r = IRect::from_size(m.x, m.y, m.data.w, m.data.h);
@@ -820,7 +832,7 @@ impl App {
                 g.patch(&mut d.doc, buf, r);
             }
         } else {
-            let plain = d.doc.all_layers().iter().all(|l| l.style.is_none());
+            let plain = d.doc.all_layers().iter().all(|l| l.style.is_none()) && pixelflop_core::near::reach(&d.doc) == 0;
             if let Some(l) = d.doc.active_mut() {
                 pt.stroke.catch_up(Arc::make_mut(&mut l.pixels));
                 pt.stroke.finish(Arc::make_mut(&mut l.pixels));
@@ -830,6 +842,9 @@ impl App {
         if pt.stroke.touched.is_empty() {
             d.doc = d.hist.now().clone();
             return;
+        }
+        if pt.track.tool == "SelectBrush" && d.doc.selection.as_ref().is_some_and(|s| s.is_blank()) {
+            d.doc.selection = None;
         }
         d.commit(&pt.name);
         match area {
@@ -1388,14 +1403,24 @@ impl App {
             }
             return true;
         }
-        if matches!(self.tool, Tool::Pen | Tool::PathSelect) {
+        if matches!(self.tool, Tool::Pen | Tool::PenCurve | Tool::PathSelect) {
+            let bend = self.tool == Tool::PenCurve;
             let Some(d) = self.dm() else { return false };
             match key {
                 Key::Enter | Key::Escape if d.pen_open => d.pen_open = false,
                 Key::Backspace | Key::Delete if !d.path_work.is_empty() => {
-                    if let Some((s, i)) = d.pen_sel.take() {
+                    let hit = d.pen_sel.take().or_else(|| if bend { Some((d.path_work.len().checked_sub(1)?, d.path_work.last()?.anchors.len().checked_sub(1)?)) } else { None });
+                    if let Some((s, i)) = hit {
+                        let mut on = Self::curve_flags(d, s);
                         if let Some(sp) = d.path_work.get_mut(s).filter(|sp| i < sp.anchors.len()) {
                             sp.anchors.remove(i);
+                            sp.closed &= sp.anchors.len() > 1;
+                            if bend {
+                                on.remove(i);
+                                sp.round_at(&on, i.min(on.len().saturating_sub(1)));
+                                sp.round_at(&on, i.saturating_sub(1));
+                                d.curve = (s, on);
+                            }
                         }
                     } else if let Some(s) = d.path_work.last_mut() {
                         s.anchors.pop();
@@ -1450,8 +1475,10 @@ impl App {
         // Bild
         let play = self.play_texture().or_else(|| self.motion_texture());
         let skin = self.onion_texture();
+        let veil = (self.tool == Tool::SelectBrush && self.opt.veil).then_some(self.opt.veil_color).map(|c| [c[0], c[1], c[2]]);
         let Some(d) = self.docs.get_mut(self.cur) else { return };
         let Some(view) = d.view else { return };
+        d.show_veil(veil.filter(|_| d.doc.selection.is_some()));
         let map = Map::new(rect, view, ppp);
         let p = ui.painter().with_clip_rect(rect);
         let (w, h) = (d.shown().width as f32, d.shown().height as f32);
@@ -1823,6 +1850,7 @@ impl App {
             Tool::EraserMagic | Tool::Bucket => self.flood(p),
             Tool::Gradient => self.act = Act::Gradient { from: p, to: p },
             Tool::Pen => self.pen_press(p, map),
+            Tool::PenCurve => self.curve_press(p, m, map, dbl),
             Tool::PenFree => self.act = Act::PenFree(vec![p]),
             Tool::PathSelect => self.path_press(p, map),
             Tool::Text => self.act = Act::TextBox { from: p, to: p },
@@ -1946,6 +1974,10 @@ impl App {
                         a.hin = [2.0 * a.p[0] - q[0], 2.0 * a.p[1] - q[1]];
                     }
                 }
+            }
+            Act::Curve { sub, i } => {
+                let (sub, i) = (*sub, *i);
+                self.curve_move(sub, i, p);
             }
             Act::PenFree(pts) => {
                 if pts.last().is_none_or(|l| dist(*l, p) * map.s > 2.0) {
@@ -2121,7 +2153,7 @@ impl App {
             }
             Act::Lasso { pts, mode, .. } => self.finish_polygon(pts, mode),
             Act::Warp => self.warp_release(),
-            Act::Pen { .. } | Act::PathDrag { .. } => self.path_changed(),
+            Act::Pen { .. } | Act::PathDrag { .. } | Act::Curve { .. } => self.path_changed(),
             a @ (Act::PatchDrag { .. } | Act::PerspNew { .. } | Act::Persp { .. } | Act::AreaNew { .. } | Act::AreaDrag { .. } | Act::PinDrag { .. }) => self.extra_release(a, p, m, map),
             Act::Quick { .. } => {
                 if let Some(d) = self.dm() {
@@ -2257,6 +2289,68 @@ impl App {
             self.act = Act::Pen { sub: d.path_work.len() - 1, i: 0 };
         }
     }
+    /// Welche Punkte eines Teilpfads der Kurvenstift rundet.
+    fn curve_flags(d: &Doc, sub: usize) -> Vec<bool> {
+        let Some(s) = d.path_work.get(sub) else { return vec![] };
+        if d.curve.0 == sub && d.curve.1.len() == s.anchors.len() { d.curve.1.clone() } else { s.smooth() }
+    }
+    fn curve_press(&mut self, p: P, m: Modifiers, map: Map, dbl: bool) {
+        let op = self.opt.path_op;
+        let Some(d) = self.dm() else { return };
+        let last = d.path_work.len().saturating_sub(1);
+        // Solange ein Pfad offen ist, geht es nur um ihn.
+        let subs = if d.pen_open { last..d.path_work.len() } else { 0..d.path_work.len() };
+        let near = |q: P| dist(q, p) * map.s < 9.0;
+        let hit = subs.clone().rev().find_map(|s| d.path_work[s].anchors.iter().rposition(|a| near(a.p)).map(|i| (s, i)));
+        if let Some((sub, i)) = hit {
+            let mut on = Self::curve_flags(d, sub);
+            let n = on.len();
+            let s = &mut d.path_work[sub];
+            if m.alt || dbl {
+                on[i] = !on[i];
+                s.round_at(&on, i);
+            } else if d.pen_open && i == 0 && n > 2 {
+                s.closed = true;
+                d.pen_open = false;
+                s.round_at(&on, 0);
+            }
+            (d.pen_sel, d.curve) = (Some((sub, i)), (sub, on));
+            self.act = Act::Curve { sub, i };
+            return;
+        }
+        d.pen_sel = None;
+        let line = subs.filter_map(|s| d.path_work[s].nearest(p).map(|(i, e)| (s, i, e))).filter(|h| h.2 * map.s < 6.0).min_by(|a, b| a.2.total_cmp(&b.2));
+        let (sub, i) = match line {
+            Some((s, i, _)) => (s, i + 1),
+            None if d.pen_open => (last, d.path_work[last].anchors.len()),
+            None => {
+                let op = op.filter(|_| !d.path_work.is_empty());
+                d.path_work.push(SubPath { anchors: vec![], closed: false, op });
+                d.pen_open = true;
+                (d.path_work.len() - 1, 0)
+            }
+        };
+        let mut on = Self::curve_flags(d, sub);
+        on.insert(i, !m.alt);
+        let s = &mut d.path_work[sub];
+        s.anchors.insert(i, Anchor::corner(p));
+        s.round_at(&on, i);
+        d.curve = (sub, on);
+        if line.is_some() {
+            d.pen_sel = Some((sub, i));
+        }
+        self.act = Act::Curve { sub, i };
+    }
+    fn curve_move(&mut self, sub: usize, i: usize, p: P) {
+        let Some(d) = self.dm() else { return };
+        let on = Self::curve_flags(d, sub);
+        let Some(s) = d.path_work.get_mut(sub) else { return };
+        if let Some(a) = s.anchors.get_mut(i).filter(|a| a.p != p) {
+            *a = Anchor::corner(p);
+            s.round_at(&on, i);
+        }
+        d.curve = (sub, on);
+    }
     fn path_press(&mut self, p: P, map: Map) {
         let Some(d) = self.dm() else { return };
         let near = |q: P| dist(q, p) * map.s < 8.0;
@@ -2390,9 +2484,23 @@ impl App {
         }
 
         // Pfad
-        let show_path = matches!(self.tool, Tool::Pen | Tool::PenFree | Tool::PathSelect) || self.tool.is_shape() || paths;
+        let show_path = matches!(self.tool, Tool::Pen | Tool::PenCurve | Tool::PenFree | Tool::PathSelect) || self.tool.is_shape() || paths;
         if show_path {
-            let edit = matches!(self.tool, Tool::Pen | Tool::PathSelect);
+            let edit = matches!(self.tool, Tool::Pen | Tool::PenCurve | Tool::PathSelect);
+            // Beim Kurvenstift zeigt die Linie schon vor dem Klick, wie sie sich legt.
+            if let (Tool::PenCurve, true, Act::None, Some(c), Some(s)) = (self.tool, d.pen_open, &self.act, self.ui.cursor, d.path_work.last()) {
+                let mut on = Self::curve_flags(d, d.path_work.len() - 1);
+                let mut s = s.clone();
+                if s.anchors.iter().all(|a| dist(a.p, c) * map.s >= 9.0) {
+                    s.anchors.push(Anchor::corner(c));
+                    on.push(true);
+                    s.round_at(&on, on.len() - 1);
+                    for i in on.len().saturating_sub(3)..on.len() - 1 {
+                        let (a, b) = (&s.anchors[i], &s.anchors[i + 1]);
+                        p.add(epaint::CubicBezierShape::from_points_stroke([a.p, a.hout, b.hin, b.p].map(|q| map.scr(q)), false, Color32::TRANSPARENT, Stroke::new(1.5, k.accent2.gamma_multiply(0.5))));
+                    }
+                }
+            }
             for (si, s) in d.path_work.iter().enumerate() {
                 let n = s.anchors.len();
                 let segs = if s.closed { n } else { n.saturating_sub(1) };
@@ -2556,6 +2664,25 @@ impl App {
                 p.add(e);
             }
         }
+        // Lupe der Pipette
+        if let (true, Some(q), Some(d)) = (over && self.opt.loupe && (alt_pick || self.tool == Tool::Eyedropper), self.ui.cursor, self.d()) {
+            let cell = (70.0 / self.opt.sample as f32).clamp(2.5, 9.0);
+            let side = (Self::LOUPE * 2.0 / cell).ceil() as i32 | 1;
+            let r = IRect::from_size(q[0].floor() as i32 - side / 2, q[1].floor() as i32 - side / 2, side as u32, side as u32);
+            if let (false, Some((c, _))) = (r.intersect(&d.doc.rect()).is_empty(), self.probe(q)) {
+                let b = d.comp.view(&d.doc, r, &Proof { screen: crate::system::screen(), ..d.proof() });
+                let full = d.doc.rect();
+                let px = |x: i32, y: i32| {
+                    let v = b.get(x, y);
+                    let inside = full.x0 <= x + r.x0 && x + r.x0 < full.x1 && full.y0 <= y + r.y0 && y + r.y0 < full.y1;
+                    if inside { Color32::from_gray(150).blend(Color32::from_rgba_unmultiplied(v[0], v[1], v[2], v[3])) } else { k.bar2 }
+                };
+                let far = Self::LOUPE + 40.0;
+                let at = cursor + vec2(0.0, if cursor.y - far - Self::LOUPE < rect.min.y { far } else { -far });
+                let back = matches!(self.act, Act::Pick { back: true }) || (m.alt && !alt_pick);
+                Self::loupe(p, at, cell, side, self.opt.sample, &px, c, if back { self.bg } else { self.fg });
+            }
+        }
         if let (Tool::Stamp | Tool::Heal, Some(src)) = (self.tool, self.clone_from) {
             let at = match (&self.act, self.clone_off, self.ui.cursor) {
                 (Act::Paint(pt), Some(o), _) => [pt.last[0] + o[0], pt.last[1] + o[1]],
@@ -2575,6 +2702,64 @@ impl App {
         if quick {
             p.text(rect.left_top() + vec2(14.0, 12.0), Align2::LEFT_TOP, t("Maskierungsmodus", "Quick Mask Mode"), semibold(12.0), k.danger);
         }
+    }
+
+    /// Halbmesser der Lupe ohne ihren Ring.
+    const LOUPE: f32 = 56.0;
+    /// Vergrößerte Bildpunkte in einem Ring, der oben die neue und unten die bisherige Farbe zeigt.
+    #[allow(clippy::too_many_arguments)]
+    fn loupe(p: &Painter, c: Pos2, cell: f32, side: i32, area: i32, px: &dyn Fn(i32, i32) -> Color32, new: [u8; 4], old: [u8; 4]) {
+        let r = Self::LOUPE;
+        let mut m = Mesh::default();
+        for (x, y) in (0..side).flat_map(|y| (0..side).map(move |x| (x, y))) {
+            let q = c + vec2((x - side / 2) as f32, (y - side / 2) as f32) * cell;
+            if q.distance(c) < r + 4.0 {
+                m.add_colored_rect(Rect::from_center_size(q, Vec2::splat(cell)), px(x, y));
+            }
+        }
+        p.add(m);
+        let half = |from: f32, color: [u8; 4]| {
+            let v = (0..=48).map(|i| c + Vec2::angled(from + i as f32 / 48.0 * std::f32::consts::PI) * (r + 6.0)).collect();
+            p.add(Shape::line(v, Stroke::new(13.0, Color32::from_rgb(color[0], color[1], color[2]))));
+        };
+        half(std::f32::consts::PI, new);
+        half(0.0, old);
+        for (r, w) in [(r, Color32::from_white_alpha(200)), (r + 12.5, Color32::from_white_alpha(200)), (r + 13.5, Color32::from_black_alpha(150))] {
+            p.circle_stroke(c, r, Stroke::new(1.0, w));
+        }
+        let mid = Rect::from_center_size(c, Vec2::splat(cell * area as f32));
+        p.rect_stroke(mid.expand(1.0), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+        p.rect_stroke(mid, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
+        let g = p.layout_no_wrap(format!("#{:02X}{:02X}{:02X}", new[0], new[1], new[2]), FontId::monospace(11.5), Color32::WHITE);
+        let b = Rect::from_center_size(c + vec2(0.0, r - 14.0), g.size() + vec2(12.0, 4.0));
+        p.rect_filled(b, 5.0, Color32::from_black_alpha(190));
+        p.galley(b.min + vec2(6.0, 2.0), g, Color32::WHITE);
+    }
+    /// Nimmt das Ergebnis der Aufnahme vom Bildschirm an und zeigt die Lupe, wo das System keine hat.
+    pub fn screen_pick_tick(&mut self, ctx: &Context) {
+        use pixelflop_sys::pick::{self, Picked};
+        match pick::take() {
+            Some(Picked::Color([r, g, b])) => {
+                if self.pick_back { self.bg = [r, g, b, 255] } else { self.fg = [r, g, b, 255] }
+                self.note_colors();
+            }
+            Some(Picked::Missing) => self.toast(t("Dieses System bietet keine Farbaufnahme vom Bildschirm an.", "This system does not offer picking colors from the screen.")),
+            _ => {}
+        }
+        if let Some(a) = pick::around().filter(|a| a.side > 0 && a.px.len() == a.side * a.side) {
+            let at = self.ui.canvas.unwrap_or(ctx.content_rect()).center();
+            let p = ctx.layer_painter(eframe::egui::LayerId::new(Order::Tooltip, Id::unique("screen-loupe")));
+            let px = |x: i32, y: i32| {
+                let c = a.px[y as usize * a.side + x as usize];
+                Color32::from_rgb(c[0], c[1], c[2])
+            };
+            let c = a.px[a.px.len() / 2];
+            Self::loupe(&p, at, 9.0, a.side as i32, 1, &px, [c[0], c[1], c[2], 255], if self.pick_back { self.bg } else { self.fg });
+        }
+    }
+    pub fn pick_screen(&mut self) {
+        self.pick_back = self.ctx.input(|i| i.modifiers.alt);
+        pixelflop_sys::pick::start();
     }
 
     fn rulers(&mut self, ui: &mut Ui, outer: Rect, rect: Rect, map: Map) {

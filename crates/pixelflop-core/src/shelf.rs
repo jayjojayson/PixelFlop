@@ -1,6 +1,7 @@
 //! Fotos verwalten: Vorschau und Angaben lesen, Marken neben den Originalen ablegen, suchen,
 //! Serien erkennen und umbenennen. Die Fotos selbst bleiben dabei unberührt.
 
+use crate::area::Recipe;
 use crate::buffer::{PixelBuf, lumaf};
 use crate::color::{self, Intent, Mode};
 use crate::compose::Compositor;
@@ -46,10 +47,99 @@ pub fn clear_side(p: &Path) {
         }
     }
 }
-/// Unsere und fremde Begleitdateien, die genau zu diesem Foto gehören.
-fn followers(p: &Path) -> Vec<(PathBuf, &'static str)> {
+/// Unsere und fremde Begleitdateien, die genau zu diesem Foto gehören, und ihr Name neben `to`.
+fn followers(p: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> {
     let [a, b, _] = places(p);
-    [(a, ".pixelflop.xmp"), (b, ".xmp")].into_iter().filter(|f| f.0.exists()).collect()
+    let mut v = vec![(a, beside(to, ".pixelflop.xmp")), (b, beside(to, ".xmp"))];
+    if is_copy(p) && layers(p) != p {
+        v.push((layers(p), layers(to)));
+    }
+    v.retain(|f| f.0.exists());
+    v
+}
+
+// ---- Geänderte Fassungen ----
+
+/// Anhang am Namen einer Fassung, die in der Bildbearbeitung entstanden ist.
+pub const COPY: &str = "_changed_copy";
+
+fn stem(p: &Path) -> String {
+    p.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+/// Name des Originals und Rest hinter dem Anhang, etwa `-2`.
+fn copied(stem: &str) -> Option<(&str, &str)> {
+    let (a, n) = stem.rsplit_once(COPY)?;
+    let nr = |n: &str| n.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (!a.is_empty() && (n.is_empty() || nr(n))).then_some((a, n))
+}
+pub fn is_copy(p: &Path) -> bool {
+    copied(&stem(p)).is_some()
+}
+/// Datei mit den Ebenen einer geänderten Fassung. Sie liegt daneben und heißt genauso.
+pub fn layers(copy: &Path) -> PathBuf {
+    copy.with_extension("pixelflop")
+}
+/// Das passende Original unter mehreren Dateien gleichen Namens: erst dieselbe Endung, dann Kameradateien.
+fn best<'a>(copy: &Path, list: impl Iterator<Item = &'a PathBuf>) -> Option<&'a PathBuf> {
+    let ext = io::extension(copy);
+    list.min_by_key(|p| (io::extension(p) != ext, !is_raw(p), (*p).clone()))
+}
+fn siblings(p: &Path) -> Vec<PathBuf> {
+    let dir = p.parent().map(std::fs::read_dir);
+    dir.into_iter().flatten().flatten().flatten().map(|e| e.path()).filter(|f| io::OPEN_EXT.contains(&io::extension(f).as_str())).collect()
+}
+/// Original einer geänderten Fassung, sofern es noch daneben liegt.
+pub fn origin(copy: &Path) -> Option<PathBuf> {
+    let s = stem(copy);
+    let (a, _) = copied(&s)?;
+    let v: Vec<PathBuf> = siblings(copy).into_iter().filter(|f| stem(f) == a).collect();
+    best(copy, v.iter()).cloned()
+}
+/// Fertiges Bild zu einer Datei mit Ebenen.
+pub fn flat_of(layers: &Path) -> Option<PathBuf> {
+    let s = stem(layers);
+    siblings(layers).into_iter().find(|f| f != layers && stem(f) == s)
+}
+/// Freier Name für eine neue geänderte Fassung. Formate, die sich nicht gut schreiben lassen, werden zu JPEG oder PNG.
+pub fn copy_name(orig: &Path) -> PathBuf {
+    let own = io::extension(orig);
+    let ext = match own.as_str() {
+        "png" | "webp" | "tif" | "tiff" | "bmp" | "tga" | "qoi" | "jpg" | "jpeg" | "psd" | "psb" | "pixelflop" => own.as_str(),
+        "heic" if flat::Format::here().any(|f| f == flat::Format::Heic) => "heic",
+        "gif" | "svg" | "ico" | "ora" | "kra" | "xcf" | "pdn" => "png",
+        "exr" | "hdr" => "exr",
+        _ => "jpg",
+    };
+    let s = stem(orig);
+    let taken: HashSet<String> = siblings(orig).iter().map(|f| stem(f).to_lowercase()).collect();
+    let name = (1..).map(|i| if i == 1 { format!("{s}{COPY}") } else { format!("{s}{COPY}-{i}") }).find(|n| !taken.contains(&n.to_lowercase())).unwrap_or_default();
+    orig.with_file_name(format!("{name}.{ext}"))
+}
+/// Geänderte Fassungen und ihre Originale, beide aus der Liste.
+pub fn pairs(list: &[Photo]) -> HashMap<PathBuf, PathBuf> {
+    let mut by: HashMap<(Option<&Path>, String), Vec<&PathBuf>> = HashMap::new();
+    for p in list {
+        by.entry((p.path.parent(), stem(&p.path))).or_default().push(&p.path);
+    }
+    let of = |p: &PathBuf| {
+        let s = stem(p);
+        let v = by.get(&(p.parent(), copied(&s)?.0.to_string()))?;
+        best(p, v.iter().copied()).cloned()
+    };
+    list.iter().filter_map(|p| Some((p.path.clone(), of(&p.path)?))).collect()
+}
+/// Stellt jede geänderte Fassung gleich hinter ihr Original.
+pub fn together(v: &mut Vec<Photo>, pairs: &HashMap<PathBuf, PathBuf>) {
+    let (mut copies, rest): (Vec<Photo>, Vec<Photo>) = std::mem::take(v).into_iter().partition(|p| pairs.contains_key(&p.path));
+    copies.sort_by(|a, b| natural(&a.name(), &b.name()));
+    let mut by: HashMap<&PathBuf, Vec<Photo>> = HashMap::new();
+    copies.into_iter().for_each(|c| by.entry(&pairs[&c.path]).or_default().push(c));
+    // Auch eine Fassung kann selbst wieder Original sein, daher von vorn nach hinten.
+    let mut todo: Vec<Photo> = rest.into_iter().rev().collect();
+    while let Some(p) = todo.pop() {
+        todo.extend(by.remove(&p.path).into_iter().flatten().rev());
+        v.push(p);
+    }
 }
 
 // ---- Ansehen ----
@@ -103,7 +193,7 @@ pub fn base(p: &Path, data: &[u8], side: u32) -> Result<Base> {
     Ok(Base { full: [b.w, b.h], px: small(b, side), start })
 }
 /// Bild in sRGB mit 8 Bit, höchstens `side` Pixel lang. Dazu die volle Größe.
-pub fn picture(p: &Path, data: &[u8], develop: Option<&[f32]>, side: u32) -> Result<(PixelBuf, [u32; 2])> {
+pub fn picture(p: &Path, data: &[u8], develop: Option<&Recipe>, side: u32) -> Result<(PixelBuf, [u32; 2])> {
     if develop.is_none() && raw::is_raw(data, &io::extension(p)) {
         if let Some(b) = raw::preview(data) {
             let full = [b.w, b.h];
@@ -111,20 +201,21 @@ pub fn picture(p: &Path, data: &[u8], develop: Option<&[f32]>, side: u32) -> Res
         }
     }
     let b = base(p, data, side)?;
-    let v = develop.unwrap_or(&b.start);
-    let mut o = if v.iter().all(|v| *v == 0.0) { b.px } else { photo::develop(&b.px, v) };
+    let start = Recipe::from(b.start);
+    let r = develop.unwrap_or(&start);
+    let mut o = if r.is_plain() { b.px } else { r.develop(&b.px) };
     o.set_depth(8);
     Ok((o, b.full))
 }
 /// Foto in voller Größe, so wie die Begleitdatei es will: Pixel, Farben und Auflösung.
 pub fn finished(p: &Path, s: Option<&Side>) -> Result<(PixelBuf, color::ColorSetup, f32)> {
-    let dev = s.and_then(|s| s.develop.as_deref());
+    let dev = s.and_then(|s| s.develop.as_ref());
     if dev.is_none() && !is_raw(p) {
         let d = io::open(p)?.doc;
         return Ok((Compositor::default().flatten(&d), d.color.clone(), d.dpi));
     }
     let b = base(p, &std::fs::read(p)?, u32::MAX)?;
-    let mut o = photo::develop(&b.px, dev.unwrap_or(&b.start));
+    let mut o = dev.unwrap_or(&b.start.into()).develop(&b.px);
     o.set_depth(if b.px.depth() > 8 { 16 } else { 8 });
     Ok((o, Default::default(), 300.0))
 }
@@ -401,7 +492,9 @@ pub fn exposure(s: &Shot) -> Option<f64> {
 pub fn groups(list: &[Photo], gap: i64) -> Vec<Group> {
     // RAW und JPEG derselben Aufnahme zählen einmal.
     let mut seen = HashSet::new();
-    let mut v: Vec<&Photo> = list.iter().filter(|p| p.shot().is_some_and(|s| seconds(&s.taken).is_some())).collect();
+    // Geänderte Fassungen tragen die Zeit ihres Originals, sind aber keine eigene Aufnahme.
+    let made = pairs(list);
+    let mut v: Vec<&Photo> = list.iter().filter(|p| !made.contains_key(&p.path)).filter(|p| p.shot().is_some_and(|s| seconds(&s.taken).is_some())).collect();
     v.sort_by(|a, b| a.when().cmp(&b.when()).then_with(|| natural(&a.name(), &b.name())));
     v.retain(|p| seen.insert(p.path.with_extension("")));
     let near = |a: &Photo, b: &Photo| {
@@ -494,7 +587,8 @@ fn clean(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
     s.trim().trim_matches('.').chars().take(180).collect::<String>().trim().into()
 }
-/// Neue Namen für die Fotos, ohne etwas zu ändern. Zusammengehörige Dateien (RAW und JPEG) bleiben zusammen.
+/// Neue Namen für die Fotos, ohne etwas zu ändern. Zusammengehörige Dateien (RAW und JPEG) bleiben zusammen,
+/// geänderte Fassungen folgen ihrem Original, auch wenn sie nicht in der Liste stehen.
 pub fn plan(list: &[&Photo], p: &Pattern) -> Vec<(PathBuf, PathBuf)> {
     let from: HashSet<&PathBuf> = list.iter().map(|p| &p.path).collect();
     let mut stems: HashMap<PathBuf, String> = HashMap::new();
@@ -504,7 +598,12 @@ pub fn plan(list: &[&Photo], p: &Pattern) -> Vec<(PathBuf, PathBuf)> {
     let key = |f: &Path| PathBuf::from(f.to_string_lossy().to_lowercase());
     let old: HashSet<PathBuf> = from.iter().map(|f| key(f)).collect();
     let mut out = vec![];
+    let mut later: Vec<(PathBuf, PathBuf)> = vec![];
     for q in list {
+        if let Some(o) = origin(&q.path).filter(|o| from.contains(o)) {
+            later.push((q.path.clone(), o));
+            continue;
+        }
         let group = q.path.with_extension("");
         let ext = q.path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let fits = |s: &str, taken: &HashSet<PathBuf>| {
@@ -526,14 +625,40 @@ pub fn plan(list: &[&Photo], p: &Pattern) -> Vec<(PathBuf, PathBuf)> {
         taken.insert(key(&to));
         out.push((q.path.clone(), to));
     }
+    let mut dirs = HashSet::new();
+    for q in list.iter().filter(|q| dirs.insert(q.path.parent())) {
+        for f in siblings(&q.path).into_iter().filter(|f| is_copy(f) && !from.contains(f)) {
+            // Die Datei mit den Ebenen geht beim Umbenennen von selbst mit.
+            if io::extension(&f) == "pixelflop" && flat_of(&f).is_some() {
+                continue;
+            }
+            later.extend(origin(&f).filter(|o| from.contains(o)).map(|o| (f, o)));
+        }
+    }
+    // Kurze Namen zuerst: Eine Fassung kann selbst wieder Original sein.
+    later.sort_by_key(|l| (stem(&l.0).len(), l.0.clone()));
+    for (f, o) in later {
+        let (old, new) = (stem(&o), out.iter().find(|x| x.0 == o).map(|x| stem(&x.1)));
+        let Some((new, tail)) = new.zip(stem(&f).strip_prefix(&old).map(str::to_string)) else { continue };
+        let ext = f.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let to = f.with_file_name(format!("{new}{tail}{ext}"));
+        if to == f || !taken.contains(&key(&to)) && (!to.exists() || old_names(&out, &to)) {
+            taken.insert(key(&to));
+            out.push((f, to));
+        }
+    }
     out
+}
+/// Wird diese Datei selbst gerade umbenannt?
+fn old_names(list: &[(PathBuf, PathBuf)], p: &Path) -> bool {
+    list.iter().any(|l| l.0 == p)
 }
 /// Benennt um, samt Begleitdateien. Geht etwas schief, trägt am Ende alles wieder den alten Namen.
 pub fn rename(list: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
     let mut all: Vec<(PathBuf, PathBuf)> = vec![];
     for (a, b) in list.iter().filter(|(a, b)| a != b) {
         all.push((a.clone(), b.clone()));
-        all.extend(followers(a).into_iter().map(|(f, end)| (f, beside(b, end))));
+        all.extend(followers(a, b));
     }
     let mut done: Vec<(PathBuf, PathBuf)> = vec![];
     let mut go = || {
@@ -590,6 +715,7 @@ impl Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::area::{Area, Form};
 
     fn photo(name: &str, taken: &str, time: f64, print: u64) -> Photo {
         let shot = Shot { model: "K".into(), taken: taken.into(), time, aperture: 8.0, iso: 100, focal: 50.0, ..Default::default() };
@@ -618,7 +744,8 @@ mod tests {
         std::fs::write(&p, b"x").unwrap();
         let mut v = vec![0.0; photo::COUNT];
         v[2] = 0.35;
-        let s = Side { info: FileInfo { rating: 4, keywords: vec!["Meer & Strand".into()], ..Default::default() }, label: 3, reject: true, develop: Some(v), own: true };
+        let area = Area { edges: true, ..Area::new(Form::Round { mid: [0.25, 0.5], size: [0.1, 0.2], turn: 12.5, soft: 0.5 }) };
+        let s = Side { info: FileInfo { rating: 4, keywords: vec!["Meer & Strand".into()], ..Default::default() }, label: 3, reject: true, develop: Some(Recipe { v, areas: vec![area] }), own: true };
         set_side(&p, &s).unwrap();
         assert_eq!(side(&p).unwrap(), s);
         assert!(d.join("a.jpg.xmp").exists() && std::fs::read(&p).unwrap() == b"x");
@@ -645,6 +772,40 @@ mod tests {
         v.push(photo("c.nef", &t(55), 0.01, 1));
         let g = groups(&v, 2);
         assert_eq!(g.iter().map(|g| (g.kind, g.items.len(), g.best)).collect::<Vec<_>>(), [(Kind::Bracket, 3, 1), (Kind::Bracket, 3, 1), (Kind::Burst, 4, 2)]);
+    }
+    #[test]
+    fn changed_copies_belong_to_their_original() {
+        let d = dir("copy");
+        let make = |n: &str| {
+            std::fs::write(d.join(n), n).unwrap();
+            d.join(n)
+        };
+        let a = make("IMG_1.jpg");
+        let c = copy_name(&a);
+        assert_eq!(c, d.join("IMG_1_changed_copy.jpg"));
+        make("IMG_1_changed_copy.jpg");
+        make("IMG_1_changed_copy.pixelflop");
+        assert_eq!(copy_name(&a), d.join("IMG_1_changed_copy-2.jpg"));
+        assert_eq!(copy_name(&d.join("X.NEF")), d.join("X_changed_copy.jpg"));
+        assert!(origin(&c).as_ref() == Some(&a) && origin(&a).is_none() && flat_of(&layers(&c)) == Some(c.clone()));
+        let b = make("IMG_2.jpg");
+        let mut v: Vec<Photo> = [&c, &b, &a].map(|p| Photo::new(p.clone())).into();
+        let m = pairs(&v);
+        assert_eq!(m, HashMap::from([(c.clone(), a.clone())]));
+        together(&mut v, &m);
+        assert_eq!(v.iter().map(|p| &p.path).collect::<Vec<_>>(), [&b, &a, &c]);
+        // Beim Umbenennen gehen die Fassung und ihre Ebenen mit dem Original.
+        let l = plan(&[&v[1]], &Pattern { text: "Meer".into(), ..Default::default() });
+        rename(&l).unwrap();
+        for n in ["Meer.jpg", "Meer_changed_copy.jpg", "Meer_changed_copy.pixelflop"] {
+            assert!(d.join(n).exists(), "{n}");
+        }
+        let back: Vec<_> = l.into_iter().map(|(a, b)| (b, a)).collect();
+        rename(&back).unwrap();
+        assert!(a.exists() && c.exists() && layers(&c).exists());
+        // Als Serie zählen Original und Fassung nicht.
+        let t = "2025:06:01 10:00:00";
+        assert!(groups(&[photo("a.jpg", t, 0.01, 1), photo("a_changed_copy.jpg", t, 0.01, 1)], 2).is_empty());
     }
     #[test]
     fn search_understands_words_and_numbers() {
@@ -695,7 +856,7 @@ mod tests {
         assert_eq!(date(q.when()), [2025, 1, 2, 3, 4, 5]);
         let mut v = vec![0.0; photo::COUNT];
         v[photo::EXPOSURE] = 1.0;
-        let light = picture(&p, &std::fs::read(&p).unwrap(), Some(&v), 200).unwrap().0;
+        let light = picture(&p, &std::fs::read(&p).unwrap(), Some(&v.into()), 200).unwrap().0;
         assert!(light.get(150, 50)[1] > s.get(150, 50)[1] + 10);
     }
 }

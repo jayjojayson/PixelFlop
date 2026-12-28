@@ -62,7 +62,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Metallbau: Blechteile mit Abwicklung, Rahmen aus Profilen mit Zuschnittliste, Rohre, Kabel und Schweißnähte
 - Baugruppen mit Gelenken, Bewegungsstudie, Explosionsansicht und Stückliste
 - Technische Zeichnungen mit Schnitten, Bemaßung, Schriftfeld und Stückliste als PDF, DXF oder SVG
-- Texturen, gerenderte Bilder und Varianten eines Teils als Tabelle
+- Rendern mit eigenen Leuchten, HDR-Umgebung, Schärfentiefe und realistischem Hintergrund; als Film dreht sich das Objekt oder die Kamera kreist darum
+- Texturen und Varianten eines Teils als Tabelle
 - Teilebibliothek mit Schrauben, Muttern und Lagern samt passender Bohrung
 - Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht, Vorschlag für die Ausrichtung
 - Fertige Bausteine: Zahnräder, Riemenscheiben, Schraubdome, Schnapphaken, Fingerzinken und Wabengitter
@@ -82,6 +83,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 
 - Ordner mit Vorschau, Sternen, Farben, Stichwörtern, Suche und Filter
 - Viele Fotos gemeinsam einstellen, RAW-Entwicklung kopieren und einfügen, die Originale bleiben unverändert
+- Teile eines Fotos mit Verlauf, Kreis und Pinsel getrennt entwickeln, auch auf vielen Fotos zugleich
 - Aufnahmen vergleichen, Serien und Belichtungsreihen erkennen
 - Umbenennen in Serie, Sammlungen und Diaschau
 - Ausgabe für Web und Druck, auf Wunsch mit Wasserzeichen

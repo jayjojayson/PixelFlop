@@ -2,6 +2,7 @@
 
 pub mod adjust;
 pub mod anim;
+pub mod area;
 pub mod audio;
 pub mod blend;
 pub mod buffer;
@@ -19,6 +20,7 @@ pub mod history;
 pub mod io;
 pub mod measure;
 pub mod mesh;
+pub mod near;
 pub mod meta;
 pub mod motion;
 pub mod ops;

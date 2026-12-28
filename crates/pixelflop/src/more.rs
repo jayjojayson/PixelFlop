@@ -80,6 +80,7 @@ extras! {
     SameKind, true, "Ähnliche Ebenen auswählen", "Select Similar Layers";
     LayerAbove, true, "Ebene darüber auswählen", "Select Layer Above";
     LayerBelow, true, "Ebene darunter auswählen", "Select Layer Below";
+    PickScreen, false, "Farbe vom Bildschirm aufnehmen", "Pick Color from Screen";
     Subject, true, "Motiv auswählen", "Select Subject";
     Grow, true, "Auswahl vergrößern", "Grow";
     Similar, true, "Ähnliches auswählen", "Similar";
@@ -200,7 +201,10 @@ extras! {
     PicsSingle, false, "Einzelbild", "Single Photo";
     PicsCompare, false, "Fotos vergleichen", "Compare Photos";
     PicsShow, false, "Diaschau", "Slideshow";
-    PicsEdit, false, "Im Editor öffnen", "Open in Editor";
+    PicsBefore, false, "Original zeigen", "Show Original";
+    PicsSplit, false, "Vorher und nachher teilen", "Split Before and After";
+    PicsEdit, false, "Im Bildeditor bearbeiten", "Edit in Image Editor";
+    PicsBack, false, "Speichern und zurück zu Fotos", "Save and Return to Photos";
     PicsRename, false, "In Serie umbenennen …", "Batch Rename…";
     PicsOutput, false, "Fotos mit Vorgabe ausgeben …", "Output Photos with Preset…";
     PicsCollect, false, "Zur Sammlung hinzufügen …", "Add to Collection…";
@@ -258,7 +262,7 @@ impl Extra {
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -369,7 +373,7 @@ impl App {
         match x {
             Extra::NewModel => self.cad_new(),
             Extra::Photos => self.photos_on(true),
-            Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Output => self.pics_cmd(x),
+            Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsBack | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Output => self.pics_cmd(x),
             Extra::Pane(i) => {
                 if let Some(x) = crate::dock::Pane::ALL.get(i) {
                     self.toggle_pane(*x);
@@ -652,6 +656,7 @@ impl App {
                 let to = if x == Extra::LayerAbove { (at + 1) % all.len() } else { (at + all.len() - 1) % all.len() };
                 d.select_layer(all[to]);
             }
+            Extra::PickScreen => self.pick_screen(),
             Extra::Subject => {
                 let Some(img) = self.sample_image(true) else { return };
                 let (w, h) = (img.w, img.h);

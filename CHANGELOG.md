@@ -3,6 +3,67 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.4] – 2026-12-28
+
+### Neu: Vorher und nachher in „Fotos“
+- **Drei Ansichten in der Fußleiste der Einzelansicht:** „Bearbeitet“, „Original“ und „Geteilt“. Die Taste B wechselt zwischen Original und Bearbeitet, T teilt das Bild.
+- **Geteiltes Bild:** Eine Linie trennt Original und Bearbeitung und lässt sich nach links und rechts ziehen. Ein Doppelklick stellt sie in die Mitte. Zoom und Ausschnitt gelten für beide Seiten.
+
+### Neu: Von „Fotos“ in die Bildbearbeitung und zurück
+- **Der Knopf „Im Bildeditor bearbeiten“** übergibt ein Foto samt Entwicklung an die Bildbearbeitung. „Speichern und zurück zu Fotos“ legt das Ergebnis neben das Original und zeigt es sofort.
+- **Das Original bleibt unverändert.** Die geänderte Fassung heißt wie das Original mit dem Anhang `_changed_copy`, etwa `IMG_1234_changed_copy.jpg`. Sterne, Farbe und Stichwörter gehen mit, in Sammlungen kommt sie ebenfalls.
+- Ihre Ebenen liegen in einer PixelFlop-Datei daneben. Wer die Fassung erneut öffnet, arbeitet damit weiter.
+- Original und Fassung erscheinen als Stapel. Ein Klick auf das Zeichen klappt ihn auf. Beim Umbenennen und Verschieben bleiben sie zusammen.
+
+### Neu: Bereiche in der Fotoentwicklung
+- **Verlauf, Kreis und Pinsel** wirken nur auf einen Teil des Fotos, etwa für einen dunkleren Himmel oder ein helleres Gesicht. Man zieht oder malt sie direkt auf das Foto. Jeder Bereich hat eigene Regler für Weißabgleich, Licht, Farbe, Schärfe und Rauschen.
+- Griffe auf dem Foto verschieben, drehen und vergrößern einen Bereich. Der Pinsel hat Größe, weiche Kante und Deckkraft und kann radieren, auch mit Alt.
+- „Rand an Kanten anpassen“ legt den Rand an das Motiv, „Umkehren“ wirkt überall außerhalb. Die Taste M zeigt den Bereich rot, das Auge schaltet ihn aus.
+- **Für viele Fotos:** Bereiche gehen beim Kopieren und Einfügen mit, auf Wunsch nur sie allein und zusätzlich zu vorhandenen. Sind mehrere Fotos markiert, gilt jede Änderung an einem Bereich für alle. Auch Vorgaben merken sich Bereiche.
+- Gerechnet wird bei Kameradateien aus den Rohdaten. Die Originale bleiben unverändert, Ausgabe und Bildbearbeitung übernehmen die Bereiche.
+- MCP und Assistent können Bereiche ebenfalls setzen.
+
+### Neu: Rendern mit eigener Kamera und eigenem Licht
+- **Kamera:** Brennweite von 14 bis 300 mm und Schärfentiefe. Ein Klick in die Vorschau legt fest, wo es scharf ist. Kameras lassen sich im Modell merken und wieder abrufen.
+- **Eigene Leuchten:** Flächenlicht, Punktlicht und Strahler mit Farbe, Stärke, Größe, Richtung, Höhe und Abstand. Ein Klick in die Vorschau richtet eine Leuchte aus.
+- **Eigenes Umgebungsbild:** ein Rundumbild als HDR, EXR, JPG oder PNG. Es beleuchtet das Modell, spiegelt sich darin und ist auf Wunsch dahinter zu sehen. Auch die fertigen Umgebungen lassen sich drehen und abdunkeln.
+- **Film:** Das Objekt dreht sich vor stehendem Hintergrund, oder es steht fest und die Kamera kreist einmal herum, etwa um den Tisch. Dazu Kamerafahrt entlang der gemerkten Kameras und Bewegungsstudie, alles gerendert mit Licht und Schatten. Ein Schieber zeigt vorab jede Stelle des Films. Ausgabe als GIF, WebP, PNG oder Video.
+- Während des Renderns zeigt die Fußleiste den Fortschritt und einen Knopf zum Abbrechen. Vorher steht dort, wie lange es etwa dauert.
+- Licht und Kamera bleiben im Modell gespeichert.
+- Assistent, MCP und Skripte können das ebenfalls.
+
+### Neu: Realistischer Hintergrund beim Rendern
+- **Unter „Umgebung“ gibt es die Auswahl „Hintergrund“:** Wiese, Betonboden, Holzbretter, Tisch im Raum und Marmorplatte. Das Modell steht darauf, wirft seinen Schatten und spiegelt sich, wo der Boden glänzt. In der Wiese stehen einzelne Halme vor dem Modell.
+- Hintergrund und Licht sind getrennt wählbar. Maßstab, Drehung und Unschärfe der Ferne lassen sich einstellen.
+- **Eigenes Foto:** Es steht hinter dem Modell, der Boden fängt nur den Schatten auf.
+- Gilt für Bild und Film. PixelFlop berechnet die Hintergründe selbst, es liegen keine Bilder bei, das Paket wird dadurch nicht größer.
+
+### Neu: Schraubenverbindungen
+- **„Schraubenverbindungen“ im Reiter „Bauteile“** findet Löcher, die in mehreren Teilen übereinander liegen, und schlägt Schraube, Scheiben und Mutter in passender Größe und Länge vor. Senkungen, Sechskanttaschen und Gewindelöcher werden berücksichtigt.
+- Angehakte Vorschläge kommen mit einem Klick ins Modell. Stößt ein Kopf an oder greift das Gewinde zu kurz, steht es dabei.
+- Schrauben, Muttern und andere Normteile haben das Feld „Abstand zur Fläche“.
+
+### Neu: Gelenk durchfahren
+- **„Gelenk durchfahren“** bewegt ein Gelenk über seinen ganzen Bereich und meldet, wo sich Teile zuerst berühren oder den Mindestabstand unterschreiten. Ein Klick auf die Meldung fährt dorthin und markiert die Stelle.
+- Der freie Bereich lässt sich als Grenzen des Gelenks übernehmen.
+
+### Neu: Auswahl, Farbe und Zeichnen in der Bildbearbeitung
+- **Auswahlpinsel (Taste W):** malt eine Auswahl direkt auf, mit weicher Kante und sichtbarer Farbfläche. Alt nimmt weg.
+- **Klarheit, Dunst entfernen, Lichter und Tiefen und Körnung als Einstellungsebene:** jederzeit änderbar und mit Maske, bisher nur als Filter.
+- **Kurvenstift:** Klicks setzen Punkte, die Linie rundet sich von selbst. Alt oder ein Doppelklick macht eine Ecke.
+- **Pipette mit Lupe:** zeigt die Bildpunkte vergrößert. „Vom Bildschirm“ nimmt eine Farbe auch außerhalb des Fensters auf.
+- Assistent, MCP und Skripte können Schraubenverbindungen, Gelenkfahrt und Hintergründe ebenfalls.
+
+### Geändert
+- Das Fenster „Rendern“ hat die Reiter Bild, Kamera, Licht, Umgebung und Film.
+- Die Fotoentwicklung rechnet schneller, vor allem bei großen Bildern mit vielen Reglern.
+- Gerenderte Bilder rauschen auf leicht glänzenden Flächen weniger.
+- **KI-Assistent:** Versuche, die er selbst verbessert hat, erscheinen grau mit dem Zeichen ↻ statt rot. Änderungen an Schritten und Bauteilen nimmt er in mehr Schreibweisen an.
+
+### Behoben
+- **KI-Assistent: „Die Antwort war nicht lesbar“.** Meldet ein Dienst mitten in der Antwort eine Störung, steht jetzt der wahre Grund im Chat. Bei vorübergehenden Störungen versucht es der Assistent bis zu dreimal erneut.
+- Kann ein Modell keine Bilder ansehen, arbeitet der Assistent ohne Bild weiter, statt abzubrechen.
+
 ## [0.3.3] – 2026-12-27
 
 ### Neu: Maße direkt in der Skizze

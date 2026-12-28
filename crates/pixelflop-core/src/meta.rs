@@ -1,5 +1,6 @@
 //! Datei-Informationen: Titel, Urheber, Stichwörter und Aufnahmedaten in EXIF, IPTC und XMP.
 
+use crate::area::{Area, Recipe};
 use crate::anim::{chunk, riff};
 use crate::io::flat::Format;
 use serde::{Deserialize, Serialize};
@@ -375,7 +376,7 @@ pub struct Side {
     /// Aussortiert
     pub reject: bool,
     /// Regler der Entwicklung
-    pub develop: Option<Vec<f32>>,
+    pub develop: Option<Recipe>,
     /// Von uns geschrieben?
     #[serde(skip)]
     pub own: bool,
@@ -392,8 +393,11 @@ impl Side {
                 more += &format!(" pf:Rating=\"{}\"", self.info.rating);
             }
         }
-        if let Some(v) = &self.develop {
-            more += &format!(" pf:Develop=\"{}\"", v.iter().map(f32::to_string).collect::<Vec<_>>().join(" "));
+        if let Some(r) = &self.develop {
+            more += &format!(" pf:Develop=\"{}\"", r.v.iter().map(f32::to_string).collect::<Vec<_>>().join(" "));
+            if let (false, Ok(a)) = (r.areas.is_empty(), serde_json::to_string(&r.areas)) {
+                more += &format!(" pf:Areas=\"{}\"", escape(&a));
+            }
         }
         let mut i = self.info.clone();
         if self.reject {
@@ -433,14 +437,18 @@ pub fn side(d: &[u8]) -> Option<Side> {
     let l = one(NS_XMP, "Label");
     o.label = LABELS.iter().skip(1).position(|n| n.eq_ignore_ascii_case(&l)).map_or(0, |i| i as u8 + 1);
     let v: Vec<f32> = one(NS_OWN, "Develop").split_whitespace().map_while(|v| v.parse().ok()).filter(|v: &f32| v.is_finite()).collect();
-    o.develop = (v.len() == crate::photo::COUNT).then_some(v);
+    let areas = serde_json::from_str::<Vec<Area>>(&one(NS_OWN, "Areas")).unwrap_or_default().into_iter().map(Area::tidy).collect();
+    o.develop = (v.len() == crate::photo::COUNT).then_some(Recipe { v, areas });
     Some(o)
 }
 fn to_xmp(i: &FileInfo) -> String {
     xmp_with(i, "")
 }
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
 fn xmp_with(i: &FileInfo, more: &str) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let esc = escape;
     let mut s = format!("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"{NS_META}\">\n <rdf:RDF xmlns:rdf=\"{NS_RDF}\">\n  <rdf:Description rdf:about=\"\" xmlns:dc=\"{NS_DC}\" xmlns:xmp=\"{NS_XMP}\" xmlns:xmpRights=\"{NS_XMP}rights/\"");
     s += " xmp:CreatorTool=\"PixelFlop\"";
     s += more;

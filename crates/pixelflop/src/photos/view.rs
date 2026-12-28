@@ -1,6 +1,6 @@
 //! Oberfläche des Fotobereichs: Ordner, Übersicht, Einzelbild, Vergleich, Angaben und Diaschau.
 
-use super::{Drag, Job, Place, View, parts};
+use super::{Change, Drag, Half, Job, Place, View, parts};
 use crate::app::App;
 use crate::commands::{Cmd, menu_item};
 use crate::system::{recent, sub};
@@ -12,6 +12,7 @@ use crate::more::Extra;
 use crate::theme::{Theme, semibold, tk};
 use crate::widgets::*;
 use eframe::egui::*;
+use pixelflop_core::area::Recipe;
 use pixelflop_core::filters;
 use pixelflop_core::meta::Side;
 use pixelflop_core::photo;
@@ -97,6 +98,8 @@ enum Pick {
     One(PathBuf, Modifiers),
     Open(PathBuf),
     Group(PathBuf),
+    /// Stapel aus Original und Fassungen auf- oder zuklappen
+    Fold(PathBuf),
     Rate(PathBuf, u8),
 }
 
@@ -404,7 +407,13 @@ impl App {
                 let cur = self.pics.cur.as_ref() == Some(&path);
                 let name = self.pics.all[at].name();
                 s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &name));
-                let p = ui.painter().with_clip_rect(r.expand(2.0).intersect(ui.clip_rect()));
+                let p = ui.painter().with_clip_rect(r.expand(6.0).intersect(ui.clip_rect()));
+                // Ein zugeklappter Stapel zeigt die Kanten der Bilder darunter.
+                if self.pics.stack_of(&path).is_some_and(|o| !self.pics.open.contains(&o)) {
+                    for d in [5.0, 2.5] {
+                        p.rect(Rect::from_min_max(pos2(r.min.x + d * 1.6, r.max.y - 12.0), pos2(r.max.x - d * 1.6, r.max.y + d)), k.rad(0.8), k.panel2, Stroke::new(1.0, k.border2), StrokeKind::Inside);
+                    }
+                }
                 p.rect(r, k.rad(0.8), if on { k.soft } else if s.hovered() { k.panel2 } else { k.panel }, Stroke::new(if cur { 2.0 } else { 1.0 }, if on || cur { k.accent } else { k.border }), StrokeKind::Inside);
                 let pic = Rect::from_min_max(r.min + Vec2::splat(6.0), pos2(r.max.x - 6.0, r.max.y - foot));
                 let m = self.pics.all[at].marks();
@@ -485,6 +494,16 @@ impl App {
                 *pick = Some(Pick::Group(path.into()));
             }
         }
+        if let Some(o) = self.pics.stack_of(path) {
+            let open = self.pics.open.contains(&o);
+            let n = if open { if o == path { t("Original", "Original").to_string() } else { t("Geändert", "Changed").to_string() } } else { format!("{} {}", t("Stapel", "Stack"), self.pics.stack(&o).len()) };
+            let q = put(n, Color32::from_rgb(28, 128, 112));
+            let s = ui.interact(q, ui.scope_id().with(("stapel", path)), Sense::click()).on_hover_text(if open { t("Klick legt Original und geänderte Fassung wieder zusammen", "Click to stack the original and the changed version again") } else { t("Klick zeigt Original und geänderte Fassung nebeneinander", "Click to show the original and the changed version side by side") });
+            s.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} {}", t("Stapel", "Stack"), file_name(&o))));
+            if s.clicked() {
+                *pick = Some(Pick::Fold(o));
+            }
+        }
         if shelf::is_raw(path) {
             put("RAW".into(), Color32::from_black_alpha(150));
         }
@@ -520,6 +539,12 @@ impl App {
                     self.pics.sel = g.items.clone();
                     self.pics.cur = Some(p);
                 }
+            }
+            Some(Pick::Fold(o)) => {
+                if !self.pics.open.remove(&o) {
+                    self.pics.open.insert(o);
+                }
+                self.pics.stale = true;
             }
             Some(Pick::Rate(p, n)) => {
                 let list = if self.pics.sel.contains(&p) { self.pics.chosen() } else { vec![p] };
@@ -564,6 +589,12 @@ impl App {
         let size = vec2((area.width() - gap) / cols as f32 - gap, (area.height() - gap) / rows as f32 - gap);
         let many = n > 1;
         let (mut pick, mut out) = (None, None);
+        // „Original“ gilt nur für dieses Foto und nur, solange nichts verstellt wird. Die Teilung bleibt beim Blättern.
+        if self.pics.half == Half::Before && (self.pics.half_of.as_ref() != list.first() || self.pics.drag.is_some()) {
+            self.pics.half = Half::After;
+        }
+        let changed = !many && list.first().is_some_and(|p| self.pics.edited(p));
+        let half = if changed { self.pics.half } else { Half::After };
         let sharpest = list.iter().filter_map(|p| Some((p, self.pics.photo(p)?.facts.as_ref()?.sharp))).fold(0.0f32, |a, b| a.max(b.1));
         for (i, path) in list.iter().take(9).enumerate() {
             let r = Rect::from_min_size(area.min + Vec2::splat(gap) + vec2((i % cols) as f32 * (size.x + gap), (i / cols) as f32 * (size.y + gap)), size);
@@ -580,11 +611,56 @@ impl App {
             if let Some((tex, ts, sharp)) = self.pics.big_tex(path, side, want).or_else(|| self.pics.big_tex(path, 2048, want)) {
                 let base = fit(ts, pic);
                 let q = Rect::from_center_size(base.center() + self.pics.pan * base.size() * self.pics.zoom, base.size() * self.pics.zoom);
-                ui.painter().with_clip_rect(pic.intersect(ui.clip_rect())).image(tex, q, UV, Color32::WHITE);
-                if !sharp {
+                let before = if half == Half::After { None } else { self.pics.before_tex(path, side, want).or_else(|| self.pics.before_tex(path, 2048, want)) };
+                let clip = pic.intersect(ui.clip_rect());
+                let p = ui.painter();
+                let chip = |at: Pos2, right: bool, s: &str| {
+                    let g = p.layout_no_wrap(s.into(), semibold(11.0), Color32::WHITE);
+                    let size = g.size() + vec2(14.0, 7.0);
+                    let c = Rect::from_min_size(if right { at - vec2(size.x, 0.0) } else { at }, size);
+                    p.with_clip_rect(clip).rect_filled(c, 5.0, Color32::from_black_alpha(150));
+                    p.with_clip_rect(clip).galley(c.min + vec2(7.0, 3.5), g, Color32::WHITE);
+                };
+                match before {
+                    Some((old, os)) => {
+                        // Ist die Fassung anders zugeschnitten, liegen beide Bilder mittig übereinander.
+                        let b = fit(os, pic);
+                        let b = Rect::from_center_size(b.center() + self.pics.pan * base.size() * self.pics.zoom, b.size() * self.pics.zoom);
+                        let seen = q.union(b).intersect(pic);
+                        if half == Half::Before {
+                            p.with_clip_rect(clip).image(old, b, UV, Color32::WHITE);
+                            chip(seen.min + Vec2::splat(8.0), false, t("Original", "Original"));
+                        } else {
+                            let x = seen.min.x + seen.width() * self.pics.split;
+                            p.with_clip_rect(clip.with_max_x(x)).image(old, b, UV, Color32::WHITE);
+                            p.with_clip_rect(clip.with_min_x(x)).image(tex, q, UV, Color32::WHITE);
+                            chip(seen.min + Vec2::splat(8.0), false, t("Original", "Original"));
+                            chip(seen.right_top() + vec2(-8.0, 8.0), true, t("Bearbeitet", "Edited"));
+                            let line = Rect::from_x_y_ranges(x - 9.0..=x + 9.0, seen.y_range());
+                            let l = ui.interact(line, ui.scope_id().with("teilung"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                            l.widget_info(|| WidgetInfo::slider(true, self.pics.split as f64, t("Trennlinie zwischen Original und Bearbeitet", "Divider between original and edited")));
+                            if let (true, Some(at)) = (l.dragged(), l.interact_pointer_pos()) {
+                                self.pics.split = ((at.x - seen.min.x) / seen.width().max(1.0)).clamp(0.0, 1.0);
+                            }
+                            if l.double_clicked() {
+                                self.pics.split = 0.5;
+                            }
+                            p.vline(x, seen.y_range(), Stroke::new(4.0, Color32::from_black_alpha(90)));
+                            p.vline(x, seen.y_range(), Stroke::new(2.0, Color32::WHITE));
+                            let c = pos2(x, seen.center().y);
+                            p.circle(c, 14.0, if l.hovered() || l.dragged() { k.accent } else { Color32::from_black_alpha(170) }, Stroke::new(2.0, Color32::WHITE));
+                            for d in [-1.0, 1.0] {
+                                p.add(Shape::line(vec![c + vec2(d * 4.0, -4.5), c + vec2(d * 8.5, 0.0), c + vec2(d * 4.0, 4.5)], Stroke::new(1.8, Color32::WHITE)));
+                            }
+                        }
+                    }
+                    None => _ = p.with_clip_rect(clip).image(tex, q, UV, Color32::WHITE),
+                }
+                if !sharp || half != Half::After && before.is_none() {
                     ui.put(Rect::from_center_size(pic.right_top() + vec2(-18.0, 18.0), Vec2::splat(16.0)), Spinner::new().size(16.0).color(k.accent2));
                 }
-                if s.dragged() {
+                let taken = !many && half != Half::Before && self.area_canvas(ui, &s, q, clip, path);
+                if s.dragged() && !(taken && s.dragged_by(PointerButton::Primary)) {
                     self.pics.pan += s.drag_delta() / (base.size() * self.pics.zoom);
                 }
                 if let Some(at) = s.hover_pos() {
@@ -598,7 +674,7 @@ impl App {
                         self.pics.zoom = z;
                     }
                 }
-                if s.double_clicked() {
+                if s.double_clicked() && !taken {
                     let full = self.pics.photo(path).and_then(|p| p.facts.as_ref()).map_or(ts.x, |f| f.w as f32);
                     let z = if self.pics.zoom > 1.01 { 1.0 } else { (full / (base.width() * ppp)).clamp(1.5, 32.0) };
                     self.pics.pan = if z == 1.0 { Vec2::ZERO } else { s.interact_pointer_pos().map_or(Vec2::ZERO, |a| { let d = (a - base.center()) / base.size(); d / z - d }) };
@@ -625,6 +701,22 @@ impl App {
             if m.label > 0 {
                 let (q, _) = b.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 b.painter().circle_filled(q.center(), 5.0, COLORS[m.label as usize]);
+            }
+            if !many {
+                b.add_space(12.0);
+                b.spacing_mut().item_spacing.x = 3.0;
+                for (h, n, tip) in [
+                    (Half::After, t("Bearbeitet", "Edited"), t("Nur das bearbeitete Foto", "Only the edited photo").to_string()),
+                    (Half::Before, t("Original", "Original"), format!("{} (B)", t("Das Foto vor der Bearbeitung", "The photo before editing"))),
+                    (Half::Split, t("Geteilt", "Split"), format!("{} (T)", t("Links das Original, rechts das Bearbeitete. Die Linie lässt sich ziehen.", "Original on the left, edited on the right. Drag the line."))),
+                ] {
+                    let s = b.add_enabled(changed, Button::selectable(half == h, RichText::new(n).size(11.5)).frame_when_inactive(true));
+                    if s.on_hover_text(tip).on_disabled_hover_text(t("Dieses Foto ist noch nicht bearbeitet.", "This photo has not been edited yet.")).clicked() {
+                        self.pics.half = h;
+                        self.pics.half_of = Some(path.clone());
+                    }
+                }
+                b.add_space(8.0);
             }
             b.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -662,8 +754,10 @@ impl App {
                 ("X", t("Aussortieren", "Reject")),
                 (t("Leertaste", "Space"), t("Einzelbild", "Single Photo")),
                 ("C", t("Vergleichen", "Compare")),
+                ("B", Extra::PicsBefore.name()),
+                ("T", Extra::PicsSplit.name()),
                 ("S", t("Diaschau", "Slideshow")),
-                ("E", t("Im Editor öffnen", "Open in Editor")),
+                ("E", Extra::PicsEdit.name()),
             ] {
                 ui.horizontal(|ui| {
                     ui.add_sized(vec2(70.0, 18.0), Label::new(RichText::new(a).size(12.0).color(k.accent2)));
@@ -706,6 +800,11 @@ impl App {
                 }
             }
         });
+        ui.add_space(8.0);
+        let tip = if self.pics.pairs.contains_key(&cur.path) { t("Öffnet diese Fassung mit ihren Ebenen. Speichern erneuert sie, das Original bleibt unverändert.", "Opens this version with its layers. Saving updates it, the original stays unchanged.") } else { t("Beim Speichern entsteht eine geänderte Fassung neben dem Original. Das Original bleibt unverändert.", "Saving creates a changed version next to the original. The original stays unchanged.") };
+        if primary(ui, Extra::PicsEdit.name()).on_hover_text(format!("{tip} (E)")).clicked() {
+            self.run(Cmd::X(Extra::PicsEdit));
+        }
         self.photo_dev(ui, &cur, &sel);
         section(ui, t("Stichwörter", "Keywords"));
         let mut gone = None;
@@ -759,7 +858,7 @@ impl App {
                 }
             }
         });
-        let mut pick: Option<Vec<f32>> = None;
+        let mut pick: Option<Recipe> = None;
         ui.horizontal(|ui| {
             ComboBox::from_id_salt("photo-looks").selected_text(t("Vorgaben", "Presets")).width(130.0).show_ui(ui, |ui| {
                 for (n, v) in &self.set.photo.looks {
@@ -769,19 +868,19 @@ impl App {
                 }
             });
             if icon_button(ui, Icon::Plus, 24.0, false, t("Als Vorgabe sichern …", "Save as Preset…")).clicked() {
-                if let Some(v) = self.photo_values(&cur.path) {
-                    self.dialog = Some(crate::dialogs::Dialog::Ask(crate::more::Ask::Pics(super::ask::PicsAsk::Look { name: String::new(), v })));
+                if let Some(r) = self.photo_recipe(&cur.path) {
+                    self.dialog = Some(crate::dialogs::Dialog::Ask(crate::more::Ask::Pics(super::ask::PicsAsk::Look { name: String::new(), r })));
                 }
             }
         });
         if let Some(v) = pick {
-            self.photo_develop(sel.to_vec(), v, (0..photo::COUNT).collect());
+            self.photo_apply(sel.to_vec(), v, true);
         }
         if let Some(x) = cmd {
             self.run(Cmd::X(x));
         }
         let path = &cur.path;
-        let Some(v) = self.photo_values(path) else {
+        let Some(r) = self.photo_recipe(path) else {
             ui.horizontal(|ui| {
                 ui.add(Spinner::new().size(13.0).color(tk().accent2));
                 hint(ui, t("Rohdaten werden gelesen", "Reading raw data"));
@@ -789,26 +888,44 @@ impl App {
             self.pics.need = Some(path.clone());
             return;
         };
-        let mut n = self.pics.drag.as_ref().filter(|_| self.pics.cur.as_ref() == Some(path)).map_or_else(|| v.clone(), |d| d.v.clone());
+        self.area_list(ui, path, &r);
+        let v = r.v.clone();
+        let drag = self.pics.drag.as_ref().filter(|_| self.pics.cur.as_ref() == Some(path));
+        let mut n = drag.map_or_else(|| v.clone(), |d| d.v.clone());
+        let old = self.pics.local.sel.and_then(|id| r.area(id));
+        let mut area = old.map(|a| match drag.map(|d| &d.areas) {
+            Some(Change::Put(b)) if b.id == a.id => b.clone(),
+            _ => a.clone(),
+        });
         let Some(f) = filters::find("develop") else { return };
         let mut held = false;
-        for (title, r) in parts() {
-            section(ui, title);
-            for i in r {
-                let p = &f.params[i];
-                let s = slider(ui, t(p.de, p.en), &mut n[i], p.min..=p.max, p.unit);
-                held |= s.dragged() || s.has_focus() && s.changed();
+        if let Some(a) = &mut area {
+            held = self.area_sliders(ui, a);
+        } else {
+            for (title, r) in parts() {
+                section(ui, title);
+                for i in r {
+                    let p = &f.params[i];
+                    let s = slider(ui, t(p.de, p.en), &mut n[i], p.min..=p.max, p.unit);
+                    held |= s.dragged() || s.has_focus() && s.changed();
+                }
             }
+        }
+        // Was gerade auf dem Foto gezogen wird, geht vor.
+        if self.pics.local.busy() {
+            return;
         }
         let which: Vec<usize> = (0..photo::COUNT).filter(|i| n[*i] != v[*i]).collect();
         let all = sel.len() > 1 && !self.pics.alone;
-        let new = Drag { from: (all && self.pics.shift).then(|| v.clone()), v: n, which };
+        let areas = area.filter(|a| Some(a) != old).map_or(Change::Keep, Change::Put);
+        let same = which.is_empty() && matches!(areas, Change::Keep);
+        let new = Drag { from: (all && self.pics.shift).then(|| v.clone()), v: n, which, areas };
         if held {
             self.pics.cur = Some(path.clone());
             self.pics.drag = Some(new);
         } else {
             self.pics.drag = None;
-            if !new.which.is_empty() {
+            if !same {
                 // Erst beim Loslassen in die Datei schreiben.
                 self.photo_change(if all { sel.to_vec() } else { vec![path.clone()] }, new);
             }
@@ -898,6 +1015,8 @@ impl App {
             Extra::PicsGrid => Some(s.pics.view == View::Grid),
             Extra::PicsSingle => Some(s.pics.view == View::Single),
             Extra::PicsCompare => Some(s.pics.view == View::Compare),
+            Extra::PicsBefore => Some(s.pics.view == View::Single && s.pics.half == Half::Before),
+            Extra::PicsSplit => Some(s.pics.view == View::Single && s.pics.half == Half::Split),
             Extra::Simple => Some(s.set.simple),
             Extra::Expert => Some(!s.set.simple),
             _ => None,
@@ -927,7 +1046,7 @@ impl App {
                 ui.add_enabled_ui(has || crate::system::recording(), |ui| list(ui, self, &mut go, &[x(Extra::PicsEdit), None, x(Extra::PicsCopy), x(Extra::PicsPut), x(Extra::PicsPaste), x(Extra::PicsReset), None, x(Extra::PicsHdr), x(Extra::PicsPano), None, x(Extra::PicsCollect)]));
             });
             sub(ui, t("Ansicht", "View"), |ui| {
-                list(ui, self, &mut go, &[x(Extra::PicsGrid), x(Extra::PicsSingle), x(Extra::PicsCompare), x(Extra::PicsShow), None, Some(ZoomIn), Some(ZoomOut), Some(Fit), None, Some(HidePanels), Some(Fullscreen), x(Extra::Simple), x(Extra::Expert)]);
+                list(ui, self, &mut go, &[x(Extra::PicsGrid), x(Extra::PicsSingle), x(Extra::PicsCompare), x(Extra::PicsBefore), x(Extra::PicsSplit), x(Extra::PicsShow), None, Some(ZoomIn), Some(ZoomOut), Some(Fit), None, Some(HidePanels), Some(Fullscreen), x(Extra::Simple), x(Extra::Expert)]);
                 sub(ui, t("Theme", "Theme"), |ui| Theme::ALL.into_iter().for_each(|x| menu_item(ui, SetTheme(x), x.name().into(), true, Some(self.set.theme == x), &mut go)));
                 sub(ui, t("Sprache", "Language"), |ui| Lang::ALL.into_iter().for_each(|x| menu_item(ui, Language(x), x.name().into(), true, Some(lang() == x), &mut go)));
             });

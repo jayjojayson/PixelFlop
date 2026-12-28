@@ -1,6 +1,7 @@
 //! Fotos verwalten: der dritte Bereich neben Bild und 3D. Die Originale bleiben unverändert;
 //! Sterne, Farben, Stichwörter und Entwicklung liegen in kleinen Dateien daneben.
 
+pub mod areas;
 pub mod ask;
 pub mod tools;
 pub mod view;
@@ -17,6 +18,7 @@ use pixelflop_core::buffer::PixelBuf;
 use pixelflop_core::io::{self, flat, write_atomic};
 use pixelflop_core::meta::Side;
 use pixelflop_core::output::Preset;
+use pixelflop_core::area::{Area, Recipe};
 use pixelflop_core::photo;
 use pixelflop_core::shelf::{self, Collection, Facts, Filter, Group, Kind, Pattern, Photo, Sort};
 use serde::{Deserialize, Serialize};
@@ -49,7 +51,7 @@ pub struct PhotoSet {
     /// Eigene Ausgabevorgaben
     pub outputs: Vec<Preset>,
     /// Gesicherte Entwicklungen
-    pub looks: Vec<(String, Vec<f32>)>,
+    pub looks: Vec<(String, Recipe)>,
 }
 impl Default for PhotoSet {
     fn default() -> Self {
@@ -79,6 +81,21 @@ pub enum View {
     Grid,
     Single,
     Compare,
+}
+/// Was das Einzelbild von einem bearbeiteten Foto zeigt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Half {
+    #[default]
+    After,
+    Before,
+    /// Links das Original, rechts das Bearbeitete, dazwischen eine Linie zum Schieben
+    Split,
+}
+/// Foto, aus dem ein Bild der Bildbearbeitung stammt, und seine schon gespeicherte Fassung.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    pub orig: PathBuf,
+    pub copy: Option<PathBuf>,
 }
 enum Undo {
     Marks(Vec<(PathBuf, Option<Side>)>),
@@ -111,6 +128,18 @@ pub struct Photos {
     stale: bool,
     pub groups: Vec<Group>,
     of: HashMap<PathBuf, usize>,
+    /// Geänderte Fassung zu ihrem Original
+    pub pairs: HashMap<PathBuf, PathBuf>,
+    /// Aufgeklappte Stapel, jeweils das Original
+    open: HashSet<PathBuf>,
+    /// Gleich zu öffnende Dateien und das Foto, zu dem sie gehören
+    hand: Vec<(PathBuf, Origin)>,
+    /// Soll nach dem Einlesen markiert sein.
+    go: Option<PathBuf>,
+    pub half: Half,
+    /// Foto, für das `half` gilt, und Platz der Trennlinie von 0 bis 1
+    half_of: Option<PathBuf>,
+    pub split: f32,
     pub filter: Filter,
     pub sel: Vec<PathBuf>,
     pub cur: Option<PathBuf>,
@@ -126,7 +155,10 @@ pub struct Photos {
     frame: u64,
     undo: Vec<Undo>,
     redo: Vec<Undo>,
-    pub clip: Option<Vec<f32>>,
+    pub clip: Option<Recipe>,
+    pub local: areas::Local,
+    /// Zuletzt berechnetes großes Bild, damit beim Ziehen nichts flackert: Foto, Schlüssel und Zeitpunkt
+    last: Option<(PathBuf, u64, u64)>,
     /// Bei mehreren markierten Fotos wirken die Regler nur auf das aktuelle.
     pub alone: bool,
     /// Regler verschieben die Werte der markierten Fotos, statt überall denselben zu setzen.
@@ -152,9 +184,30 @@ struct Drag {
     v: Vec<f32>,
     which: Vec<usize>,
     from: Option<Vec<f32>>,
+    areas: Change,
+}
+/// Was mit den Bereichen eines Fotos geschieht.
+#[derive(Clone, Default)]
+enum Change {
+    #[default]
+    Keep,
+    Put(Area),
+    Drop(u32),
+    /// Ersetzt alle Bereiche
+    All(Vec<Area>),
+    /// Kommt zu den vorhandenen dazu
+    More(Vec<Area>),
 }
 impl Drag {
-    fn on(&self, mut n: Vec<f32>) -> Vec<f32> {
+    fn on(&self, mut r: Recipe) -> Recipe {
+        match &self.areas {
+            Change::Keep => {}
+            Change::Put(a) => r.put(a.clone()),
+            Change::Drop(id) => r.areas.retain(|a| a.id != *id),
+            Change::All(v) => r.areas = v.clone(),
+            Change::More(v) => v.iter().for_each(|a| r.put(a.clone())),
+        }
+        let n = &mut r.v;
         let f = pixelflop_core::filters::find("develop");
         for i in self.which.iter().copied() {
             n[i] = match (&self.from, f.as_ref().and_then(|f| f.params.get(i))) {
@@ -162,7 +215,7 @@ impl Drag {
                 _ => self.v[i],
             };
         }
-        n
+        r
     }
 }
 /// Regler, die nur zusammen einen Sinn ergeben: Name und Plätze.
@@ -182,6 +235,9 @@ pub fn pictures(dir: &Path, deep: bool) -> Vec<PathBuf> {
             todo.extend(subfolders(&d));
         }
     }
+    // Die Ebenen einer geänderten Fassung sind kein eigenes Foto.
+    let flat: HashSet<PathBuf> = v.iter().filter(|p| shelf::is_copy(p) && io::extension(p) != "pixelflop").map(|p| shelf::layers(p)).collect();
+    v.retain(|p| !flat.contains(p));
     v
 }
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
@@ -194,10 +250,13 @@ fn collections_file() -> Option<PathBuf> {
     dirs().map(|d| d.config.join("collections.json"))
 }
 /// Fremder Text bleibt außen vor: Zahl zu Datei, Stand, Entwicklung und Größe.
-fn key(p: &Path, changed: u64, dev: Option<&[f32]>, side: u32) -> u64 {
+fn key(p: &Path, changed: u64, dev: Option<&Recipe>, side: u32) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
-    (p, changed, side, dev.map(|v| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>())).hash(&mut h);
+    (p, changed, side, dev.map(|r| r.v.iter().map(|v| v.to_bits()).collect::<Vec<_>>())).hash(&mut h);
+    if let Some(r) = dev.filter(|r| !r.areas.is_empty()) {
+        serde_json::to_string(&r.areas).unwrap_or_default().hash(&mut h);
+    }
     h.finish()
 }
 
@@ -209,15 +268,19 @@ type Bases = Mutex<VecDeque<(u64, Arc<shelf::Base>)>>;
 struct Job {
     path: PathBuf,
     changed: u64,
-    dev: Option<Vec<f32>>,
+    dev: Option<Recipe>,
     side: u32,
     key: u64,
+    /// Bereich, der rot zu sehen sein soll
+    tint: Option<u32>,
+    /// Wann das Bild bestellt wurde
+    frame: u64,
     /// Zwischenstand beim Ziehen, der nicht auf die Platte gehört.
     live: bool,
 }
 enum Got {
     Small { path: PathBuf, key: u64, facts: Option<Facts>, img: Option<ColorImage> },
-    Big { path: PathBuf, key: u64, img: Option<ColorImage>, start: Option<Vec<f32>> },
+    Big { path: PathBuf, key: u64, frame: u64, img: Option<ColorImage>, start: Option<Vec<f32>> },
 }
 #[derive(Default)]
 struct Queue {
@@ -343,7 +406,7 @@ fn work(j: &Job, cache: Option<&Path>, bases: &Bases) -> Got {
         if let (Some(v), true, true) = (&j.dev, img.is_some(), j.live) {
             let new = ground(j, bases).and_then(|b| {
                 safe(&|| {
-                    let mut p = photo::develop(&b.px, v);
+                    let mut p = v.develop(&b.px);
                     p.set_depth(8);
                     Some(p)
                 })
@@ -374,12 +437,10 @@ fn work(j: &Job, cache: Option<&Path>, bases: &Bases) -> Got {
         let b = ground(j, bases)?;
         start = Some(b.start.clone());
         safe(&|| {
-            let mut p = photo::develop(&b.px, j.dev.as_ref().unwrap_or(&b.start));
-            p.set_depth(8);
-            Some(p)
+            Some(j.dev.clone().unwrap_or_else(|| b.start.clone().into()).show(&b.px, j.tint))
         })
     });
-    Got::Big { path: j.path.clone(), key: j.key, img: img.as_ref().map(image), start }
+    Got::Big { path: j.path.clone(), key: j.key, frame: j.frame, img: img.as_ref().map(image), start }
 }
 fn image_name(cache: Option<&Path>, key: u64) -> Option<PathBuf> {
     cache.map(|c| c.join(format!("{key:016x}")))
@@ -426,11 +487,39 @@ impl Photos {
     pub fn arrange(&mut self, set: &PhotoSet) {
         self.stale = false;
         shelf::sort(&mut self.all, set.sort, set.down);
+        self.pairs = shelf::pairs(&self.all);
+        shelf::together(&mut self.all, &self.pairs);
         self.at = self.all.iter().enumerate().map(|(i, p)| (p.path.clone(), i)).collect();
         self.groups = shelf::groups(&self.all, set.gap);
         self.of = self.groups.iter().enumerate().flat_map(|(i, g)| g.items.iter().map(move |p| (p.clone(), i))).collect();
         let hidden = |p: &Photo| set.stack && self.of.get(&p.path).is_some_and(|g| self.groups[*g].items[self.groups[*g].best] != p.path);
         self.shown = (0..self.all.len()).filter(|i| self.filter.holds(&self.all[*i], self.of.contains_key(&self.all[*i].path)) && !hidden(&self.all[*i])).collect();
+        // Von Original und Fassungen liegt die neueste Fassung oben.
+        let mut seen = HashSet::new();
+        let top: HashSet<usize> = self.shown.iter().rev().filter(|i| self.stack_of(&self.all[**i].path).is_none_or(|o| self.open.contains(&o) || seen.insert(o))).copied().collect();
+        self.shown.retain(|i| top.contains(i));
+    }
+    /// Original des Stapels, zu dem ein Foto gehört. `None`, wenn es keine geänderte Fassung gibt.
+    pub fn stack_of(&self, p: &Path) -> Option<PathBuf> {
+        let mut o = self.pairs.get(p);
+        while let Some(n) = o.and_then(|o| self.pairs.get(o)) {
+            o = Some(n);
+        }
+        o.cloned().or_else(|| self.pairs.values().any(|o| o == p).then(|| p.to_path_buf()))
+    }
+    /// Alle Dateien eines Stapels, das Original zuerst.
+    pub fn stack(&self, orig: &Path) -> Vec<PathBuf> {
+        self.all.iter().map(|p| &p.path).filter(|p| *p == orig || self.stack_of(p).as_deref() == Some(orig)).cloned().collect()
+    }
+    /// Zu welchem Foto eine gerade geöffnete Datei gehört.
+    pub fn handed(&mut self, p: &Path) -> Option<Origin> {
+        if let Some(i) = self.hand.iter().position(|h| h.0 == p) {
+            return Some(self.hand.swap_remove(i).1);
+        }
+        // Auch ohne Umweg über „Fotos“ geöffnete Ebenen finden zurück.
+        let layers = shelf::is_copy(p) && io::extension(p) == "pixelflop";
+        let copy = layers.then(|| shelf::flat_of(p)).flatten()?;
+        Some(Origin { orig: shelf::origin(&copy)?, copy: Some(copy) })
     }
     pub fn touch(&mut self) {
         self.stale = true;
@@ -452,11 +541,11 @@ impl Photos {
         m.into_values().collect()
     }
     /// Entwicklung, die ein Foto gerade zeigt, auch während die Regler sich bewegen.
-    fn look(&self, i: usize) -> (Option<Vec<f32>>, bool) {
+    fn look(&self, i: usize) -> (Option<Recipe>, bool) {
         let p = &self.all[i];
         let own = p.side.as_ref().and_then(|s| s.develop.clone());
         let Some(d) = self.drag.as_ref().filter(|_| self.cur.as_ref() == Some(&p.path) || !self.alone && self.sel.contains(&p.path)) else { return (own, false) };
-        let start = own.clone().or_else(|| if shelf::is_raw(&p.path) { self.starts.get(&p.path).cloned() } else { Some(vec![0.0; photo::COUNT]) });
+        let start = own.clone().or_else(|| if shelf::is_raw(&p.path) { self.starts.get(&p.path).cloned().map(Recipe::from) } else { Some(vec![0.0; photo::COUNT].into()) });
         match start {
             Some(v) => (Some(d.on(v)), true),
             None => (own, false),
@@ -466,11 +555,11 @@ impl Photos {
     fn small_tex(&mut self, i: usize, want: &mut Vec<Job>) -> Option<TextureId> {
         let (dev, live) = self.look(i);
         let p = &self.all[i];
-        let k = key(&p.path, p.changed, dev.as_deref(), SMALL);
+        let k = key(&p.path, p.changed, dev.as_ref(), SMALL);
         let e = self.small.get_mut(&p.path);
         let fresh = e.as_ref().is_some_and(|e| e.0 == k);
         if !fresh {
-            want.push(Job { path: p.path.clone(), changed: p.changed, dev, side: SMALL, key: k, live });
+            want.push(Job { path: p.path.clone(), changed: p.changed, dev, side: SMALL, key: k, tint: None, frame: self.frame, live });
         }
         let e = e?;
         e.2 = self.frame;
@@ -479,19 +568,42 @@ impl Photos {
     fn failed(&self, p: &Path) -> bool {
         self.small.get(p).is_some_and(|e| e.1.is_none())
     }
-    /// Großes Bild, solange nötig das kleine.
-    fn big_tex(&mut self, p: &Path, side: u32, want: &mut Vec<Job>) -> Option<(TextureId, Vec2, bool)> {
-        let i = *self.at.get(p)?;
+    fn sharp_tex(&mut self, i: usize, dev: Option<Recipe>, tint: Option<u32>, live: bool, side: u32, want: &mut Vec<Job>) -> Option<(TextureId, Vec2)> {
         let q = &self.all[i];
-        let (dev, live) = self.look(i);
-        let k = key(p, q.changed, dev.as_deref(), side);
+        let k = key(&q.path, q.changed, dev.as_ref(), side) ^ tint.map_or(0, |t| (t as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         if let Some(at) = self.big.iter().position(|b| b.0 == k) {
             let b = self.big.remove(at)?;
-            let r = (b.1.id(), b.1.resolution_vec2(), true);
+            let r = (b.1.id(), b.1.resolution_vec2());
             self.big.push_front(b);
             return Some(r);
         }
-        want.push(Job { path: p.into(), changed: q.changed, dev, side, key: k, live });
+        want.push(Job { path: q.path.clone(), changed: q.changed, dev, side, key: k, tint, frame: self.frame, live });
+        None
+    }
+    /// Gibt es zu diesem Foto ein Vorher?
+    fn edited(&self, p: &Path) -> bool {
+        self.pairs.contains_key(p) || self.at.get(p).is_some_and(|i| self.look(*i).0.is_some())
+    }
+    /// Das Foto, wie es aus der Kamera kam; bei einer geänderten Fassung das Original.
+    fn before_tex(&mut self, p: &Path, side: u32, want: &mut Vec<Job>) -> Option<(TextureId, Vec2)> {
+        let o = self.stack_of(p).unwrap_or_else(|| p.into());
+        let i = *self.at.get(&o)?;
+        // Kameradateien beginnen mit den Werten der Aufnahme. So passt das Bild Punkt für Punkt zum entwickelten.
+        let start = self.starts.get(&o).filter(|_| shelf::is_raw(&o)).cloned().map(Recipe::from);
+        self.sharp_tex(i, start, None, false, side, want)
+    }
+    /// Großes Bild, solange nötig das kleine.
+    fn big_tex(&mut self, p: &Path, side: u32, want: &mut Vec<Job>) -> Option<(TextureId, Vec2, bool)> {
+        let i = *self.at.get(p)?;
+        let (dev, live) = self.look(i);
+        let tint = dev.as_ref().filter(|_| self.view == View::Single).and_then(|r| self.local.tint(r));
+        // Während einer Bewegung reicht ein kleineres Bild, dafür folgt es sofort.
+        if let Some((id, size)) = self.sharp_tex(i, dev, tint, live, if live { side.min(1024) } else { side }, want) {
+            return Some((id, size, true));
+        }
+        if let Some((id, size)) = self.last.as_ref().filter(|l| self.view == View::Single && l.0 == p).and_then(|l| self.big.iter().find(|b| b.0 == l.1)).map(|b| (b.1.id(), b.1.resolution_vec2())) {
+            return Some((id, size, live));
+        }
         let id = self.small_tex(i, want)?;
         let e = self.small.get(p)?;
         Some((id, e.1.as_ref()?.resolution_vec2(), false))
@@ -524,7 +636,11 @@ impl Photos {
                     }
                     self.small.insert(path, (key, tex, self.frame));
                 }
-                Got::Big { path, key, img, start } => {
+                Got::Big { path, key, frame, img, start } => {
+                    // Rechnungen überholen sich manchmal; gezeigt wird die zuletzt bestellte.
+                    if self.last.as_ref().is_none_or(|l| l.0 != path || l.2 <= frame) {
+                        self.last = Some((path.clone(), key, frame));
+                    }
                     if let Some(s) = start {
                         self.starts.insert(path, s);
                     }
@@ -553,7 +669,7 @@ impl App {
         }
         if !self.pics.loaded {
             self.pics.loaded = true;
-            self.pics.zoom = 1.0;
+            (self.pics.zoom, self.pics.split) = (1.0, 0.5);
             self.pics.cols = collections_file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         }
         if self.pics.pool.is_none() {
@@ -621,6 +737,11 @@ impl App {
                     a.pics.scanning = false;
                     a.pics.subs = subs;
                     a.pics.set_all(v);
+                    if let Some(p) = a.pics.go.take().filter(|p| a.pics.at.contains_key(p)) {
+                        a.pics.sel = vec![p.clone()];
+                        a.pics.cur = Some(p);
+                        a.pics.scroll = true;
+                    }
                 }
             });
             let _ = tx.send((String::new(), done));
@@ -706,8 +827,12 @@ impl App {
             }
         }
         for d in &mut self.docs {
-            d.path = d.path.as_ref().map(new);
+            d.path = d.path.as_ref().map(|p| v.iter().find(|l| shelf::is_copy(&l.0) && shelf::layers(&l.0) == *p).map_or_else(|| new(p), |l| shelf::layers(&l.1)));
+            if let Some(o) = &mut d.photo {
+                (o.orig, o.copy) = (new(&o.orig), o.copy.as_ref().map(new));
+            }
         }
+        self.pics.open = self.pics.open.iter().map(new).collect();
         self.pics.at = self.pics.all.iter().enumerate().map(|(i, p)| (p.path.clone(), i)).collect();
         self.pics.stale = true;
         true
@@ -724,50 +849,60 @@ impl App {
     // ---- Entwicklung ----
 
     /// Entwicklung, von der die Regler ausgehen. `None`, solange die Rohdaten noch gelesen werden.
-    pub fn photo_values(&self, p: &Path) -> Option<Vec<f32>> {
+    pub fn photo_recipe(&self, p: &Path) -> Option<Recipe> {
         let q = self.pics.photo(p)?;
-        if let Some(v) = q.side.as_ref().and_then(|s| s.develop.clone()) {
-            return Some(v);
+        if let Some(r) = q.side.as_ref().and_then(|s| s.develop.clone()) {
+            return Some(r);
         }
-        if shelf::is_raw(p) { self.pics.starts.get(p).cloned() } else { Some(vec![0.0; photo::COUNT]) }
+        if shelf::is_raw(p) { self.pics.starts.get(p).cloned().map(Recipe::from) } else { Some(vec![0.0; photo::COUNT].into()) }
+    }
+    /// Nur die Regler des ganzen Fotos.
+    pub fn photo_values(&self, p: &Path) -> Option<Vec<f32>> {
+        self.photo_recipe(p).map(|r| r.v)
     }
     /// Überträgt einzelne Regler auf viele Fotos.
     pub fn photo_develop(&mut self, list: Vec<PathBuf>, v: Vec<f32>, which: Vec<usize>) {
-        self.photo_change(list, Drag { v, which, from: None });
+        self.photo_change(list, Drag { v, which, from: None, areas: Change::Keep });
+    }
+    /// Überträgt eine ganze Entwicklung samt Bereichen. Ohne eigene Bereiche bleiben die vorhandenen nur mit `keep`.
+    pub fn photo_apply(&mut self, list: Vec<PathBuf>, r: Recipe, keep: bool) {
+        let areas = if keep && r.areas.is_empty() { Change::Keep } else { Change::All(r.areas) };
+        self.photo_change(list, Drag { v: r.v, which: (0..photo::COUNT).collect(), from: None, areas });
     }
     fn photo_change(&mut self, list: Vec<PathBuf>, d: Drag) {
         if d.v.len() != photo::COUNT || list.is_empty() {
             return;
         }
         let whole = d.which.len() == photo::COUNT && d.from.is_none();
-        let known: HashMap<PathBuf, Vec<f32>> = list.iter().filter_map(|p| Some((p.clone(), self.photo_values(p)?))).collect();
+        let known: HashMap<PathBuf, Recipe> = list.iter().filter_map(|p| Some((p.clone(), self.photo_recipe(p)?))).collect();
         if whole || known.len() == list.len() {
             return self.photo_put(&list, &d, &known);
         }
         // Bei Kameradateien ohne eigene Werte hängen die Startwerte von der Aufnahme ab.
         self.spawn(t("Rohdaten lesen", "Reading raw data"), move || {
-            let mut known = known;
+            let (mut known, mut new) = (known, vec![]);
             for p in &list {
                 if !known.contains_key(p) {
                     let b = std::fs::read(p).ok().and_then(|d| shelf::base(p, &d, 1024).ok());
-                    known.insert(p.clone(), b.map_or_else(photo::raw_defaults, |b| b.start));
+                    known.insert(p.clone(), b.map_or_else(photo::raw_defaults, |b| b.start).into());
+                    new.push(p.clone());
                 }
             }
             Box::new(move |a: &mut App| {
                 a.photo_put(&list, &d, &known);
-                a.pics.starts.extend(known);
+                a.pics.starts.extend(new.into_iter().filter_map(|p| known.get(&p).map(|r| (p, r.v.clone()))));
             })
         });
     }
-    fn photo_put(&mut self, list: &[PathBuf], d: &Drag, known: &HashMap<PathBuf, Vec<f32>>) {
-        let done: HashMap<&PathBuf, Vec<f32>> = list
+    fn photo_put(&mut self, list: &[PathBuf], d: &Drag, known: &HashMap<PathBuf, Recipe>) {
+        let done: HashMap<&PathBuf, Recipe> = list
             .iter()
-            .map(|p| (p, d.on(known.get(p).cloned().unwrap_or_else(|| d.v.clone()))))
+            .map(|p| (p, d.on(known.get(p).cloned().unwrap_or_else(|| d.v.clone().into()))))
             .collect();
         // Jedes Foto bekommt eigene Werte, der Schritt bleibt trotzdem einer.
         let before = self.pics.undo.len();
         for (p, n) in &done {
-            let plain = !shelf::is_raw(p) && n.iter().all(|v| *v == 0.0);
+            let plain = !shelf::is_raw(p) && n.is_plain();
             self.photo_mark(std::slice::from_ref(p), |s| s.develop = (!plain).then(|| n.clone()));
         }
         let all: Vec<_> = self.pics.undo.drain(before.min(self.pics.undo.len())..).filter_map(|u| if let Undo::Marks(v) = u { Some(v) } else { None }).flatten().collect();
@@ -778,18 +913,122 @@ impl App {
 
     // ---- Öffnen und Ausgeben ----
 
-    /// Öffnet Fotos zum Bearbeiten, samt ihrer Entwicklung.
+    /// Öffnet Fotos zum Bearbeiten, samt ihrer Entwicklung. Eine geänderte Fassung kommt mit ihren Ebenen.
     pub fn photo_edit(&mut self, list: Vec<PathBuf>) {
+        self.pics.hand.clear();
         for p in list {
             let dev = self.pics.photo(&p).and_then(|q| q.side.as_ref()).and_then(|s| s.develop.clone());
-            let open = self.docs.iter().any(|d| d.path.as_ref() == Some(&p));
-            match dev.filter(|_| !open && !shelf::is_raw(&p)) {
-                Some(v) => self.spawn(&format!("{} {}", t("Öffne", "Opening"), file_name(&p)), move || crate::photo::open_developed(&p, v)),
-                None => self.open_path(p),
+            let from = match shelf::origin(&p) {
+                Some(orig) => Origin { orig, copy: Some(p.clone()) },
+                None => Origin { orig: p.clone(), copy: None },
+            };
+            if let Some(i) = self.docs.iter().position(|d| d.photo.as_ref() == Some(&from) || d.photo.is_none() && d.path.as_ref() == Some(&p)) {
+                self.docs[i].photo = Some(from);
+                self.finish_modes();
+                self.cur = i;
+                continue;
+            }
+            let layers = shelf::layers(&p);
+            if from.copy.is_some() && layers.is_file() {
+                if dev.is_some() {
+                    self.toast(t("Die Entwicklung aus „Fotos“ gilt weiter für dieses Bild und kommt nach dem Speichern wieder dazu.", "The develop settings from Photos still apply to this image and are added again after saving."));
+                }
+                self.pics.hand.push((layers.clone(), from));
+                self.open_path(layers);
+                continue;
+            }
+            match dev.filter(|_| from.copy.is_none() && !shelf::is_raw(&p)) {
+                Some(v) => self.spawn(&format!("{} {}", t("Öffne", "Opening"), file_name(&p)), move || crate::photo::open_developed(&p, v, from)),
+                None => {
+                    self.pics.hand.push((p.clone(), from));
+                    self.open_path(p);
+                }
             }
         }
         self.photos_on(false);
         self.cad.on = false;
+    }
+    /// Legt das bearbeitete Foto als eigene Datei neben das Original, dazu eine Datei mit den Ebenen.
+    /// `None`, wenn das Bild nicht aus „Fotos“ kommt oder der Ordner fehlt.
+    pub fn photo_store(&mut self, i: usize) -> Option<bool> {
+        let d = self.docs.get(i)?;
+        let from = d.photo.clone().filter(|o| o.orig.parent().is_some_and(Path::is_dir))?;
+        let copy = from.copy.clone().unwrap_or_else(|| shelf::copy_name(&from.orig));
+        let (layers, ext) = (shelf::layers(&copy), io::extension(&copy));
+        let mut doc = d.doc.clone();
+        let mut orig = self.pics.photo(&from.orig).cloned().unwrap_or_else(|| Photo::new(from.orig.clone()));
+        if let Ok(b) = std::fs::read(&from.orig) {
+            let info = if shelf::is_raw(&from.orig) { io::raw::info(&b) } else { pixelflop_core::meta::read(&b) };
+            orig.facts.get_or_insert_with(|| Facts { info: info.clone(), ..Default::default() });
+            // Aufnahmedaten wandern mit, damit die Fassung neben dem Original einsortiert wird.
+            doc.info.fill(info);
+        }
+        let o = flat::ExportOptions { quality: 95, dpi: doc.dpi, ..Default::default() };
+        let r = crate::files::encode_file(&doc, &d.comp, &ext, &o).and_then(|(b, _)| {
+            if ext != "pixelflop" {
+                write_atomic(&layers, &io::project::encode(&doc)?)?;
+            }
+            write_atomic(&copy, &b)
+        });
+        if let Err(e) = r {
+            self.error(format!("{} {}", t("Speichern fehlgeschlagen.", "Saving failed."), msg(e.message(de()))));
+            return Some(false);
+        }
+        // Sterne, Farbe und Stichwörter übernimmt die Fassung nur beim ersten Mal, danach hat sie ihre eigenen.
+        if from.copy.is_none() && shelf::side(&copy).is_none() {
+            let mut s = Side { develop: None, reject: false, own: true, ..orig.marks() };
+            s.info.shot = None;
+            if let Err(e) = shelf::set_side(&copy, &s) {
+                self.error(format!("{}: {}", file_name(&copy), msg(e.message(de()))));
+            }
+            let mut changed = false;
+            for c in self.pics.cols.iter_mut().filter(|c| c.rule.is_none() && !c.files.contains(&copy)) {
+                if let Some(at) = c.files.iter().position(|f| *f == from.orig) {
+                    c.files.insert(at + 1, copy.clone());
+                    changed = true;
+                }
+            }
+            if changed {
+                self.pics.save_cols();
+            }
+        }
+        let d = self.docs.get_mut(i)?;
+        d.saved = Some(d.hist.current().id);
+        (d.title, d.path) = (file_name(&copy), Some(layers.clone()));
+        d.photo = Some(Origin { copy: Some(copy.clone()), ..from });
+        let uid = d.uid;
+        self.session.forget(uid);
+        self.set.add_recent(&layers);
+        self.set.save();
+        self.keep_history(i);
+        self.toast(format!("{} {}", t("In „Fotos“ abgelegt:", "Stored in Photos:"), file_name(&copy)));
+        self.pics.go = Some(copy);
+        self.photo_reload();
+        Some(true)
+    }
+    /// Speichert das Bild, falls nötig, und zeigt es in „Fotos“.
+    fn photo_back(&mut self) {
+        let Some(from) = self.d().and_then(|d| d.photo.clone()) else { return };
+        if self.d().is_some_and(crate::doc::Doc::dirty) && !self.save(self.cur, false) {
+            return;
+        }
+        let now = self.d().and_then(|d| d.photo.clone()).unwrap_or(from);
+        let show = now.copy.unwrap_or(now.orig);
+        self.photos_on(true);
+        let here = match &self.pics.place {
+            Place::Folder(d) => show.parent().is_some_and(|p| p == d || self.set.photo.deep && p.starts_with(d)),
+            Place::Collection(_) => self.pics.at.contains_key(&show) || self.pics.pairs.values().any(|o| *o == show),
+            Place::Nothing => false,
+        };
+        if !here {
+            if let Some(d) = show.parent() {
+                self.photo_folder(d.into());
+            }
+        }
+        self.pics.go = Some(show);
+        self.pics.view = View::Single;
+        (self.pics.zoom, self.pics.pan) = (1.0, Vec2::ZERO);
+        self.photo_reload();
     }
     /// Gibt Fotos mit einer Vorgabe aus.
     pub fn photo_output(&mut self, list: Vec<PathBuf>, preset: Preset, to: Option<PathBuf>, pattern: Pattern) {
@@ -850,6 +1089,9 @@ impl App {
         if x == Extra::Output {
             return self.output_doc();
         }
+        if x == Extra::PicsBack {
+            return self.photo_back();
+        }
         self.photos_on(true);
         let sel = self.pics.chosen();
         let few = |a: &mut App| a.toast(t("Dafür erst Fotos markieren.", "Select photos first."));
@@ -870,7 +1112,10 @@ impl App {
             Extra::PicsCompare => {
                 // Ein einzelnes Foto wird mit seiner Serie verglichen.
                 if sel.len() < 2 {
-                    if let Some(g) = self.pics.cur.clone().and_then(|p| self.pics.group(&p).cloned()) {
+                    let cur = self.pics.cur.clone();
+                    if let Some(o) = cur.as_ref().and_then(|p| self.pics.stack_of(p)) {
+                        self.pics.sel = self.pics.stack(&o);
+                    } else if let Some(g) = cur.and_then(|p| self.pics.group(&p).cloned()) {
                         self.pics.sel = g.items;
                     }
                 }
@@ -887,12 +1132,24 @@ impl App {
                     self.pics.show = Some(Show { list, at, since: self.ctx.time(), paused: false, from: None });
                 }
             }
+            Extra::PicsBefore | Extra::PicsSplit => {
+                let to = if x == Extra::PicsSplit { Half::Split } else { Half::Before };
+                if self.pics.view != View::Single {
+                    self.pics_cmd(Extra::PicsSingle);
+                    self.pics.half = Half::After;
+                }
+                if !self.pics.cur.clone().is_some_and(|p| self.pics.edited(&p)) {
+                    return self.toast(t("Dieses Foto ist noch nicht bearbeitet.", "This photo has not been edited yet."));
+                }
+                self.pics.half = if self.pics.half == to { Half::After } else { to };
+                self.pics.half_of = self.pics.cur.clone();
+            }
             Extra::PicsEdit => self.photo_edit(sel.into_iter().take(20).collect()),
             Extra::PicsRename => self.ask_rename(),
             Extra::PicsOutput => self.ask_output(),
             Extra::PicsCollect => self.ask_collect(),
             Extra::PicsCopy => {
-                if let Some(v) = self.pics.cur.clone().and_then(|p| self.photo_values(&p)) {
+                if let Some(v) = self.pics.cur.clone().and_then(|p| self.photo_recipe(&p)) {
                     self.pics.clip = Some(v);
                     self.toast(t("Entwicklung kopiert. Jetzt andere Fotos markieren und einfügen.", "Develop settings copied. Now select other photos and paste."));
                 }
@@ -904,7 +1161,7 @@ impl App {
                 if sel.is_empty() {
                     return few(self);
                 }
-                self.photo_develop(sel, v, (0..photo::COUNT).collect());
+                self.photo_apply(sel, v, false);
             }
             Extra::PicsPaste => self.ask_paste(),
             Extra::PicsReset => self.photo_mark(&sel, |s| s.develop = None),
@@ -945,6 +1202,9 @@ impl App {
                 self.show_key(key);
                 continue;
             }
+            if self.area_key(key) {
+                continue;
+            }
             let digit = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9].iter().position(|k| *k == key);
             if m.command {
                 let hit = Cmd::all().into_iter().find(|c| c.shortcut().is_some_and(|(cm, k)| k == key && cm.command && cm.alt == m.alt && cm.shift == m.shift));
@@ -974,6 +1234,8 @@ impl App {
                     self.run(Cmd::X(x));
                 }
                 (Key::E, _) => self.run(Cmd::X(Extra::PicsEdit)),
+                (Key::B, _) => self.run(Cmd::X(Extra::PicsBefore)),
+                (Key::T, _) => self.run(Cmd::X(Extra::PicsSplit)),
                 (Key::C, _) => self.run(Cmd::X(Extra::PicsCompare)),
                 (Key::G | Key::Escape, _) => self.run(Cmd::X(Extra::PicsGrid)),
                 (Key::S, _) => self.run(Cmd::X(Extra::PicsShow)),

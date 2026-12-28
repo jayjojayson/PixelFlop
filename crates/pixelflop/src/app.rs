@@ -104,6 +104,8 @@ pub struct App {
     pub clip: Option<Clip>,
     /// Mit der Pipette aufgenommene Druckfarbe, für die Hintergrundfarbe oder nicht.
     pub picked: Option<(bool, [f32; 4])>,
+    /// Die Farbe vom Bildschirm wird zur Hintergrundfarbe.
+    pub pick_back: bool,
     /// Bekannte Farbprofile, gefüllt beim ersten Bedarf.
     pub profiles: Vec<crate::profiles::Entry>,
     pub actions: Actions,
@@ -176,7 +178,7 @@ impl App {
             fg,
             bg,
             act: Act::None,
-            cad: Default::default(),
+            cad: crate::cad::Cad { air: 0.5, ..Default::default() },
             pics: Default::default(),
             sys: Default::default(),
             xf: None,
@@ -196,6 +198,7 @@ impl App {
             toasts: vec![],
             clip: None,
             picked: None,
+            pick_back: false,
             profiles: vec![],
             actions: Actions::load(),
             nested: 0,

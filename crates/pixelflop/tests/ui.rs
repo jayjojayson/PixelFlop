@@ -1748,6 +1748,94 @@ fn adjustment_brush_paints_its_mask() {
 }
 
 #[test]
+fn selection_brush_paints_a_selection() {
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    let n = steps(&h);
+    let was = px(&h, 600, 600);
+    tool(&mut h, Tool::SelectBrush);
+    h.state_mut().opt.brush_mut(Tool::SelectBrush).size = 200.0;
+    let sel = |h: &H, x: i32| h.state().d().unwrap().doc.selection.as_ref().map_or(0, |s| s.get(x, 600));
+    drag(&mut h, &[[500.0, 600.0], [700.0, 560.0], [900.0, 600.0]], Modifiers::NONE);
+    drag(&mut h, &[[1100.0, 600.0], [1101.0, 600.0]], Modifiers::NONE);
+    shot(&mut h, "auswahlpinsel");
+    assert_eq!((sel(&h, 600), sel(&h, 1100), sel(&h, 200)), (255, 255, 0));
+    // Die Fläche ist nur Anzeige, der Rand ist weich.
+    assert_eq!(px(&h, 600, 600), was);
+    let s = h.state().d().unwrap().doc.selection.clone().unwrap();
+    assert!((300..500).any(|x| (20..235).contains(&s.get(x, 600))));
+    assert_eq!(steps(&h), n + 2);
+    drag(&mut h, &[[1100.0, 600.0], [1101.0, 600.0]], Modifiers::ALT);
+    assert_eq!((sel(&h, 600), sel(&h, 1100)), (255, 0));
+    // Ist alles wieder weg, bleibt keine leere Auswahl zurück.
+    h.state_mut().opt.brush_mut(Tool::SelectBrush).size = 900.0;
+    drag(&mut h, &[[400.0, 600.0], [700.0, 600.0], [1000.0, 600.0]], Modifiers::ALT);
+    assert!(h.state().d().unwrap().doc.selection.is_none());
+    h.state_mut().run(Cmd::Undo);
+    h.run_steps(2);
+    assert_eq!(sel(&h, 600), 255);
+}
+
+#[test]
+fn curve_pen_rounds_by_itself() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 800, 600);
+    tool(&mut h, Tool::PenCurve);
+    for p in [[200.0, 300.0], [400.0, 100.0], [600.0, 300.0]] {
+        click(&mut h, p);
+    }
+    let last = |h: &H| h.state().d().unwrap().path_work.last().unwrap().clone();
+    let on = scr(&h, [400.0, 480.0]);
+    h.event(Event::PointerMoved(on));
+    h.run_steps(2);
+    shot(&mut h, "kurvenstift");
+    assert!(last(&h).anchors[1].hout[0] > 450.0 && (last(&h).anchors[1].hout[1] - 100.0).abs() < 1.0);
+    click(&mut h, [400.0, 500.0]);
+    click(&mut h, [200.0, 300.0]);
+    // Vier Punkte auf einem Kreis ergeben ihn auch.
+    let s = last(&h);
+    assert!(s.closed && s.anchors.len() == 4 && !h.state().d().unwrap().pen_open);
+    let e = 200.0 * std::f32::consts::FRAC_1_SQRT_2;
+    let (_, d) = s.nearest([400.0 + e, 300.0 - e]).unwrap();
+    assert!(d < 1.0, "{d}");
+    // Ein Punkt auf der Linie kommt dazu, Ziehen verschiebt ihn, Alt macht eine Ecke.
+    drag(&mut h, &[[400.0 + e, 300.0 - e], [580.0, 120.0]], Modifiers::NONE);
+    let s = last(&h);
+    assert!(s.anchors.len() == 5 && (s.anchors[2].p[0] - 580.0).abs() < 1.5, "{s:?}");
+    drag(&mut h, &[[580.0, 120.0]], Modifiers::ALT);
+    let a = last(&h).anchors[2];
+    assert!(a.hin == a.p && a.hout == a.p);
+    shot(&mut h, "kurvenstift-ecke");
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(last(&h).anchors.len(), 4);
+}
+
+#[test]
+fn eyedropper_has_a_loupe_and_local_layers_have_sliders() {
+    let mut h = app(Theme::Dark);
+    photo(&mut h);
+    on_background(&mut h);
+    tool(&mut h, Tool::Eyedropper);
+    let q = scr(&h, [1080.0, 595.0]);
+    h.event(Event::PointerMoved(q));
+    h.run_steps(2);
+    shot(&mut h, "pipette-lupe");
+    let was = px(&h, 600, 700);
+    for i in 16..20 {
+        h.state_mut().run(Cmd::AdjLayer(i));
+        h.run_steps(4);
+        assert!(matches!(h.state().d().unwrap().doc.active_layer().unwrap().kind, LayerKind::Adjustment(_)));
+        shot(&mut h, &format!("lokal-{i}"));
+    }
+    let l = h.state().d().unwrap().doc.active_layer().unwrap().clone();
+    let LayerKind::Adjustment(a) = &l.kind else { panic!() };
+    assert!(pixelflop_core::near::is_local(a));
+    // Körnung wirkt von Anfang an.
+    assert!((0..20).any(|i| px(&h, 600 + i, 700) != was));
+}
+
+#[test]
 fn sky_focus_hair_and_scans() {
     use pixelflop::more::Extra;
     let mut h = app(Theme::Dark);

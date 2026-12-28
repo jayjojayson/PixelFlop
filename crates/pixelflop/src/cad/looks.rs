@@ -3,8 +3,9 @@
 use super::assembly::FilmAsk;
 use super::cmd::CadCmd;
 use super::form;
+use super::studio::RenderAsk;
 use super::world::{Diff, Probe, Probed, Quad, axis};
-use super::{CadDoc, Mode, Pick, cad_stem, num, view};
+use super::{CadDoc, Mode, Pick, num, view};
 use crate::app::App;
 use crate::dialogs::{Dialog, End, close_button, field, footer};
 use crate::icons::Icon;
@@ -20,15 +21,12 @@ use pixelflop_cad::math::len;
 use pixelflop_cad::model::{Blob, Design, Look, Model};
 use pixelflop_cad::refs::{BodyId, FaceRef};
 use pixelflop_cad::skin::{Finish, Grain, Paint, Skin};
-use pixelflop_cad::trace::{self, Env, Part, Reach, Shot};
+use pixelflop_cad::trace::{self, Reach};
 use pixelflop_cad::view::Camera;
 use pixelflop_core::io;
 use pixelflop_core::buffer::PixelBuf;
-use pixelflop_core::document::{Document, Layer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub enum CadAsk {
     Parts,
@@ -44,6 +42,7 @@ pub enum CadAsk {
     Flat(Box<super::shop::FlatAsk>),
     Nest(Box<super::shop::NestAsk>),
     Laser(Box<super::laser::LaserAsk>),
+    Bolts(Box<super::fasten::BoltAsk>),
 }
 impl CadAsk {
     pub fn title(&self) -> &'static str {
@@ -60,35 +59,20 @@ impl CadAsk {
             CadAsk::Flat(_) => CadCmd::FlatOut.name(),
             CadAsk::Nest(_) => CadCmd::Nest.name(),
             CadAsk::Laser(_) => CadCmd::Laser.name(),
+            CadAsk::Bolts(_) => CadCmd::Bolts.name(),
         }
     }
     pub fn width(&self) -> f32 {
         match self {
             CadAsk::Parts | CadAsk::Cut => 620.0,
-            CadAsk::Flat(_) => 480.0,
+            CadAsk::Flat(_) | CadAsk::Bolts(_) => 480.0,
             CadAsk::Nest(_) => 780.0,
             CadAsk::Laser(_) => 860.0,
             CadAsk::Variants => 560.0,
-            CadAsk::Render(_) => 720.0,
+            CadAsk::Render(_) => 760.0,
             CadAsk::Compare(_) | CadAsk::History { .. } => 420.0,
             _ => 330.0,
         }
-    }
-}
-/// Fenster zum Rendern mit einer kleinen Vorschau, die im Hintergrund nachkommt.
-pub struct RenderAsk {
-    pub shot: Shot,
-    seen: Option<Shot>,
-    tex: Option<TextureHandle>,
-    /// Zählt Aufträge; ältere brechen ab.
-    turn: Arc<AtomicU64>,
-    tx: Sender<(u64, usize, usize, Vec<u8>)>,
-    rx: Receiver<(u64, usize, usize, Vec<u8>)>,
-}
-impl RenderAsk {
-    pub fn new(shot: Shot) -> Self {
-        let (tx, rx) = channel();
-        RenderAsk { shot, seen: None, tex: None, turn: Default::default(), tx, rx }
     }
 }
 #[derive(Clone, PartialEq)]
@@ -116,32 +100,9 @@ pub fn ago(then: u64) -> String {
 }
 
 impl CadDoc {
-    /// Alles Sichtbare mit seiner Oberfläche, fertig zum Rendern.
-    pub fn render_parts(&self) -> Vec<Part> {
-        let mut k = tk();
-        k.dark = false;
-        let st = self.here();
-        let s = view::scene(self, &st, &k, false);
-        let ids: Vec<BodyId> = st.bodies.iter().map(|b| b.id).filter(|b| !self.hidden(*b)).collect();
-        s.items.into_iter().zip(ids).map(|(mut item, b)| { item.ghost = false; Part { item, finish: Finish::of(self.look(b)) } }).collect()
-    }
-    /// Kamera so, dass der gezeigte Ausschnitt ins Bild passt.
-    fn shot_cam(&self, shot: &Shot, r: Option<Rect>) -> Camera {
-        let mut c = self.cam;
-        if let Some(r) = r {
-            let (a, b) = (r.width() as f64 / r.height().max(1.0) as f64, shot.w as f64 / shot.h.max(1) as f64);
-            if b < a {
-                // Schmaler als das Fenster: Die Breite entscheidet, aber nur so weit, wie das Modell sie braucht.
-                let mut f = c;
-                f.fit(&self.extent(), b);
-                c.span = c.span.max(f.span.min(c.span * a / b));
-            }
-        }
-        c
-    }
     pub fn view_now(&self, name: String) -> Saved {
         let m = &self.design.model;
-        Saved { name, cam: self.cam, section: self.section.map(|s| (s.axis, s.at, s.flip)), apart: self.spread, hidden: m.looks.iter().filter(|l| l.hidden).map(|l| l.body).collect(), off: m.asm.comps.iter().filter(|c| c.hidden).map(|c| c.id).collect() }
+        Saved { name, cam: self.cam, section: self.section.map(|s| (s.axis, s.at, s.flip)), apart: self.spread, hidden: m.looks.iter().filter(|l| l.hidden).map(|l| l.body).collect(), off: m.asm.comps.iter().filter(|c| c.hidden).map(|c| c.id).collect(), lens: None }
     }
     pub fn view_to(&mut self, i: usize) {
         let Some(v) = self.design.model.views.get(i).cloned() else { return };
@@ -268,7 +229,7 @@ fn read_model(p: &Path) -> Result<Model, Error> {
 
 impl App {
     pub fn looks_run(&mut self, c: CadCmd) {
-        let shot = self.cad.shot.clone();
+        let last = self.cad.shot.clone();
         let Some(d) = self.mm() else { return };
         let ask = |a| Some(Dialog::Ask(Ask::Cad(a)));
         match c {
@@ -306,6 +267,7 @@ impl App {
                 if d.extent().is_empty() {
                     self.toast(t("Es gibt noch keinen Körper.", "There is no body yet."));
                 } else {
+                    let shot = d.last_shot(&last);
                     self.dialog = ask(CadAsk::Render(Box::new(RenderAsk::new(shot))));
                 }
             }
@@ -592,6 +554,7 @@ impl App {
             CadAsk::Flat(a) => self.flat_ui(ui, a),
             CadAsk::Nest(a) => self.nest_ui(ui, a),
             CadAsk::Laser(a) => self.laser_ui(ui, a),
+            CadAsk::Bolts(a) => self.bolts_ui(ui, a),
             CadAsk::Variants => self.variants_ui(ui),
             CadAsk::Film(f) => self.film_ask_ui(ui, f),
             CadAsk::Render(r) => self.render_ui(ui, r),
@@ -610,8 +573,9 @@ impl App {
             CadAsk::Flat(a) => self.flat_done(&a),
             CadAsk::Nest(a) => self.nest_done(&a),
             CadAsk::Laser(a) => self.laser_done(&a),
+            CadAsk::Bolts(a) => self.bolts_done(&a),
             CadAsk::Film(f) => self.film_done(f),
-            CadAsk::Render(r) => self.render_done(r.shot),
+            CadAsk::Render(r) => self.render_done(*r),
             CadAsk::Compare(c) => self.compare_done(c.with),
             CadAsk::Variants | CadAsk::History { .. } => {}
             CadAsk::View { name } => {
@@ -627,107 +591,6 @@ impl App {
                 d.touch();
             }
         }
-    }
-
-    fn render_ui(&mut self, ui: &mut Ui, r: &mut RenderAsk) -> End {
-        let rect = self.ui.canvas;
-        let ctx = ui.ctx().clone();
-        while let Ok((n, w, h, px)) = r.rx.try_recv() {
-            if n == r.turn.load(Ordering::Relaxed) {
-                r.tex = Some(ctx.load_texture("render", ColorImage::from_rgba_unmultiplied([w, h], &px), TextureOptions::LINEAR));
-            }
-        }
-        if r.seen.as_ref() != Some(&r.shot) {
-            if let Some(d) = self.m() {
-                r.seen = Some(r.shot.clone());
-                let n = r.turn.fetch_add(1, Ordering::Relaxed) + 1;
-                let k = (400.0 / r.shot.w as f64).min(300.0 / r.shot.h as f64);
-                let small = Shot { w: ((r.shot.w as f64 * k) as usize).max(1), h: ((r.shot.h as f64 * k) as usize).max(1), rays: 14, ..r.shot.clone() };
-                let (parts, cam, turn, tx) = (d.render_parts(), d.shot_cam(&r.shot, rect), r.turn.clone(), r.tx.clone());
-                std::thread::spawn(move || {
-                    if let Some(px) = trace::render(&parts, &cam, &small, &|_| turn.load(Ordering::Relaxed) == n) {
-                        let _ = tx.send((n, small.w, small.h, px));
-                        ctx.request_repaint();
-                    }
-                });
-            }
-        }
-        ui.horizontal_top(|ui| {
-            let (b, _) = ui.allocate_exact_size(vec2(400.0, 300.0), Sense::hover());
-            let k = tk();
-            ui.painter().rect_filled(b, k.rad(0.6), k.panel3);
-            let s = vec2(r.shot.w as f32, r.shot.h as f32);
-            let q = Rect::from_center_size(b.center(), s * (b.width() / s.x).min(b.height() / s.y));
-            match &r.tex {
-                Some(x) => {
-                    if r.shot.transparent {
-                        crate::widgets::checker(ui.painter(), q, 8.0);
-                    }
-                    ui.painter().image(x.id(), q, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                None => _ = ui.painter().text(b.center(), Align2::CENTER_CENTER, t("Vorschau wird berechnet …", "Calculating preview…"), FontId::proportional(12.5), k.muted),
-            }
-            ui.vertical(|ui| {
-                let s = &mut r.shot;
-                let list: Vec<(Env, &str)> = Env::ALL.iter().map(|e| (*e, loc(e.name(de())))).collect();
-                field(ui, t("Umgebung", "Environment"), |ui| _ = choice(ui, "render-env", &mut s.env, &list, 130.0));
-                for (n, v) in [(t("Breite", "Width"), &mut s.w), (t("Höhe", "Height"), &mut s.h)] {
-                    field(ui, n, |ui| _ = ui.add_sized(vec2(110.0, 24.0), DragValue::new(v).range(64..=8000).suffix(" px")));
-                }
-                let q = [(24, t("Schnell", "Fast")), (96, t("Gut", "Good")), (300, t("Sehr gut", "Very good")), (900, t("Beste", "Best"))];
-                field(ui, t("Qualität", "Quality"), |ui| _ = choice(ui, "render-rays", &mut s.rays, &q, 130.0));
-                let [mut yaw, mut up] = s.sun.map(|v| v as f32);
-                slider(ui, t("Sonne: Richtung", "Sun: direction"), &mut yaw, -180.0..=180.0, "°");
-                slider(ui, t("Sonne: Höhe", "Sun: height"), &mut up, 2.0..=90.0, "°");
-                s.sun = [yaw as f64, up as f64];
-                for (n, v, m) in [(t("Sonnenlicht", "Sunlight"), &mut s.power, 300.0), (t("Weiche Schatten", "Soft shadows"), &mut s.soft, 100.0), (t("Helligkeit", "Brightness"), &mut s.bright, 300.0)] {
-                    let mut p = *v * 100.0;
-                    if slider(ui, n, &mut p, 0.0..=m, "%").changed() {
-                        *v = p / 100.0;
-                    }
-                }
-                ui.checkbox(&mut s.floor, t("Boden mit Schatten", "Floor with shadows"));
-                if s.floor {
-                    let mut p = s.mirror * 100.0;
-                    if slider(ui, t("Spiegelung im Boden", "Floor reflection"), &mut p, 0.0..=100.0, "%").changed() {
-                        s.mirror = p / 100.0;
-                    }
-                }
-                ui.checkbox(&mut s.transparent, t("Hintergrund durchsichtig", "Transparent background"));
-                if !s.transparent {
-                    let mut own = s.back.is_some();
-                    ui.horizontal(|ui| {
-                        if ui.checkbox(&mut own, t("Eigene Farbe", "Custom color")).changed() {
-                            s.back = own.then_some([238, 240, 244]);
-                        }
-                        if let Some(c) = &mut s.back {
-                            color3_button(ui, c, t("Hintergrundfarbe", "Background color"));
-                        }
-                    });
-                }
-            });
-        });
-        let end = footer(ui, t("Rendern", "Render"), true);
-        if !matches!(end, End::Open) {
-            // Die Vorschau hat ausgedient.
-            r.turn.fetch_add(1, Ordering::Relaxed);
-        }
-        end
-    }
-    fn render_done(&mut self, shot: Shot) {
-        self.cad.shot = shot.clone();
-        let rect = self.ui.canvas;
-        let Some(d) = self.m() else { return };
-        let (parts, cam, title) = (d.render_parts(), d.shot_cam(&shot, rect), cad_stem(&d.title));
-        self.spawn(t("Rendere", "Rendering"), move || {
-            let px = trace::render(&parts, &cam, &shot, &|_| true);
-            Box::new(move |a: &mut App| {
-                let Some(b) = px.and_then(|p| PixelBuf::from_raw(shot.w as u32, shot.h as u32, p)) else { return };
-                let doc = Document::from_layers(b.w, b.h, 144.0, vec![Layer::raster(title.clone(), b, 0, 0)]);
-                a.set_space(false);
-                a.add_doc(doc, title, None, t("Gerendert", "Rendered"));
-            })
-        });
     }
 
     fn compare_ui(&mut self, ui: &mut Ui, c: &mut CompareAsk) -> End {

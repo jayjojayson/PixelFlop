@@ -158,6 +158,28 @@ impl App {
                 hint(ui, tool.tip());
             }
             Tool::Count => self.count_options(ui),
+            Tool::SelectBrush => {
+                let sub = self.opt.combine == Combine::Subtract;
+                for (c, on, i, n) in [(Combine::Add, !sub, Icon::AddTo, t("Der Auswahl hinzufügen", "Add to selection")), (Combine::Subtract, sub, Icon::Subtract, t("Von der Auswahl abziehen (Alt)", "Subtract from selection (Alt)"))] {
+                    if icon_button(ui, i, 26.0, on, n).clicked() {
+                        self.opt.combine = c;
+                    }
+                }
+                vline(ui);
+                self.brush_options(ui, tool);
+                vline(ui);
+                ui.checkbox(&mut self.opt.veil, t("Farbfläche", "Color Overlay")).on_hover_text(t("Färbt das Ausgewählte ein, solange dieses Werkzeug aktiv ist", "Tints the selected area while this tool is active"));
+                if self.opt.veil {
+                    color_button(ui, &mut self.opt.veil_color, false, t("Farbe der Fläche", "Overlay color"));
+                }
+                if self.d().is_some_and(|d| d.doc.selection.is_some()) {
+                    for c in [Cmd::Deselect, Cmd::Inverse] {
+                        if ui.button(c.name()).clicked() {
+                            self.run(c);
+                        }
+                    }
+                }
+            }
             x if x.selects() => self.select_options(ui, x),
             x if x.paints() => self.brush_options(ui, x),
             Tool::EraserMagic | Tool::Bucket => {
@@ -212,6 +234,11 @@ impl App {
                 hint(ui, tool.tip());
             }
             Tool::Eyedropper => {
+                if ui.button(t("Vom Bildschirm", "From Screen")).on_hover_text(t("Nimmt eine Farbe von irgendwo auf dem Bildschirm auf, auch aus anderen Programmen; Alt setzt die Hintergrundfarbe", "Picks a color from anywhere on the screen, other programs included; Alt sets the background color")).clicked() {
+                    self.run(Cmd::X(Extra::PickScreen));
+                }
+                ui.checkbox(&mut self.opt.loupe, t("Lupe", "Loupe"));
+                vline(ui);
                 ui.label(RichText::new(t("Aufnahmebereich", "Sample Size")).color(k.muted).size(11.5));
                 choice(ui, "sample", &mut self.opt.sample, &[(1, t("1 Pixel", "Point")), (3, "3 × 3"), (5, "5 × 5"), (11, "11 × 11"), (31, "31 × 31")], 90.0);
             }
@@ -243,7 +270,7 @@ impl App {
                     hint(ui, tool.tip());
                 }
             }
-            Tool::Pen | Tool::PenFree | Tool::PathSelect => self.path_options(ui),
+            Tool::Pen | Tool::PenCurve | Tool::PenFree | Tool::PathSelect => self.path_options(ui),
             Tool::Text => self.text_options(ui),
             x if x.is_shape() => self.shape_options(ui, x),
             Tool::Hand | Tool::RotateView | Tool::Zoom => {
@@ -482,7 +509,7 @@ impl App {
                 ui.checkbox(&mut self.opt.in_plane, t("In Perspektive", "In Perspective")).on_hover_text(t("Folgt der Fläche aus „Fluchtpunkt“", "Follows the plane from Vanishing Point"));
             }
         }
-        if self.masking() && x != Tool::Correct {
+        if self.masking() && !matches!(x, Tool::Correct | Tool::SelectBrush) {
             vline(ui);
             let channel = matches!(self.d().and_then(|d| d.grey()), Some(crate::doc::Grey::Channel(_)));
             ui.label(RichText::new(if channel { t("Ziel: Kanal", "Target: channel") } else { t("Ziel: Maske", "Target: mask") }).color(k.accent2).font(semibold(12.0)));
@@ -695,7 +722,7 @@ impl App {
     }
 
     pub fn path_options(&mut self, ui: &mut Ui) {
-        for x in [Tool::Pen, Tool::PenFree, Tool::PathSelect] {
+        for x in [Tool::Pen, Tool::PenCurve, Tool::PenFree, Tool::PathSelect] {
             self.tool_button(ui, x);
         }
         vline(ui);

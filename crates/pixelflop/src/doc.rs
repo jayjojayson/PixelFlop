@@ -188,11 +188,20 @@ impl Budget {
     }
 }
 /// Was gezeigt wird.
+/// Farbige Überdeckung für die Auswahl.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Veil {
+    None,
+    /// Maskierungsmodus: rot über allem, was nicht ausgewählt ist.
+    Rest,
+    /// Auswahlpinsel: diese Farbe über dem Ausgewählten.
+    Picked([u8; 3]),
+}
 struct Look<'a> {
     doc: &'a Document,
     comp: &'a Compositor,
     show: Show,
-    quick: bool,
+    veil: Veil,
     proof: Proof,
 }
 
@@ -272,7 +281,7 @@ impl Tiles {
             let r = IRect::new(s.x0.div_euclid(f) * f, s.y0.div_euclid(f) * f, (s.x1 + f - 1).div_euclid(f) * f, (s.y1 + f - 1).div_euclid(f) * f).intersect(&t.r);
             self.compose(r, l.doc, l.comp, l.show, &l.proof);
             let mut b = shrink(&self.comp, r, t.level);
-            overlay(&mut b, r, t.level, l.doc, l.show, l.quick);
+            overlay(&mut b, r, t.level, l.doc, l.show, l.veil);
             let img = ColorImage::from_rgba_unmultiplied([b.w as usize, b.h as usize], &b.data);
             t.tex.set_partial([((r.x0 - t.r.x0) / f) as usize, ((r.y0 - t.r.y0) / f) as usize], img, opts);
         }
@@ -366,6 +375,8 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     /// Dokument und Ebene, deren Smartobjekt-Inhalt hier bearbeitet wird.
     pub parent: Option<(u64, LayerId)>,
+    /// Foto aus dem Fotobereich, neben das beim Speichern die geänderte Fassung kommt.
+    pub photo: Option<crate::photos::Origin>,
     pub title: String,
     /// Kennung des zuletzt gespeicherten Protokollschritts.
     pub saved: Option<u64>,
@@ -379,6 +390,10 @@ pub struct Doc {
     pub show: Show,
     /// Maskierungsmodus: die Auswahl wird als rote Überdeckung bemalt.
     pub quick: bool,
+    picked_veil: Option<[u8; 3]>,
+    veil_key: Option<([u8; 3], u64, usize)>,
+    /// Teilpfad des Kurvenstifts und welche seiner Punkte rund sind.
+    pub curve: (usize, Vec<bool>),
     pub path_work: Vec<SubPath>,
     /// Wird der letzte Teilpfad noch gezeichnet?
     pub pen_open: bool,
@@ -422,6 +437,7 @@ impl Doc {
             hist,
             path,
             parent: None,
+            photo: None,
             title,
             saved,
             autosaved: 0,
@@ -432,6 +448,9 @@ impl Doc {
             target: Target::Pixels,
             show: Show::Image,
             quick: false,
+            picked_veil: None,
+            veil_key: None,
+            curve: Default::default(),
             path_work: vec![],
             pen_open: false,
             pen_sel: None,
@@ -477,6 +496,7 @@ impl Doc {
         }
     }
     pub fn touch(&mut self, r: IRect) {
+        let r = r.expand(pixelflop_core::near::reach(self.shown()));
         self.tiles.touch(r);
     }
     pub fn touch_all(&mut self) {
@@ -642,8 +662,23 @@ impl Doc {
         Some(tid)
     }
 
-    fn look<'a>(doc: &'a Document, comp: &'a Compositor, show: Show, quick: bool, proof: Proof) -> Look<'a> {
-        Look { doc, comp, show, quick, proof }
+    fn veil(&self) -> Veil {
+        match self.picked_veil {
+            _ if self.quick => Veil::Rest,
+            Some(c) => Veil::Picked(c),
+            None => Veil::None,
+        }
+    }
+    /// Legt die Farbe des Auswahlpinsels über das Ausgewählte oder nimmt sie weg.
+    pub fn show_veil(&mut self, c: Option<[u8; 3]>) {
+        let key = c.map(|c| (c, self.hist.current().id, self.shown().selection.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize)));
+        if key != self.veil_key {
+            (self.veil_key, self.picked_veil) = (key, c);
+            self.retexture();
+        }
+    }
+    fn look<'a>(doc: &'a Document, comp: &'a Compositor, show: Show, veil: Veil, proof: Proof) -> Look<'a> {
+        Look { doc, comp, show, veil, proof }
     }
     /// Verkleinertes Gesamtbild für den Navigator. Große Bilder entstehen über mehrere Durchgänge.
     pub fn overview(&mut self, ctx: &Context) -> Option<TextureId> {
@@ -653,7 +688,7 @@ impl Doc {
         let level = (doc.width.max(doc.height) as f32 / 500.0).log2().ceil().max(0.0) as u32;
         let opts = TextureOptions::LINEAR;
         let mut t = self.tiles.over.take().unwrap_or_else(|| Tile::new(ctx, doc.rect(), level, opts));
-        let look = Self::look(doc, &self.comp, self.show, self.quick, proof);
+        let look = Self::look(doc, &self.comp, self.show, self.veil(), proof);
         if !self.tiles.fill(&mut t, &look, [0; 2], opts, &mut Budget::new(6)) {
             ctx.request_repaint();
         }
@@ -679,7 +714,7 @@ impl Doc {
         let mut pending = false;
         if !visible.is_empty() {
             let mut time = Budget::new(22);
-            let look = Self::look(doc, &self.comp, self.show, self.quick, proof);
+            let look = Self::look(doc, &self.comp, self.show, self.veil(), proof);
             // Erst die Mitte, dann nach außen.
             let mut want: Vec<(i32, i32)> = (visible.y0 / s..=(visible.y1 - 1) / s).flat_map(|y| (visible.x0 / s..=(visible.x1 - 1) / s).map(move |x| (x, y))).collect();
             let (cx, cy) = ((visible.x0 + visible.x1) / 2, (visible.y0 + visible.y1) / 2);
@@ -753,7 +788,7 @@ impl Doc {
 }
 
 /// Kanalansicht und rote Maskenüberdeckung.
-fn overlay(b: &mut PixelBuf, r: IRect, level: u32, doc: &Document, show: Show, quick: bool) {
+fn overlay(b: &mut PixelBuf, r: IRect, level: u32, doc: &Document, show: Show, veil: Veil) {
     let f = 1i32 << level;
     let at = |i: usize, w: u32| (r.x0 + (i as i32 % w as i32) * f + f / 2, r.y0 + (i as i32 / w as i32) * f + f / 2);
     let w = b.w;
@@ -778,18 +813,23 @@ fn overlay(b: &mut PixelBuf, r: IRect, level: u32, doc: &Document, show: Show, q
             }
         }
     }
-    if let (true, Some(s)) = (quick, &doc.selection) {
-        tint(b, |i| {
+    let (flip, color) = match veil {
+        Veil::None => return,
+        Veil::Rest => (255, [240, 40, 60]),
+        Veil::Picked(c) => (0, c),
+    };
+    if let Some(s) = &doc.selection {
+        tint(b, color, |i| {
             let (x, y) = at(i, w);
-            s.get(x.min(r.x1 - 1), y.min(r.y1 - 1))
+            s.get(x.min(r.x1 - 1), y.min(r.y1 - 1)) ^ flip
         });
     }
 }
-fn tint(b: &mut PixelBuf, sel: impl Fn(usize) -> u8) {
+fn tint(b: &mut PixelBuf, color: [u8; 3], cover: impl Fn(usize) -> u8) {
     for (i, p) in b.data.chunks_exact_mut(4).enumerate() {
-        let k = (255 - sel(i) as u32) * 128 / 255;
-        for (c, t) in [240u32, 40, 60].into_iter().enumerate() {
-            p[c] = ((p[c] as u32 * (255 - k) + t * k) / 255) as u8;
+        let k = cover(i) as u32 * 128 / 255;
+        for (c, t) in color.into_iter().enumerate() {
+            p[c] = ((p[c] as u32 * (255 - k) + t as u32 * k) / 255) as u8;
         }
         p[3] = p[3].max(k as u8);
     }

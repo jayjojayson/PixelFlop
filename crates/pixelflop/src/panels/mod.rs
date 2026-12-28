@@ -172,7 +172,7 @@ impl App {
         hint(ui, t("Fügt eine Einstellungsebene hinzu, das Bild bleibt unverändert.", "Adds an adjustment layer, the image stays untouched."));
         let icons = [
             Icon::Sun, Icon::Levels, Icon::Curve, Icon::Image, Icon::Magic, Icon::Drop, Icon::Adjust, Icon::Mask, Icon::Eyedropper, Icon::Settings, Icon::Grid, Icon::Intersect, Icon::AlignLeft, Icon::Clip,
-            Icon::Gradient, Icon::Eye,
+            Icon::Gradient, Icon::Eye, Icon::Sharpen, Icon::Blur, Icon::Dodge, Icon::Sponge,
         ];
         let mut add = None;
         let w = (ui.available_width() - 6.0) / 2.0;

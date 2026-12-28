@@ -390,6 +390,9 @@ pub enum Kind {
         play: Num,
         #[serde(default)]
         flip: bool,
+        /// Abstand zur Fläche, etwa für eine Scheibe darunter.
+        #[serde(default = "zero")]
+        lift: Num,
         #[serde(default)]
         targets: Vec<BodyId>,
     },
@@ -1180,6 +1183,9 @@ pub struct Model {
     pub sets: Vec<crate::extra::Set>,
     #[serde(default, skip_serializing_if = "plain")]
     pub views: Vec<crate::extra::Saved>,
+    /// Licht und Kamera des zuletzt gerenderten Bildes.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub shot: Option<Box<crate::trace::Shot>>,
     /// Technische Zeichnungen.
     #[serde(default, skip_serializing_if = "plain")]
     pub sheets: Vec<crate::sheet::Sheet>,
@@ -2292,7 +2298,7 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             let r = parts::rib(&host, &s.sketch, &s.frame, &lines(&s.sketch, curves), t.get(v)?, f64::from(side.signum()), *flip, *web, id)?;
             tool(st, vec![r], Op::Join, targets)
         }
-        Kind::Part { spots, kind, size, len, sunk, thread, bore, show, play, flip, targets } => {
+        Kind::Part { spots, kind, size, len, sunk, thread, bore, show, play, flip, lift, targets } => {
             let (frame, at) = places(st, spots, v)?;
             let item = Item { kind: *kind, size, len: len.get(v)?, sunk: *sunk, thread: *thread, play: play.get(v)? };
             let n = mul(frame.n(), if *flip { 1.0 } else { -1.0 });
@@ -2310,8 +2316,9 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }
             if *show {
                 // Nummern jenseits der Reststücke, damit ein Teil seine auch behält, wenn sich die Bohrung ändert.
+                let up = -lift.get(v)?;
                 for (i, f) in seats.iter().enumerate() {
-                    let mut s = item.solid(f, id)?;
+                    let mut s = item.solid(&f.shifted(up), id)?;
                     s.faces.iter_mut().for_each(|f| f.name.part += 1 << 20);
                     st.bodies.push(Body { id: BodyId(id, 1000 + i as u32), solid: Arc::new(s) });
                 }

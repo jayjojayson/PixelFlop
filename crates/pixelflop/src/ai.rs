@@ -218,18 +218,72 @@ impl Link {
 
 /// Eine Anfrage, die sich abbrechen lässt. Mit Inhalt ist es ein POST.
 pub fn http(url: String, headers: Vec<(&'static str, String)>, body: Option<Value>, stop: &Stop) -> Res<Value> {
+    send(url, headers, body, stop).map_err(|f| f.text)
+}
+/// Gescheiterte Anfrage. Der Code entscheidet, ob ein neuer Versuch lohnt.
+#[derive(Debug, Default)]
+struct Fail {
+    text: String,
+    /// Code des Dienstes, 0 für eine leere oder unlesbare Antwort.
+    code: Option<u16>,
+    /// Pause in Sekunden, um die der Dienst bittet.
+    wait: Option<u64>,
+}
+impl From<String> for Fail {
+    fn from(text: String) -> Self {
+        Fail { text, ..Fail::default() }
+    }
+}
+impl Fail {
+    /// Was der Dienst selbst als Fehler meldet, samt Erklärung.
+    fn told(code: u16, why: &str) -> Fail {
+        let head = match code {
+            401 | 403 => t("Der Schlüssel wurde nicht angenommen.", "The key was not accepted."),
+            402 => t("Das Guthaben bei diesem Dienst ist aufgebraucht.", "The credit with this service is used up."),
+            404 => t("Dieses Modell oder diese Adresse gibt es dort nicht.", "This model or address does not exist there."),
+            429 => t("Der Dienst nimmt gerade keine weiteren Anfragen an. Versuche es später noch einmal.", "The service is not taking more requests right now. Try again later."),
+            408 | 500.. => t("Der Dienst ist gerade gestört.", "The service has a problem right now."),
+            _ => t("Der Dienst hat die Anfrage abgelehnt.", "The service rejected the request."),
+        };
+        Fail { text: format!("{head} ({code}) {why}").trim().into(), code: Some(code), wait: None }
+    }
+    /// Manche Dienste melden einen Fehler auch in einer Antwort, die als gelungen gilt.
+    fn inside(v: &Value) -> Option<Fail> {
+        let e = [&v["error"], &v["choices"][0]["error"]].into_iter().find(|e| !e.is_null())?;
+        let code = e["code"].as_u64().or_else(|| e["code"].as_str()?.parse().ok()).and_then(|c| u16::try_from(c).ok()).unwrap_or(500);
+        Some(Fail::told(code, &because(e)))
+    }
+    fn unread(why: String) -> Fail {
+        Fail { text: why, code: Some(0), wait: None }
+    }
+    /// Lohnt ein neuer Versuch?
+    fn passing(&self) -> bool {
+        matches!(self.code, Some(0 | 408 | 429 | 500..)) && self.wait.is_none_or(|w| w <= 30)
+    }
+}
+/// Erklärung aus einer Fehlermeldung. Vermittler nennen die eigentliche Ursache in den Zusatzangaben.
+fn because(e: &Value) -> String {
+    let m = e["message"].as_str().or(e.as_str()).unwrap_or_default();
+    let raw = &e["metadata"]["raw"];
+    let raw = raw.as_str().map(|r| serde_json::from_str::<Value>(r).ok().and_then(|v| v["error"]["message"].as_str().or(v["message"].as_str()).map(str::to_string)).unwrap_or_else(|| r.into())).unwrap_or_default();
+    let who = e["metadata"]["provider_name"].as_str().unwrap_or_default();
+    let more = [who, raw.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": ");
+    let all = if more.is_empty() || m.contains(&more) { m.to_string() } else { format!("{m} ({more})") };
+    if all.chars().count() > 400 { all.chars().take(400).chain(['…']).collect() } else { all }
+}
+fn send(url: String, headers: Vec<(&'static str, String)>, body: Option<Value>, stop: &Stop) -> Result<Value, Fail> {
     let (tx, rx) = channel();
     std::thread::spawn(move || _ = tx.send(request(&url, &headers, body)));
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(r) => return r,
-            Err(RecvTimeoutError::Disconnected) => return Err(STOPPED.into()),
-            Err(RecvTimeoutError::Timeout) if stop.on() => return Err(STOPPED.into()),
+            Err(RecvTimeoutError::Disconnected) => return Err(STOPPED.to_string().into()),
+            Err(RecvTimeoutError::Timeout) if stop.on() => return Err(STOPPED.to_string().into()),
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
-fn request(url: &str, headers: &[(&'static str, String)], body: Option<Value>) -> Res<Value> {
+fn request(url: &str, headers: &[(&'static str, String)], body: Option<Value>) -> Result<Value, Fail> {
     // Umleitungen bleiben aus, damit kein Schlüssel an eine andere Adresse geht.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -257,23 +311,16 @@ fn request(url: &str, headers: &[(&'static str, String)], body: Option<Value>) -
     };
     let mut r = r.map_err(|e| format!("{} {url}: {e}", t("Keine Verbindung zu", "No connection to")))?;
     let code = r.status().as_u16();
+    let wait = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse().ok());
     let text = r.body_mut().with_config().limit(256 << 20).read_to_string().map_err(|e| e.to_string())?;
     let v: Option<Value> = serde_json::from_str(&text).ok();
     if (200..300).contains(&code) {
-        return v.ok_or_else(|| format!("{} ({url})", t("Die Antwort war nicht lesbar.", "The response could not be read.")));
+        return v.ok_or_else(|| Fail::unread(format!("{} ({url})", t("Die Antwort war nicht lesbar.", "The response could not be read."))));
     }
     // Die meisten Dienste erklären den Fehler selbst am besten.
     let e = v.as_ref().map(|v| if v.is_array() { &v[0]["error"] } else { &v["error"] });
-    let why = e.and_then(|e| e["message"].as_str().or(e.as_str())).map_or_else(|| text.chars().take(200).collect(), str::to_string);
-    let head = match code {
-        401 | 403 => t("Der Schlüssel wurde nicht angenommen.", "The key was not accepted."),
-        402 => t("Das Guthaben bei diesem Dienst ist aufgebraucht.", "The credit with this service is used up."),
-        404 => t("Dieses Modell oder diese Adresse gibt es dort nicht.", "This model or address does not exist there."),
-        429 => t("Der Dienst nimmt gerade keine weiteren Anfragen an. Versuche es später noch einmal.", "The service is not taking more requests right now. Try again later."),
-        500.. => t("Der Dienst ist gerade gestört.", "The service has a problem right now."),
-        _ => t("Der Dienst hat die Anfrage abgelehnt.", "The service rejected the request."),
-    };
-    Err(format!("{head} ({code}) {why}").trim().into())
+    let why = e.map(because).filter(|w| !w.is_empty()).unwrap_or_else(|| text.chars().take(200).collect());
+    Err(Fail { wait, ..Fail::told(code, &why) })
 }
 
 /// Ein Werkzeugaufruf des Modells.
@@ -285,6 +332,8 @@ struct Want {
 /// Was der Assistent gerade tut, zur Anzeige im Fenster.
 pub enum Event {
     Text(String),
+    /// Hinweis, etwa auf einen neuen Versuch.
+    Note(String),
     Tool { name: String, args: String },
     Done { ok: bool, text: String, image: Option<Vec<u8>> },
 }
@@ -296,6 +345,8 @@ pub struct Talk {
     tools: Vec<Value>,
 }
 const ROUNDS: usize = 80;
+/// Pausen in Sekunden vor einem neuen Versuch.
+const PAUSES: [u64; 3] = [1, 4, 10];
 
 impl Talk {
     pub fn new(link: Link) -> Self {
@@ -339,15 +390,16 @@ impl Talk {
         });
         let mut first = true;
         for _ in 0..ROUNDS {
-            let r = self.request(stop).and_then(|v| self.read(v));
-            let (said, wants) = match r {
+            let (said, wants) = match self.turn(stop, say) {
                 Ok(r) => r,
+                Err(e) if e == STOPPED => return Err(e),
                 Err(e) => {
                     // Eine gescheiterte Frage soll die nächste nicht stören.
                     if first {
                         self.history.truncate(keep);
+                        return Err(e);
                     }
-                    return Err(e);
+                    return Err(format!("{e} {}", t("Bisherige Schritte bleiben erhalten. Schreibe „weiter“, um hier fortzufahren.", "The steps so far are kept. Write “continue” to go on from here.")));
                 }
             };
             first = false;
@@ -383,7 +435,59 @@ impl Talk {
         }
         Err(t("Der Assistent hat nach vielen Schritten angehalten. Schreibe „weiter“, wenn er weitermachen soll.", "The assistant stopped after many steps. Write “continue” if it should go on.").into())
     }
-    fn request(&self, stop: &Stop) -> Res<Value> {
+    /// Eine Antwort des Modells. Bei vorübergehenden Störungen versucht er es noch einige Male.
+    fn turn(&mut self, stop: &Stop, say: &dyn Fn(Event)) -> Res<(String, Vec<Want>)> {
+        let mut tries = 0;
+        loop {
+            let at = self.history.len();
+            let e = match self.request(stop).and_then(|v| self.read(v)) {
+                Ok(r) => return Ok(r),
+                Err(e) => e,
+            };
+            self.history.truncate(at);
+            if stop.on() {
+                return Err(STOPPED.into());
+            }
+            // Nicht jedes Modell nimmt Bilder an, auch wenn der Dienst es zusagt.
+            let low = e.text.to_lowercase();
+            let picky = matches!(e.code, Some(400 | 404 | 415 | 422)) && ["image", "vision", "multimodal", "modalit"].iter().any(|w| low.contains(w));
+            if (picky || (tries == 1 && e.passing() && e.code != Some(429))) && self.drop_pictures() {
+                say(Event::Note(t("Das Modell kommt mit der Ansicht nicht zurecht, es geht ohne Bild weiter.", "The model cannot handle the view, continuing without the picture.").into()));
+                tries += 1;
+                continue;
+            }
+            let Some(pause) = PAUSES.get(tries).filter(|_| e.passing()) else { return Err(e.text) };
+            tries += 1;
+            say(Event::Note(format!("{} ({tries}/{})", t("Der Dienst hat nicht brauchbar geantwortet, neuer Versuch …", "The service gave no usable answer, trying again…"), PAUSES.len())));
+            for _ in 0..e.wait.unwrap_or(0).max(*pause) * 10 {
+                if stop.on() {
+                    return Err(STOPPED.into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    /// Ersetzt Bilder im Verlauf durch einen Hinweis. Meldet, ob welche da waren.
+    fn drop_pictures(&mut self) -> bool {
+        fn clean(v: &mut Value, note: &str) -> bool {
+            match v {
+                Value::Array(a) => a.iter_mut().fold(false, |h, x| clean(x, note) | h),
+                Value::Object(o) => {
+                    let kind = o.get("type").and_then(|k| k.as_str()).unwrap_or_default();
+                    let text = match kind {
+                        "image_url" | "image" => "text",
+                        "input_image" => "input_text",
+                        _ => return o.values_mut().fold(false, |h, x| clean(x, note) | h),
+                    };
+                    *v = json!({"type": text, "text": note});
+                    true
+                }
+                _ => false,
+            }
+        }
+        self.history.iter_mut().fold(false, |h, m| clean(m, "[Picture left out, this model cannot see it. Rely on describe_image and describe_model.]") | h)
+    }
+    fn request(&self, stop: &Stop) -> Result<Value, Fail> {
         let l = &self.link;
         let (path, body) = match l.who.wire() {
             Wire::Messages => ("messages", json!({"model": l.model, "max_tokens": 16000, "system": self.system(), "messages": self.history, "tools": self.tools, "cache_control": {"type": "ephemeral"}})),
@@ -394,10 +498,10 @@ impl Talk {
                 ("chat/completions", json!({"model": l.model, "messages": m, "tools": self.tools}))
             }
         };
-        http(format!("{}/{path}", l.chat_url()), l.headers(), Some(body), stop)
+        send(format!("{}/{path}", l.chat_url()), l.headers(), Some(body), stop)
     }
     /// Nimmt die Antwort in den Verlauf auf und liest Text und Werkzeugaufrufe heraus.
-    fn read(&mut self, v: Value) -> Res<(String, Vec<Want>)> {
+    fn read(&mut self, v: Value) -> Result<(String, Vec<Want>), Fail> {
         let args = |s: &Value| match s {
             Value::String(s) if s.trim().is_empty() => Ok(json!({})),
             Value::String(s) => serde_json::from_str(s).map_err(|e| format!("Invalid JSON in arguments: {e}")),
@@ -411,8 +515,8 @@ impl Talk {
         match self.link.who.wire() {
             Wire::Messages => {
                 match v["stop_reason"].as_str() {
-                    Some("refusal") => return Err(no()),
-                    Some("max_tokens" | "model_context_window_exceeded") => return Err(cut()),
+                    Some("refusal") => return Err(no().into()),
+                    Some("max_tokens" | "model_context_window_exceeded") => return Err(cut().into()),
                     _ => {}
                 }
                 for b in v["content"].as_array().into_iter().flatten() {
@@ -426,10 +530,10 @@ impl Talk {
             }
             Wire::Responses => {
                 if v["status"] == "failed" {
-                    return Err(text(&v["error"]["message"]));
+                    return Err(text(&v["error"]["message"]).into());
                 }
                 if v["status"] == "incomplete" {
-                    return Err(cut());
+                    return Err(cut().into());
                 }
                 for o in v["output"].as_array().into_iter().flatten() {
                     match o["type"].as_str() {
@@ -447,14 +551,23 @@ impl Talk {
             Wire::Chat => {
                 let c = &v["choices"][0];
                 let m = &c["message"];
+                if let Some(f) = Fail::inside(&v) {
+                    return Err(f);
+                }
                 if !m.is_object() {
-                    return Err(t("Die Antwort war nicht lesbar.", "The response could not be read.").into());
+                    let raw: String = v.to_string().chars().take(200).collect();
+                    return Err(Fail::unread(format!("{} {raw}", t("Die Antwort war nicht lesbar.", "The response could not be read."))));
                 }
                 if c["finish_reason"] == "length" {
-                    return Err(cut());
+                    return Err(cut().into());
                 }
-                said = text(&m["content"]);
+                // Der Text kommt als Zeichenkette oder in Stücken.
+                said = m["content"].as_array().map_or_else(|| text(&m["content"]), |a| a.iter().filter_map(|p| p["text"].as_str()).collect());
                 let mut m = m.clone();
+                // Hinter einem Vermittler antwortet jedes Mal ein anderes Modell, fremde Überlegungen stören es.
+                if let Some(o) = m.as_object_mut().filter(|_| self.link.who == Provider::OpenRouter && self.link.model.starts_with("openrouter/")) {
+                    o.retain(|k, _| !k.starts_with("reasoning"));
+                }
                 for (i, w) in m["tool_calls"].as_array_mut().into_iter().flatten().enumerate() {
                     // Manche lokalen Server lassen die Nummer weg.
                     if w["id"].as_str().is_none_or(str::is_empty) {
@@ -474,7 +587,7 @@ impl Talk {
             }
         }
         if said.trim().is_empty() && wants.is_empty() {
-            said = t("Das Modell hat nichts geantwortet.", "The model did not answer.").into();
+            return Err(Fail::unread(t("Das Modell hat nichts geantwortet.", "The model did not answer.").into()));
         }
         Ok((said, wants))
     }

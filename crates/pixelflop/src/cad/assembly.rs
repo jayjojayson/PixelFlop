@@ -11,6 +11,7 @@ use crate::files::{file_name, with_ext};
 use crate::icons::Icon;
 use crate::lang::{de, loc, msg, t};
 use crate::more::Ask;
+use super::studio::{Reel, Ride};
 use crate::plus::dithers;
 use crate::smart::{resolve, stamp};
 use crate::theme::{semibold, tk};
@@ -23,6 +24,7 @@ use pixelflop_cad::io as cad_io;
 use pixelflop_cad::math::{Bounds, Frame as Axes, Map, V3, len};
 use pixelflop_cad::model::{Design, Kind, MATERIALS, Model};
 use pixelflop_cad::refs::{BodyId, EdgeRef, FaceRef};
+use pixelflop_cad::trace::Shot;
 use pixelflop_core::anim;
 use pixelflop_core::buffer::PixelBuf;
 use pixelflop_core::io::flat::Format;
@@ -42,7 +44,8 @@ impl Default for Joining {
         Joining { way: Way::Turn, keep: true, first: None }
     }
 }
-/// Ausgabe einer Bewegungsstudie.
+/// Ausgabe einer Bewegung als Film.
+#[derive(Clone)]
 pub struct FilmAsk {
     pub format: Format,
     /// Einzelne Bilder in einen Ordner statt einer Datei.
@@ -52,10 +55,41 @@ pub struct FilmAsk {
     pub size: [usize; 2],
     pub fps: u32,
     pub opt: anim::Options,
+    pub way: Ride,
+    /// Dauer in Sekunden; eine Bewegungsstudie bringt ihre eigene mit.
+    pub secs: f64,
+    /// Drehteller oder Kreis andersherum.
+    pub left: bool,
+    /// Kamerafahrt, die am Anfang endet, und die Ansichten, an denen sie nicht vorbeikommt.
+    pub round: bool,
+    pub skip: Vec<usize>,
+    /// Bewegungsstudie auch bei bewegter Kamera abspielen.
+    pub moves: bool,
+    /// Mit Licht und Schatten gerendert, mit so vielen Strahlen je Bildpunkt.
+    pub lit: bool,
+    pub rays: usize,
+}
+impl FilmAsk {
+    pub fn length(&self, d: &CadDoc) -> f64 {
+        if self.way == Ride::Study { d.design.model.asm.study.round() } else { self.secs.clamp(0.1, 600.0) }
+    }
+    /// Bewegen sich Teile des Modells?
+    pub fn moving(&self, d: &CadDoc) -> bool {
+        (self.way == Ride::Study || self.moves) && !d.design.model.asm.study.keys.is_empty()
+    }
+    /// Stellt die Teile für einen Zeitpunkt.
+    pub fn pose(&self, d: &mut CadDoc, run: Option<&asm::Run>, at: f64) {
+        if self.moving(d) {
+            let study = &d.design.model.asm.study;
+            let at = at % study.round();
+            let set = run.and_then(|r| r.at(at).cloned()).unwrap_or_else(|| study.at(at));
+            d.show(set);
+        }
+    }
 }
 impl Default for FilmAsk {
     fn default() -> Self {
-        FilmAsk { format: Format::Gif, single: false, video: None, size: [960, 640], fps: 20, opt: anim::Options { transparency: false, ..Default::default() } }
+        FilmAsk { format: Format::Gif, single: false, video: None, size: [960, 640], fps: 20, opt: anim::Options { transparency: false, ..Default::default() }, way: Ride::Study, secs: 6.0, left: false, round: false, skip: vec![], moves: true, lit: false, rays: 24 }
     }
 }
 pub struct Line {
@@ -125,7 +159,7 @@ fn moved(f: &Axes, m: &Map) -> Axes {
 fn reading(angle: bool, v: f64) -> String {
     format!("{}{}", num(v), if angle { "°" } else { " mm" })
 }
-fn axis_name(way: Way, i: usize) -> &'static str {
+pub(super) fn axis_name(way: Way, i: usize) -> &'static str {
     match (way, i) {
         (Way::Ball, 1) => t("Neigung", "Tilt"),
         (Way::Ball, 2) => t("Rolle", "Roll"),
@@ -359,6 +393,8 @@ impl App {
                     None => t("Kontakt gesetzt. Die Bewegungsstudie achtet jetzt nur auf gesetzte Kontakte.", "Contact set. The motion study now only watches the contacts you set."),
                 });
             }
+            CadCmd::Bolts => self.bolts_start(),
+            CadCmd::SweepJoint => self.sweep_start(),
             CadCmd::Study => {
                 if d.film.is_some() {
                     d.film_close();
@@ -641,6 +677,10 @@ impl App {
                 }
             }
         }
+        if !j.off && j.follow.is_none() && !way.free().is_empty() {
+            self.sweep_ui(ui, id);
+        }
+        let Some(d) = self.mm() else { return };
         section(ui, t("Nullstellung", "Zero Position"));
         asm_num(ui, d, t("Verdrehung", "Offset angle"), "°", j.turn.clone(), |m, v| if let Some(j) = m.asm.joint_mut(id) { j.turn = v });
         asm_num(ui, d, t("Abstand", "Distance"), "mm", j.gap.clone(), |m, v| if let Some(j) = m.asm.joint_mut(id) { j.gap = v });
@@ -878,7 +918,8 @@ impl App {
         }
     }
 
-    pub fn film_ask_ui(&mut self, ui: &mut Ui, a: &mut FilmAsk) -> End {
+    /// Dateiart, Größe und Aussehen eines Films.
+    pub fn film_format_ui(&mut self, ui: &mut Ui, a: &mut FilmAsk) {
         use crate::film::Kind;
         let mut list = vec![(0, "GIF"), (1, "WebP"), (2, t("Bewegtes PNG", "Animated PNG")), (3, t("Einzelne PNG-Bilder", "Separate PNG images"))];
         list.extend([(4, "MP4", Kind::H264), (5, "AVI", Kind::Avi)].into_iter().filter(|v| v.2.works()).map(|v| (v.0, v.1)));
@@ -903,9 +944,20 @@ impl App {
         if a.format == Format::Gif {
             field(ui, "Dithering", |ui| _ = choice(ui, "film-dither", &mut a.opt.dither, &dithers(), 130.0));
         }
-        ui.checkbox(&mut a.opt.transparency, t("Hintergrund durchsichtig", "Transparent background"));
-        if !a.opt.transparency {
+        ui.checkbox(&mut a.lit, t("Mit Licht und Schatten rendern", "Render with light and shadows"));
+        if a.lit {
+            field(ui, t("Qualität", "Quality"), |ui| _ = choice(ui, "film-rays", &mut a.rays, &super::studio::qualities(), 130.0));
+        } else {
+            ui.checkbox(&mut a.opt.transparency, t("Hintergrund durchsichtig", "Transparent background"));
+        }
+        if !a.lit && !a.opt.transparency {
             field(ui, t("Hintergrund", "Background"), |ui| _ = color_button(ui, &mut a.opt.matte, false, t("Hintergrundfarbe", "Background color")));
+        }
+    }
+    pub fn film_ask_ui(&mut self, ui: &mut Ui, a: &mut FilmAsk) -> End {
+        self.film_format_ui(ui, a);
+        if a.lit {
+            hint(ui, t("Licht, Umgebung und Boden stellst du im Fenster „Rendern“ ein.", "Set light, environment and floor in the “Render” window."));
         }
         if let Some(d) = self.m() {
             hint(ui, &format!("{} {}", (d.design.model.asm.study.round() * a.fps as f64).round().max(1.0), t("Einzelbilder", "frames")));
@@ -913,22 +965,7 @@ impl App {
         footer(ui, t("Exportieren …", "Export…"), true)
     }
     pub fn film_done(&mut self, a: FilmAsk) {
-        let Some(d) = self.m() else { return };
-        let (name, twin) = (cad_stem(&d.title), d.twin());
-        let ext = a.video.map_or(a.format.ext(), |v| v.ext());
-        let p = if a.single {
-            self.picker().pick_folder()
-        } else {
-            self.picker().add_filter(ext.to_uppercase(), &[ext]).set_file_name(format!("{name}.{ext}")).save_file().map(|p| with_ext(p, ext))
-        };
-        let Some(p) = p else { return };
-        self.spawn(t("Exportiere", "Exporting"), move || {
-            let r = film_write(twin, &a, &p, &name);
-            Box::new(move |a: &mut App| match r {
-                Ok(()) => a.toast(format!("{} {}", t("Exportiert:", "Exported:"), file_name(&p))),
-                Err(e) => a.error(msg(e.message(de()))),
-            })
-        });
+        self.film_start(a, None, None);
     }
 
     pub fn variants_ui(&mut self, ui: &mut Ui) -> End {
@@ -1088,33 +1125,67 @@ pub fn variants_write(m: &Model, name: &str, dir: &Path, ext: &str) -> Result<us
     }
     Ok(n)
 }
-/// Zeichnet die Studie Bild für Bild und schreibt sie.
-pub fn film_write(mut d: CadDoc, a: &FilmAsk, p: &Path, name: &str) -> io::Result<()> {
-    let study = d.design.model.asm.study.clone();
-    let n = (study.round() * a.fps as f64).round().max(1.0) as usize;
-    let run = study.stop.then(|| asm::run(&d.design.model, &d.design.state(), &d.design.vars, a.fps as f64, &|_| true));
-    let mut list = vec![];
+/// Zeichnet den Film Bild für Bild und schreibt ihn.
+pub fn film_write(d: CadDoc, a: &FilmAsk, shot: &Shot, p: &Path, name: &str) -> io::Result<()> {
+    film_make(d, a, shot, None, p, name, &|_| true).map(|_| ())
+}
+/// Wie `film_write`; `go` bekommt den fertigen Anteil und kann abbrechen, dann kommt `false` zurück.
+pub fn film_make(mut d: CadDoc, a: &FilmAsk, shot: &Shot, rect: Option<Rect>, p: &Path, name: &str, go: &(dyn Fn(f32) -> bool + Sync)) -> io::Result<bool> {
     let bad = |e: String| io::Error::Io(std::io::Error::other(e));
-    let size = a.size.map(|v| v & !1);
+    let mut shot = shot.clone();
+    if a.lit && shot.sky.is_none() && let Some(p) = &shot.pano {
+        shot.sky = Some(Arc::new(super::studio::pano(p).map_err(bad)?));
+    }
+    if a.lit && shot.scene.image.is_none() && let Some(p) = &shot.scene.photo {
+        shot.scene.image = Some(Arc::new(super::studio::photo(p).map_err(bad)?));
+    }
+    // Durchsichtig wird der Film so, wie es im Fenster „Rendern“ steht; ein Video kennt das nicht.
+    let clear = if a.lit { shot.transparent } else { a.opt.transparency };
+    let opt = anim::Options { transparency: clear, ..a.opt };
+    let size = if a.video.is_some() { a.size.map(|v| (v & !1).max(2)) } else { a.size };
+    let ask = FilmAsk { size, ..a.clone() };
+    let study = d.design.model.asm.study.clone();
+    let run = (study.stop && ask.moving(&d)).then(|| asm::run(&d.design.model, &d.design.state(), &d.design.vars, a.fps as f64, &|_| true));
+    let cam = d.cam;
+    let reel = Reel::new(&mut d, &ask, cam, &shot, rect);
+    let mut list = vec![];
     let mut film = a.video.map(|k| crate::film::Writer::create(p, k, size[0] as u32, size[1] as u32, a.fps.into(), 0.8, None)).transpose().map_err(bad)?;
-    for i in 0..n {
-        let at = i as f64 / a.fps as f64;
-        d.show(run.as_ref().and_then(|r| r.at(at).cloned()).unwrap_or_else(|| study.at(at)));
-        let [w, h] = if film.is_some() { size } else { a.size };
-        let Some(b) = pixels(d.picture(w, h, &d.cam)) else { continue };
+    let mut parts = None;
+    for i in 0..reel.count {
+        let (cam, shot) = reel.at(&ask, reel.part(&ask, i));
+        if ask.moving(&d) {
+            ask.pose(&mut d, run.as_ref(), i as f64 / a.fps as f64);
+            parts = None;
+        }
+        let part = |x: f32| (i as f32 + x) / reel.count as f32;
+        let b = if a.lit {
+            let parts = parts.get_or_insert_with(|| d.render_parts());
+            pixelflop_cad::trace::render(parts, &cam, &shot, &|x| go(part(x))).and_then(|p| PixelBuf::from_raw(size[0] as u32, size[1] as u32, p))
+        } else {
+            go(part(1.0)).then(|| pixels(d.picture(size[0], size[1], &cam))).flatten()
+        };
+        let Some(b) = b else {
+            // Abgebrochen: Ein halbes Video ist nicht zu gebrauchen.
+            if film.take().is_some() {
+                let _ = std::fs::remove_file(p);
+            }
+            return Ok(false);
+        };
+        let b = if clear && film.is_none() { b } else { backed(&b, a.opt.matte) };
         if let Some(f) = &mut film {
-            f.push(&backed(&b, a.opt.matte).data).map_err(bad)?;
+            f.push(&b.data).map_err(bad)?;
         } else if a.single {
-            let b = if a.opt.transparency { b } else { backed(&b, a.opt.matte) };
             write_atomic(&p.join(format!("{name}-{:04}.png", i + 1)), &io::flat::encode(&b, &Default::default(), &io::flat::ExportOptions { format: Format::Png, ..Default::default() })?)?;
         } else {
             list.push((b, (1000.0 / a.fps as f64).round() as u32));
         }
     }
     if let Some(f) = film {
-        return f.finish().map_err(bad);
+        f.finish().map_err(bad)?;
+    } else if !a.single {
+        write_atomic(p, &anim::encode(&list, a.format, &opt)?)?;
     }
-    if a.single { Ok(()) } else { write_atomic(p, &anim::encode(&list, a.format, &a.opt)?) }
+    Ok(true)
 }
 fn backed(b: &PixelBuf, c: [u8; 4]) -> PixelBuf {
     let mut o = b.clone();

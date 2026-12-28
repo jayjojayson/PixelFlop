@@ -270,6 +270,8 @@ impl<'a> Program<'a> {
 fn table(c: &Compiled) -> Option<(u32, u32, Vec<f32>)> {
     let flag = |b: bool| f32::from(u8::from(b));
     Some(match c {
+        // Schaut auf die Umgebung, das rechnet der Prozessor.
+        Compiled::Local(_) => return None,
         Compiled::Lab(c) => {
             let (id, _, t) = table(c)?;
             (id, 1, t)

@@ -1,15 +1,18 @@
 //! Gerendertes Bild: verfolgt Licht vom Betrachter zurück bis zu Himmel, Sonne und Lampen. Dazu schnelle Strahltreffer für Prüfungen.
 
+use crate::light::{Bulb, Lamp, Lens, Pano};
 use crate::math::*;
+use crate::scene::{Scene, Set};
 use crate::skin::Finish;
 use crate::solid::Solid;
-use crate::view::{Camera, FAR, Item};
+use crate::view::{Camera, Item};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-type F3 = [f32; 3];
+pub(crate) type F3 = [f32; 3];
 fn f3(v: V3) -> F3 {
     v.map(|x| x as f32)
 }
@@ -19,19 +22,19 @@ fn a3(a: F3, b: F3) -> F3 {
 fn s3(a: F3, b: F3) -> F3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn k3(a: F3, k: f32) -> F3 {
+pub(crate) fn k3(a: F3, k: f32) -> F3 {
     [a[0] * k, a[1] * k, a[2] * k]
 }
 fn m3(a: F3, b: F3) -> F3 {
     [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
 }
-fn d3(a: F3, b: F3) -> f32 {
+pub(crate) fn d3(a: F3, b: F3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn x3(a: F3, b: F3) -> F3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
-fn u3(a: F3) -> F3 {
+pub(crate) fn u3(a: F3) -> F3 {
     k3(a, 1.0 / d3(a, a).sqrt().max(1e-20))
 }
 
@@ -82,6 +85,10 @@ impl Tree {
         self.cast(f3(sub(o, self.mid)), f3(d), far as f32, false)
     }
     fn cast(&self, o: F3, d: F3, far: f32, any: bool) -> Option<Hit> {
+        self.first(o, d, far, any).map(|h| h.1)
+    }
+    /// Treffer samt Platz des Dreiecks im Baum.
+    fn first(&self, o: F3, d: F3, far: f32, any: bool) -> Option<(usize, Hit)> {
         let inv = d.map(|v| 1.0 / if v.abs() < 1e-12 { 1e-12 } else { v });
         let slab = |n: &Node, best: f32| {
             let (mut lo, mut hi) = (0.0f32, best);
@@ -92,7 +99,7 @@ impl Tree {
             }
             if lo <= hi { lo } else { f32::INFINITY }
         };
-        let mut best: Option<Hit> = None;
+        let mut best: Option<(usize, Hit)> = None;
         let mut far = far;
         let mut stack = [0u32; 64];
         let mut top = usize::from(!self.nodes.is_empty());
@@ -122,7 +129,7 @@ impl Tree {
                     let t = d3(f, q) * inv;
                     if v >= 0.0 && u + v <= 1.0 && t > 1e-6 && t < far {
                         far = t;
-                        best = Some(Hit { t, item: self.ids[k].0, tri: self.ids[k].1, u, v });
+                        best = Some((k, Hit { t, item: self.ids[k].0, tri: self.ids[k].1, u, v }));
                         if any {
                             return best;
                         }
@@ -141,6 +148,24 @@ impl Tree {
             }
         }
         best
+    }
+}
+/// Einzelne Dreiecke ohne Körper, etwa Grashalme.
+pub(crate) struct Raw(Tree);
+impl Raw {
+    pub fn new(list: Vec<[F3; 3]>) -> Raw {
+        let mut raw: Vec<_> = list.into_iter().enumerate().map(|(i, p)| (p, (0, i as u32), k3(a3(a3(p[0], p[1]), p[2]), 1.0 / 3.0))).collect();
+        let mut nodes = vec![];
+        if !raw.is_empty() {
+            build(&mut raw, 0, &mut nodes);
+        }
+        Raw(Tree { nodes, tris: raw.iter().map(|r| [r.0[0], s3(r.0[1], r.0[0]), s3(r.0[2], r.0[0])]).collect(), ids: raw.iter().map(|r| r.1).collect(), mid: [0.0; 3], size: 0.0 })
+    }
+    /// Strecke, Nummer des Dreiecks und seine Normale.
+    pub fn hit(&self, o: F3, d: F3, far: f32) -> Option<(f32, u32, F3)> {
+        let (k, h) = self.0.first(o, d, far, false)?;
+        let [_, a, b] = self.0.tris[k];
+        Some((h.t, h.tri, u3(x3(a, b))))
     }
 }
 fn build(list: &mut [([F3; 3], (u32, u32), F3)], from: u32, nodes: &mut Vec<Node>) {
@@ -223,6 +248,14 @@ pub enum Env {
     Dark,
 }
 impl Env {
+    /// Wie dieses Licht auf eine Kulisse in der Ferne fällt.
+    fn cast(self) -> F3 {
+        match self {
+            Env::Studio | Env::Sky => [1.0; 3],
+            Env::Sunset => [1.12, 0.78, 0.56],
+            Env::Dark => [0.10, 0.11, 0.14],
+        }
+    }
     pub const ALL: [Env; 4] = [Env::Studio, Env::Sky, Env::Sunset, Env::Dark];
     pub fn name(self, de: bool) -> &'static str {
         let (d, e) = match self {
@@ -284,10 +317,26 @@ pub struct Shot {
     /// Hintergrund: Farbe, sonst die Umgebung.
     pub back: Option<[u8; 3]>,
     pub transparent: bool,
+    /// Kulisse oder Foto hinter dem Modell; geht der Farbe vor.
+    pub scene: Scene,
+    pub lens: Lens,
+    /// Eigene Leuchten.
+    pub lamps: Vec<Lamp>,
+    /// Helligkeit der Umgebung und ihre Drehung in Grad.
+    pub glow: f32,
+    pub turn: f64,
+    /// Rundumbild statt der fertigen Umgebung; gelesen liegt es in `sky`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pano: Option<PathBuf>,
+    #[serde(skip)]
+    pub sky: Option<Arc<Pano>>,
+    /// Maße, nach denen sich Licht und Boden richten, wenn sich das Modell in einem Film bewegt.
+    #[serde(skip)]
+    pub base: Option<Bounds>,
 }
 impl Default for Shot {
     fn default() -> Self {
-        Shot { w: 1600, h: 1200, rays: 96, env: Env::Studio, sun: [-60.0, 50.0], power: 1.0, soft: 0.35, bright: 1.0, floor: true, mirror: 0.12, back: Some([238, 240, 244]), transparent: false }
+        Shot { w: 1600, h: 1200, rays: 96, env: Env::Studio, sun: [-60.0, 50.0], power: 1.0, soft: 0.35, bright: 1.0, floor: true, mirror: 0.12, back: Some([238, 240, 244]), transparent: false, scene: Scene::default(), lens: Lens::default(), lamps: vec![], glow: 1.0, turn: 0.0, pano: None, sky: None, base: None }
     }
 }
 
@@ -335,6 +384,10 @@ struct Stage<'a> {
     shot: &'a Shot,
     sun: F3,
     floor: Option<f32>,
+    set: Option<Set>,
+    bulbs: Vec<Bulb>,
+    /// Drehung der Umgebung als Sinus und Kosinus.
+    turn: [f32; 2],
 }
 struct Meet {
     p: F3,
@@ -345,15 +398,20 @@ struct Meet {
     finish: Finish,
     t: f32,
     floor: bool,
+    /// Gehört zur Kulisse; die spiegelt auch flach gesehen nur wenig.
+    set: bool,
 }
 impl Stage<'_> {
-    fn meet(&self, o: F3, d: F3) -> Option<Meet> {
+    fn meet(&self, o: F3, d: F3, fine: bool) -> Option<Meet> {
         let hit = self.tree.cast(o, d, f32::INFINITY, false);
         let ground = self.floor.filter(|_| d[2] < -1e-6).map(|z| (z - o[2]) / d[2]).filter(|t| *t > 1e-4 && hit.is_none_or(|h| *t < h.t));
         if let Some(t) = ground {
             let p = a3(o, k3(d, t));
             let c = self.shot.back.map_or([0.62, 0.62, 0.62], |b| linear(b.map(|v| v as f32 / 255.0)));
-            return Some(Meet { p, n: [0.0, 0.0, 1.0], flat: [0.0, 0.0, 1.0], color: c.map(|c| c.clamp(0.02, 0.92)), finish: Finish { gloss: 0.9, metal: false, clear: 0.0 }, t, floor: true });
+            return Some(Meet { p, n: [0.0, 0.0, 1.0], flat: [0.0, 0.0, 1.0], color: c.map(|c| c.clamp(0.02, 0.92)), finish: Finish { gloss: 0.9, metal: false, clear: 0.0 }, t, floor: true, set: false });
+        }
+        if let Some(s) = self.set.as_ref().and_then(|s| s.hit(o, d, hit.map_or(f32::INFINITY, |h| h.t), fine)) {
+            return Some(Meet { p: a3(o, k3(d, s.t)), n: s.n, flat: s.flat, color: s.color, finish: Finish { gloss: s.gloss, metal: false, clear: 0.0 }, t: s.t, floor: false, set: true });
         }
         let h = hit?;
         let part = &self.parts[h.item as usize];
@@ -370,15 +428,21 @@ impl Stage<'_> {
             }
             _ => linear(part.item.color),
         };
-        Some(Meet { p, n, flat: f3(s.tri_normal(tri)), color, finish: part.finish, t: h.t, floor: false })
+        Some(Meet { p, n, flat: f3(s.tri_normal(tri)), color, finish: part.finish, t: h.t, floor: false, set: false })
     }
-    fn dark(&self, o: F3, d: F3) -> bool {
+    fn dark(&self, o: F3, d: F3, mut far: f32, fine: bool) -> bool {
+        if self.set.as_ref().is_some_and(|s| s.blocks(o, d, far, fine)) {
+            return true;
+        }
         // Durchscheinende Körper werfen nur schwachen Schatten; hier genügt es, sie zu überspringen.
         let mut o = o;
         for _ in 0..8 {
-            match self.tree.cast(o, d, f32::INFINITY, false) {
+            match self.tree.cast(o, d, far, false) {
                 None => return false,
-                Some(h) if self.parts[h.item as usize].finish.clear > 0.5 => o = a3(o, k3(d, h.t + self.eps())),
+                Some(h) if self.parts[h.item as usize].finish.clear > 0.5 => {
+                    o = a3(o, k3(d, h.t + self.eps()));
+                    far -= h.t + self.eps();
+                }
                 Some(_) => return true,
             }
         }
@@ -387,17 +451,54 @@ impl Stage<'_> {
     fn eps(&self) -> f32 {
         (self.tree.size as f32 * 2e-5).max(1e-5)
     }
+    /// Richtung in der Umgebung, bevor sie gedreht wurde, und umgekehrt.
+    fn spun(&self, d: F3, back: f32) -> F3 {
+        let [s, c] = [self.turn[0] * back, self.turn[1]];
+        [d[0] * c + d[1] * s, d[1] * c - d[0] * s, d[2]]
+    }
     fn sky(&self, d: F3) -> F3 {
-        self.shot.env.light(d)
+        let d = self.spun(d, 1.0);
+        k3(self.shot.sky.as_ref().map_or_else(|| self.shot.env.light(d), |p| p.light(d)), self.shot.glow.max(0.0))
+    }
+    /// Was in einer Richtung zu sehen ist: die Ferne der Kulisse, sonst die Umgebung.
+    fn view(&self, d: F3) -> F3 {
+        let Some(s) = &self.set else { return self.sky(d) };
+        let c = if self.shot.sky.is_some() { [1.0; 3] } else { self.shot.env.cast() };
+        k3(m3(s.far(d), c), self.shot.glow.max(0.0))
+    }
+    fn sunlight(&self) -> F3 {
+        k3(if self.shot.sky.is_some() { [3.0, 2.9, 2.75] } else { self.shot.env.sun() }, self.shot.power.max(0.0))
+    }
+    /// Zielt auf eine helle Stelle des Rundumbilds: Richtung und Wahrscheinlichkeit je Raumwinkel.
+    fn bright(&self, dice: &mut Dice) -> Option<(F3, f32)> {
+        let p = self.shot.sky.as_ref().filter(|_| self.shot.glow > 0.0)?;
+        let q = p.pick([dice.next(), dice.next(), dice.next()]);
+        let k = p.odds(q);
+        (k > 0.0).then(|| (self.spun(q, -1.0), k))
+    }
+    /// Anteil einer zufällig gestreuten Richtung, damit das Licht des Rundumbilds nicht doppelt zählt.
+    fn share(&self, d: F3, pdf: f32) -> f32 {
+        match &self.shot.sky {
+            Some(p) if pdf.is_finite() => pdf / (pdf + p.odds(self.spun(d, 1.0))).max(1e-9),
+            _ => 1.0,
+        }
     }
     /// Licht aus einer Richtung.
     fn trace(&self, mut o: F3, mut d: F3, dice: &mut Dice, first: Option<Meet>) -> F3 {
         let mut sum = [0.0; 3];
         let mut left = [1.0f32; 3];
         let mut meet = first;
+        // Leuchten zeigen sich nur in Spiegelungen; sonst sind sie an jedem Treffer schon gezählt.
+        let (mut see, mut pdf) = (false, f32::INFINITY);
         for depth in 0..8 {
-            let Some(m) = meet.take().or_else(|| self.meet(o, d)) else {
-                let s = self.sky(d);
+            let next = meet.take().or_else(|| self.meet(o, d, pdf.is_infinite()));
+            if see {
+                let far = next.as_ref().map_or(f32::INFINITY, |m| m.t);
+                self.bulbs.iter().for_each(|b| sum = a3(sum, m3(left, b.seen(o, d, far))));
+            }
+            let Some(m) = next else {
+                // Gespiegelt zeigt sich die Kulisse, gestreut zählt das Licht der Umgebung.
+                let s = if pdf.is_infinite() { self.view(d) } else { k3(self.sky(d), self.share(d, pdf)) };
                 // Sehr helle Funken begrenzen, sonst bleiben einzelne weiße Punkte.
                 let s = if depth > 0 { s.map(|v| v.min(6.0)) } else { s };
                 return a3(sum, m3(left, s));
@@ -413,7 +514,9 @@ impl Stage<'_> {
             let cos = (-d3(d, n)).clamp(0.0, 1.0);
             let rough = (1.0 - f.gloss).clamp(0.0, 1.0).powi(2).max(0.002);
             let fresnel = |f0: f32| f0 + (1.0 - f0) * (1.0 - cos).powi(5);
-            let shine = if m.floor { self.shot.mirror.clamp(0.0, 1.0) * (0.25 + 0.75 * (1.0 - cos).powi(3)) } else if f.metal { 1.0 } else { fresnel(0.04) * (0.25 + 0.75 * f.gloss) };
+            let shine = if m.floor { self.shot.mirror.clamp(0.0, 1.0) * (0.25 + 0.75 * (1.0 - cos).powi(3)) } else if f.metal { 1.0 } else { (fresnel(0.04) * (0.25 + 0.75 * f.gloss)).min(if m.set { 0.5 * f.gloss * f.gloss } else { 1.0 }) };
+            // Seltene, aber helle Spiegelungen öfter prüfen und dafür schwächer zählen, das rauscht weniger.
+            let odds = if depth == 0 && !m.floor && shine > 0.0 && shine < 0.25 { 0.25 } else { shine };
             // Spiegelnd, hindurch oder gestreut.
             let glossy = |s: &Self, dice: &mut Dice| {
                 let _ = s;
@@ -424,26 +527,28 @@ impl Stage<'_> {
                 let q = s3(d, k3(w, 2.0 * d3(d, w)));
                 if d3(q, n) > 0.0 { u3(q) } else { u3(s3(q, k3(n, 2.0 * d3(q, n)))) }
             };
-            if dice.next() < shine {
+            if dice.next() < odds {
+                left = k3(left, shine / odds);
                 if f.metal && !m.floor {
                     left = m3(left, m.color.map(|c| c + (1.0 - c) * (1.0 - cos).powi(5)));
                 }
-                // Die Sonne in rauen Spiegelflächen direkt treffen.
-                if rough > 0.05 {
-                    let l = self.aim(dice);
-                    let h = u3(s3(l, d));
-                    let nh = d3(n, h).max(0.0);
-                    let a2 = rough * rough;
-                    let g = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.0) + 1.0).powi(2));
-                    let nl = d3(n, l);
-                    if nl > 0.0 && !self.dark(a3(m.p, off), l) {
-                        let k = (g / (4.0 * cos.max(0.15))).min(4.0);
-                        sum = a3(sum, m3(left, k3(self.shot.env.sun(), self.shot.power * k)));
-                    }
-                }
                 o = a3(m.p, off);
+                // Sonne und Leuchten in rauen Spiegelflächen direkt treffen.
+                if rough > 0.05 {
+                    self.each(o, depth, dice, |l, far, c| {
+                        let h = u3(s3(l, d));
+                        let nh = d3(n, h).max(0.0);
+                        let a2 = rough * rough;
+                        let g = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.0) + 1.0).powi(2));
+                        if d3(n, l) > 0.0 && !self.dark(o, l, far, depth == 0) {
+                            sum = a3(sum, m3(left, k3(c, (g / (4.0 * cos.max(0.15))).min(4.0))));
+                        }
+                    });
+                }
+                (see, pdf) = (rough <= 0.05, f32::INFINITY);
                 d = glossy(self, dice);
             } else if f.clear > 0.0 && dice.next() < f.clear {
+                left = k3(left, (1.0 - shine) / (1.0 - odds));
                 let eta = if enter { 1.0 / 1.45 } else { 1.45 };
                 let k = 1.0 - eta * eta * (1.0 - cos * cos);
                 left = m3(left, m.color.map(|c| if enter { 0.35 + 0.65 * c } else { 1.0 }));
@@ -455,16 +560,24 @@ impl Stage<'_> {
                     o = s3(m.p, off);
                 }
             } else {
-                left = m3(left, m.color);
+                left = k3(m3(left, m.color), (1.0 - shine) / (1.0 - odds));
                 o = a3(m.p, off);
-                let l = self.aim(dice);
-                let nl = d3(n, l);
-                if nl > 0.0 && self.shot.power > 0.0 && !self.dark(o, l) {
-                    sum = a3(sum, m3(left, k3(self.shot.env.sun(), self.shot.power * nl / std::f32::consts::PI)));
+                self.each(o, depth, dice, |l, far, c| {
+                    let nl = d3(n, l);
+                    if nl > 0.0 && !self.dark(o, l, far, depth == 0) {
+                        sum = a3(sum, m3(left, k3(c, nl / std::f32::consts::PI)));
+                    }
+                });
+                if let Some((l, k)) = self.bright(dice) {
+                    let q = d3(n, l) / std::f32::consts::PI;
+                    if q > 0.0 && !self.dark(o, l, f32::INFINITY, depth == 0) {
+                        sum = a3(sum, m3(left, k3(self.sky(l), q / (k + q))));
+                    }
                 }
                 let (a, b) = (dice.next(), dice.next() * std::f32::consts::TAU);
                 let r = a.sqrt();
                 d = u3(around(n, r * b.cos(), r * b.sin(), (1.0 - a).sqrt()));
+                (see, pdf) = (false, (d3(n, d) / std::f32::consts::PI).max(1e-6));
             }
             if depth > 2 {
                 let q = left[0].max(left[1]).max(left[2]).min(0.95);
@@ -475,6 +588,19 @@ impl Stage<'_> {
             }
         }
         sum
+    }
+    /// Licht von Sonne und Leuchten an einem Punkt: Richtung, Entfernung, Stärke. Weit hinten im Weg genügt eine Leuchte.
+    fn each(&self, p: F3, depth: usize, dice: &mut Dice, mut f: impl FnMut(F3, f32, F3)) {
+        if self.shot.power > 0.0 {
+            f(self.aim(dice), f32::INFINITY, self.sunlight());
+        }
+        let n = self.bulbs.len();
+        let (from, to, k) = if depth == 0 || n < 2 { (0, n, 1.0) } else { let i = ((dice.next() * n as f32) as usize).min(n - 1); (i, i + 1, n as f32) };
+        for b in &self.bulbs[from..to] {
+            if let Some((l, t, c)) = b.shine(p, dice.next(), dice.next()) {
+                f(l, t * 0.9999, k3(c, k));
+            }
+        }
     }
     /// Zufällige Stelle auf der Sonnenscheibe.
     fn aim(&self, dice: &mut Dice) -> F3 {
@@ -504,21 +630,56 @@ pub fn render(parts: &[Part], cam: &Camera, shot: &Shot, go: &(dyn Fn(f32) -> bo
         .collect();
     let mut b = Bounds::default();
     solids.iter().for_each(|s| b.join(&s.bounds()));
+    let b = shot.base.unwrap_or(b);
+    let size = len(b.size());
     let (yaw, up) = (shot.sun[0].to_radians(), shot.sun[1].clamp(2.0, 90.0).to_radians());
-    let floor = (shot.floor && !b.is_empty()).then(|| (b.min[2] - tree.mid[2]) as f32 - tree.size as f32 * 1e-4);
-    let st = Stage { sun: f3([up.cos() * yaw.cos(), up.cos() * yaw.sin(), up.sin()]), floor, tree, parts, tint, shot };
+    let set = if shot.transparent || b.is_empty() {
+        None
+    } else {
+        let z = |v: V3| sub(v, tree.mid);
+        Set::new(&shot.scene, &Bounds { min: z(b.min), max: z(b.max) }, &tree.tris)
+    };
+    let photo = shot.scene.image.as_ref().filter(|_| set.is_none() && !shot.transparent);
+    // Vor einer Kulisse gibt es einen Horizont, ohne Perspektive wäre überall dieselbe Stelle zu sehen.
+    let cam = &Camera { persp: cam.persp || set.is_some(), ..*cam };
+    let floor = (set.is_none() && shot.floor && !b.is_empty()).then(|| (b.min[2] - tree.mid[2]) as f32 - tree.size as f32 * 1e-4);
+    let bulbs = if b.is_empty() { vec![] } else { shot.lamps.iter().filter(|l| l.on && l.power > 0.0).map(|l| Bulb::new(l, b.center(), size, tree.mid)).collect() };
+    let turn = shot.turn.to_radians().sin_cos();
+    let st = Stage { bulbs, turn: [turn.0 as f32, turn.1 as f32], sun: f3([up.cos() * yaw.cos(), up.cos() * yaw.sin(), up.sin()]), floor, set, tree, parts, tint, shot };
     let rays = shot.rays.max(1);
-    let back = shot.back.map(|c| linear(c.map(|v| v as f32 / 255.0)));
+    let back = shot.back.filter(|_| st.set.is_none() && photo.is_none()).map(|c| linear(c.map(|v| v as f32 / 255.0)));
     // Licht, das ein freier Punkt am Boden bekommt.
     let mut dice = Dice::new(7, 7);
     let open = (0..4096)
         .map(|_| {
+            if let Some((l, k)) = st.bright(&mut dice) {
+                return d3(st.sky(l), [0.3, 0.5, 0.2]) * l[2].max(0.0) / std::f32::consts::PI / k;
+            }
             let (a, b) = (dice.next(), dice.next() * std::f32::consts::TAU);
-            d3(shot.env.light([a.sqrt() * b.cos(), a.sqrt() * b.sin(), (1.0 - a).sqrt()]), [0.3, 0.5, 0.2])
+            d3(st.sky([a.sqrt() * b.cos(), a.sqrt() * b.sin(), (1.0 - a).sqrt()]), [0.3, 0.5, 0.2])
         })
         .sum::<f32>()
         / 4096.0
-        + d3(shot.env.sun(), [0.3, 0.5, 0.2]) * shot.power * st.sun[2].max(0.0) / std::f32::consts::PI;
+        + d3(st.sunlight(), [0.3, 0.5, 0.2]) * st.sun[2].max(0.0) / std::f32::consts::PI;
+    // Unschärfe entsteht, weil Strahlen von verschiedenen Stellen der Linse auf denselben Punkt der Schärfeebene zielen.
+    let [right, high, toward] = cam.axes();
+    let far = shot.lens.far();
+    let away = cam.span * far;
+    let wide = shot.lens.blur.clamp(0.0, 1.0) * cam.span * OPEN;
+    let sharp = shot.lens.focus.unwrap_or(cam.target);
+    let shoot = |at: [f64; 2], [a, b]: [f64; 2]| {
+        let (o, d) = cam.ray_from(at, w as f64, h as f64, far);
+        if wide <= 0.0 {
+            return (o, d);
+        }
+        let z = dot(sub(o, sharp), toward).max(cam.span * 0.02);
+        let p = mad(o, d, z / -dot(d, toward).min(-1e-6));
+        let (r, a) = (a.sqrt() * wide, b * std::f64::consts::TAU);
+        let o = mad(mad(o, right, r * a.cos()), high, r * a.sin());
+        (o, unit(sub(p, o)))
+    };
+    // Ein Rundumbild bleibt hinter dem Modell sichtbar, der Boden fängt dort nur Schatten auf.
+    let round = photo.is_some() || shot.sky.is_some() && back.is_none();
     let done = AtomicUsize::new(0);
     let stop = AtomicUsize::new(0);
     // Farbe, Deckkraft und Hilfen zum Glätten: Grundfarbe, Normale, Entfernung.
@@ -529,31 +690,48 @@ pub fn render(parts: &[Part], cam: &Camera, shot: &Shot, go: &(dyn Fn(f32) -> bo
         }
         for (x, px) in row.iter_mut().enumerate() {
             let mut dice = Dice::new(x + 1, y + 1);
+            // Die Stellen auf der Linse verteilen sich gleichmäßig, das rauscht viel weniger als gewürfelte.
+            let mut on = [f64::from(dice.next()), f64::from(dice.next())];
             for _ in 0..rays {
+                on = [(on[0] + 0.754_877_666_246_693).fract(), (on[1] + 0.569_840_290_998_053).fract()];
                 let at = [x as f64 + f64::from(dice.next()), y as f64 + f64::from(dice.next())];
-                let (o, d) = cam.ray(at, w as f64, h as f64);
+                let (o, d) = shoot(at, on);
                 let (o, d) = (f3(sub(o, st.tree.mid)), f3(d));
-                match st.meet(o, d) {
+                match st.meet(o, d, true) {
                     // Ohne Hintergrund bleibt vom Boden nur, was er dunkler ist: der Schatten.
-                    Some(m) if m.floor && (shot.transparent || back.is_some()) => {
+                    Some(m) if m.floor && (shot.transparent || back.is_some() || round) => {
                         // Zählt nur, was der Boden an Licht verliert: Wo nichts im Weg steht, bleibt die Farbe genau.
                         let up = [0.0, 0.0, 1.0];
                         let p = a3(m.p, k3(up, st.eps()));
                         let lum = |c: F3| d3(c, [0.3, 0.5, 0.2]);
-                        let l = st.aim(&mut dice);
-                        let mut loss = if st.dark(p, l) { lum(st.shot.env.sun()) * shot.power * l[2].max(0.0) / std::f32::consts::PI } else { 0.0 };
+                        let (mut loss, mut whole) = (0.0, open);
+                        st.each(p, 0, &mut dice, |l, far, c| {
+                            let v = lum(c) * l[2].max(0.0) / std::f32::consts::PI;
+                            if far.is_finite() {
+                                whole += v;
+                            }
+                            if v > 0.0 && st.dark(p, l, far, true) {
+                                loss += v;
+                            }
+                        });
+                        if let Some((l, k)) = st.bright(&mut dice) {
+                            let v = l[2].max(0.0) / std::f32::consts::PI;
+                            if v > 0.0 && st.dark(p, l, f32::INFINITY, true) {
+                                loss += lum(st.sky(l)) * v / (k + v) * 0.8;
+                            }
+                        }
                         let (a, b) = (dice.next(), dice.next() * std::f32::consts::TAU);
                         let q = [a.sqrt() * b.cos(), a.sqrt() * b.sin(), (1.0 - a).sqrt()];
-                        if st.dark(p, q) {
-                            loss += lum(st.sky(q)) * 0.8;
+                        if st.dark(p, q, f32::INFINITY, true) {
+                            loss += lum(st.sky(q)) * st.share(q, q[2].max(1e-6) / std::f32::consts::PI) * 0.8;
                         }
                         // Mit der Entfernung geht der Boden in den Hintergrund über.
-                        let fade = (1.0 - (m.t / (st.tree.size as f32 * 6.0 + (cam.span * FAR) as f32)).powi(2)).clamp(0.0, 1.0);
-                        let shade = 1.0 - loss / open.max(1e-4) * fade;
+                        let fade = (1.0 - (m.t / (st.tree.size as f32 * 6.0 + away as f32)).powi(2)).clamp(0.0, 1.0);
+                        let shade = (1.0 - loss / whole.max(1e-4) * fade).max(0.0);
                         let cos = (-d[2]).clamp(0.0, 1.0);
                         let shine = shot.mirror.clamp(0.0, 1.0) * (0.25 + 0.75 * (1.0 - cos).powi(3));
                         let see = [d[0], d[1], -d[2]];
-                        let seen = if shine > 0.0 { st.meet(p, see) } else { None };
+                        let seen = if shine > 0.0 { st.meet(p, see, true) } else { None };
                         let (glow, w) = match seen {
                             Some(m) => (k3(st.trace(p, see, &mut dice, Some(m)).map(|v| v.min(4.0)), shot.bright), shine),
                             None => ([0.0; 3], 0.0),
@@ -562,7 +740,8 @@ pub fn render(parts: &[Part], cam: &Camera, shot: &Shot, go: &(dyn Fn(f32) -> bo
                         if shot.transparent {
                             px.a += 1.0 - shade * (1.0 - w);
                         } else {
-                            px.c = a3(px.c, k3(back.unwrap_or_default(), shade * (1.0 - w)));
+                            let behind = back.or_else(|| photo.map(|p| p.at(at[0], at[1], w as f64, h as f64))).unwrap_or_else(|| k3(st.sky(d), shot.bright));
+                            px.c = a3(px.c, k3(behind, shade * (1.0 - w)));
                             px.a += 1.0;
                         }
                         px.n = a3(px.n, up);
@@ -577,8 +756,10 @@ pub fn render(parts: &[Part], cam: &Camera, shot: &Shot, go: &(dyn Fn(f32) -> bo
                     }
                     None if shot.transparent => {}
                     None => {
-                        px.c = a3(px.c, back.unwrap_or_else(|| k3(st.sky(d), shot.bright)));
-                        px.k = a3(px.k, [1.0; 3]);
+                        let c = back.or_else(|| photo.map(|p| p.at(at[0], at[1], w as f64, h as f64))).unwrap_or_else(|| k3(st.view(d), shot.bright));
+                        px.c = a3(px.c, c);
+                        // Am weichen Horizont mischen sich Ferne und Boden; mit eigener Farbe rauscht der Übergang nicht.
+                        px.k = a3(px.k, if st.set.is_some() { k3(c, 0.6) } else { [1.0; 3] });
                         px.a += 1.0;
                     }
                 }
@@ -613,7 +794,7 @@ pub fn render(parts: &[Part], cam: &Camera, shot: &Shot, go: &(dyn Fn(f32) -> bo
             img.iter_mut().zip(a).for_each(|(p, a)| p.a = a);
         }
     }
-    let plain = shot.back.is_some() && !shot.transparent;
+    let plain = back.is_some() && !shot.transparent || photo.is_some();
     Some(
         img.par_iter()
             .flat_map_iter(|p| {
@@ -627,6 +808,8 @@ pub fn render(parts: &[Part], cam: &Camera, shot: &Shot, go: &(dyn Fn(f32) -> bo
             .collect(),
     )
 }
+/// Halbmesser der ganz offenen Linse als Anteil des Ausschnitts.
+const OPEN: f64 = 0.09;
 fn film(v: f32) -> f32 {
     if v <= 0.7 { v } else { 0.7 + 0.3 * (1.0 - (-(v - 0.7) / 0.3).exp()) }
 }
@@ -805,9 +988,41 @@ mod tests {
         let shade = p.chunks_exact(4).filter(|c| c[0].abs_diff(c[1]) < 12 && c[0] < 228).count();
         assert!(shade > 30, "{shade}");
         // Durchsichtig: Ecken leer, Schatten halb.
-        let q = render(&parts, &cam, &Shot { transparent: true, ..shot }, &|_| true).unwrap();
+        let q = render(&parts, &cam, &Shot { transparent: true, ..shot.clone() }, &|_| true).unwrap();
         assert!(q[3] < 4 && q[(40 * 80 + 40) * 4 + 3] > 250 && q.chunks_exact(4).any(|c| (30..220).contains(&c[3])));
         assert!(render(&parts, &cam, &shot, &|_| false).is_none());
+    }
+    #[test]
+    fn lamps_surroundings_and_lens_change_the_picture() {
+        use crate::light::Form;
+        let s = primitive(Prim::Box, [20.0; 3], &Frame::XY, 1).unwrap();
+        let mut cam = Camera::default();
+        cam.fit(&s.bounds(), 1.0);
+        let parts = [part(s, [0.7; 3])];
+        let dim = Shot { w: 60, h: 60, rays: 24, env: Env::Dark, glow: 0.0, power: 0.0, back: Some([20; 3]), ..Default::default() };
+        let mid = |s: &Shot| { let p = render(&parts, &cam, s, &|_| true).unwrap(); <[u8; 3]>::try_from(&p[(30 * 60 + 30) * 4..(30 * 60 + 30) * 4 + 3]).unwrap() };
+        assert!(mid(&dim)[0] < 12, "ohne Licht dunkel");
+        for form in Form::ALL {
+            let lit = |power: f32, on: bool| mid(&Shot { lamps: vec![Lamp { color: [255, 40, 40], way: [-135.0, 50.0], power, on, ..Lamp::new(form) }], ..dim.clone() });
+            let (a, b) = (lit(1.0, true), lit(0.2, true));
+            assert!(a[0] > 90 && a[0] > a[1] * 2 && a[0] > b[0] + 20, "{form:?} {a:?} {b:?}");
+            assert!(lit(1.0, false)[0] < 12);
+        }
+        // Rundumbild: hell aus Richtung der Kamera, sonst dunkel; gedreht fällt das Licht auf die Rückseite.
+        let (w, h) = (64, 32);
+        let px = (0..w * h).map(|i| { let a = (0.5 - ((i % w) as f32 + 0.5) / w as f32) * 360.0; if (a + 135.0).abs() < 25.0 && (8..16).contains(&(i / w)) { [40.0; 3] } else { [0.01; 3] } }).collect();
+        let sky = Some(Arc::new(Pano::new(w, h, px).unwrap()));
+        let side = |turn: f64| { let p = render(&parts, &cam, &Shot { sky: sky.clone(), turn, glow: 1.0, ..dim.clone() }, &|_| true).unwrap(); p[(40 * 60 + 30) * 4] };
+        assert!(side(0.0) > side(180.0).saturating_add(60), "{} {}", side(0.0), side(180.0));
+        // Unschärfe weicht die Kante des Klotzes auf, Weitwinkel ändert die Perspektive.
+        let look = |l: Lens| render(&parts, &cam, &Shot { w: 60, h: 60, rays: 48, floor: false, lens: l, ..Default::default() }, &|_| true).unwrap();
+        let (plain, soft, wide) = (look(Lens::default()), look(Lens { blur: 1.0, focus: Some([-35.0, -35.0, 30.0]), ..Default::default() }), look(Lens { mm: 18.0, ..Default::default() }));
+        let edge = |p: &[u8]| p.chunks_exact(4 * 60).map(|r| r.chunks_exact(4).zip(r.chunks_exact(4).skip(1)).map(|(a, b)| a[0].abs_diff(b[0])).max().unwrap()).max().unwrap();
+        assert!(edge(&plain) * 2 > edge(&soft) * 3, "{} {}", edge(&plain), edge(&soft));
+        assert_ne!(plain, wide);
+        // Ältere Einstellungen bleiben lesbar.
+        let old: Shot = serde_json::from_str(r#"{"w":10,"h":10,"rays":4,"env":"sky"}"#).unwrap();
+        assert_eq!((old.env, old.glow, old.lens), (Env::Sky, 1.0, Lens::default()));
     }
     #[test]
     fn tools_reach_open_faces_only() {

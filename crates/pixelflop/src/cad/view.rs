@@ -1000,7 +1000,7 @@ fn context_list(d: &CadDoc) -> Vec<CadCmd> {
         Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, DeleteFace, SplitFace, Emboss, PlaneOffset, Alike, Joint, LayFlat, SkinCopy, LookAt],
         Some(Pick::Edge(..)) => vec![Fillet, Chamfer, Chain, Alike, SkinFill, SkinExtend, Joint, CadCmd::Axis, Measure],
         Some(Pick::Body(_)) => vec![Move, Combine, Shell, Sculpt, Mirror, PatRect, PatCirc, Scale, Component, CompCopy, ExportStl, ExportStep, Remove],
-        Some(Pick::Comp(_)) => vec![CompCopy, Contact, Joint, ExportStl, ExportStep],
+        Some(Pick::Comp(_)) => vec![CompCopy, Contact, Joint, Bolts, ExportStl, ExportStep],
         Some(Pick::Sketch(_) | Pick::Region(..) | Pick::Curve(..)) => vec![Extrude, Revolve, SkinPull, EditSketch, Hole, ExportSketch],
         Some(Pick::Plane(_)) => vec![Sketch, PlaneOffset, LookAt],
         _ => CadCmd::ALL.iter().copied().filter(|c| c.group() == Group::Sketch).chain([Box, Cylinder, Fit, Home]).collect(),
@@ -1029,6 +1029,11 @@ fn extras_ui(d: &CadDoc, eye: &Eye, p: &Painter) {
             }
             tag(p, q - vec2(0.0, 22.0), t("Schwerpunkt", "Center of mass"));
         }
+    }
+    if let Some(q) = d.mark.filter(|_| !d.flat()).and_then(|m| eye.to(m)) {
+        p.circle_stroke(q, 11.0, Stroke::new(4.0, Color32::from_black_alpha(140)));
+        p.circle_stroke(q, 11.0, Stroke::new(2.0, k.danger));
+        p.circle_filled(q, 2.5, k.danger);
     }
     if d.numbers && !d.flat() {
         super::assembly::numbers_ui(d, eye, p);

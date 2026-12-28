@@ -392,7 +392,7 @@ impl App {
             d.path_home = home;
             d.path_reload();
         }
-        if !matches!(self.tool, Tool::Pen | Tool::PathSelect) {
+        if !matches!(self.tool, Tool::Pen | Tool::PenCurve | Tool::PathSelect) {
             self.set_tool(Tool::PathSelect);
         }
     }
