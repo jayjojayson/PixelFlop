@@ -308,9 +308,9 @@ Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohn
 | Vorher/Nachher in „Fotos“ | Bearbeitet, Original oder geteiltes Bild mit verschiebbarer Linie; Tasten B und T |
 | Fotos in der Bildbearbeitung | Übergabe samt Entwicklung, Speichern legt `<Name>_changed_copy` neben das Original, Ebenen bleiben erhalten, beide bilden einen Stapel |
 | Bereiche in der Fotoentwicklung | Verlauf, Kreis und Pinsel mit eigenen Reglern, Rand an Kanten im Motiv, Anzeige in Rot; einzeln oder gemeinsam auf viele Fotos übertragbar |
-| Kamera beim Rendern | Brennweite, Schärfentiefe mit Klick in die Vorschau, Kameras im Modell merken |
+| Kamera beim Rendern | Brennweite, Schärfentiefe mit Klick in die Vorschau, Blick in der Vorschau ziehen, Kameras im Modell merken |
 | Licht beim Rendern | Flächenlicht, Punktlicht und Strahler; eigenes Rundumbild als HDR, EXR, JPG oder PNG, drehbar |
-| Gerenderter Film | Objekt dreht sich, Kamera kreist um das feststehende Objekt, Kamerafahrt und Bewegungsstudie als GIF, WebP, PNG oder Video, mit Fortschritt und Abbrechen |
+| Gerenderter Film | Objekt dreht sich, Kamera kreist um das feststehende Objekt, Kamerafahrt mit eigenen oder vorgeschlagenen Stationen und Bewegungsstudie als GIF, WebP, PNG oder Video, mit Fortschritt und Abbrechen |
 | Hintergrund beim Rendern | Wiese, Betonboden, Holzbretter, Tisch im Raum, Marmorplatte oder eigenes Foto; getrennt vom Licht, mit Schatten, Maßstab, Drehung und Unschärfe der Ferne; für Bild und Film |
 | Schraubenverbindungen | übereinander liegende Löcher finden, Schraube, Scheiben und Mutter in passender Größe vorschlagen und einsetzen |
 | Gelenk durchfahren | erste Berührung und unterschrittenen Mindestabstand melden, Stelle zeigen, freien Bereich als Grenzen übernehmen |

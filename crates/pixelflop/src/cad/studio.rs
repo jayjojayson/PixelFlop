@@ -77,6 +77,9 @@ pub enum Page {
 struct Key {
     shot: Shot,
     cam: Option<usize>,
+    look: Option<Camera>,
+    /// Grobes Bild, solange der Blick gezogen wird.
+    rough: bool,
     film: Option<(Ride, [bool; 3], Vec<usize>, u32, u64)>,
 }
 struct Small {
@@ -86,8 +89,8 @@ struct Small {
     px: Vec<u8>,
     cam: Camera,
     lens: Lens,
-    /// Strahlen je Sekunde.
-    speed: f64,
+    /// Strahlen je Sekunde; ein grobes Bild misst sie nicht.
+    speed: Option<f64>,
 }
 /// Fenster zum Rendern mit einer kleinen Vorschau, die im Hintergrund nachkommt.
 pub struct RenderAsk {
@@ -95,6 +98,16 @@ pub struct RenderAsk {
     pub page: Page,
     /// Gespeicherte Ansicht als Kamera, sonst der Blick im Fenster.
     pub cam: Option<usize>,
+    /// In der Vorschau gezogener Blick; gilt, wenn keine gespeicherte Ansicht gewählt ist.
+    pub look: Option<Camera>,
+    /// Kamerafahrt: Die Vorschau zeigt den Blick selbst statt einer Stelle der Fahrt.
+    pub still: bool,
+    /// Gespeicherte Ansicht, von der aus der Blick verändert wurde.
+    from: Option<usize>,
+    /// Letzte Bewegung im Bild, danach wird es wieder fein.
+    moved: Option<Instant>,
+    /// Ein grobes Bild ist noch in Arbeit.
+    rough: bool,
     pub film: FilmAsk,
     /// Gezeigte Stelle des Films, 0 bis 1.
     pub at: f32,
@@ -119,12 +132,27 @@ impl RenderAsk {
     pub fn new(shot: Shot) -> Self {
         let ((tx, rx), (sky_tx, sky_rx), (photo_tx, photo_rx)) = (channel(), channel(), channel());
         let film = FilmAsk { way: Ride::Turn, lit: true, ..Default::default() };
-        RenderAsk { shot, page: Page::Picture, cam: None, film, at: 0.0, lamp: 0, seen: None, tex: None, view: None, turn: Default::default(), tx, rx, sky_tx, sky_rx, loading: false, photo_tx, photo_rx, fetching: false, before: None }
+        RenderAsk { shot, page: Page::Picture, cam: None, look: None, still: false, from: None, moved: None, rough: false, film, at: 0.0, lamp: 0, seen: None, tex: None, view: None, turn: Default::default(), tx, rx, sky_tx, sky_rx, loading: false, photo_tx, photo_rx, fetching: false, before: None }
     }
     fn key(&self) -> Key {
         let f = &self.film;
-        let film = (self.page == Page::Film).then(|| (f.way, [f.left, f.moves, f.round], f.skip.clone(), (self.at * 1000.0) as u32, f.secs.to_bits()));
-        Key { shot: self.shot.clone(), cam: self.cam, film }
+        let film = self.rolling().then(|| (f.way, [f.left, f.moves, f.round], f.skip.clone(), (self.at * 1000.0) as u32, f.secs.to_bits()));
+        Key { shot: self.shot.clone(), cam: self.cam, look: self.look, rough: self.moved.is_some(), film }
+    }
+    /// Zeigt die Vorschau eine Stelle des Films?
+    fn rolling(&self) -> bool {
+        self.page == Page::Film && !(self.film.way == Ride::Flight && self.still)
+    }
+    /// Zeigt eine gespeicherte Ansicht mit ihrem Objektiv.
+    fn go(&mut self, i: usize, v: &Saved) {
+        (self.cam, self.from, self.still) = (Some(i), None, true);
+        if let Some(l) = v.lens {
+            self.shot.lens = l;
+        }
+    }
+    /// Stationen der Kamerafahrt.
+    fn stops<'a>(&self, views: &'a [Saved]) -> Vec<&'a Saved> {
+        views.iter().enumerate().filter(|(i, _)| !self.film.skip.contains(i)).map(|(_, v)| v).collect()
     }
     fn load(&mut self, p: PathBuf, ctx: &Context) {
         self.loading = true;
@@ -278,6 +306,18 @@ fn span(s: f64) -> String {
     w.replace("{}", &format!("{:.0}", n.ceil()))
 }
 
+/// Erster freier Name für eine gemerkte Kamera.
+fn cam_name(views: &[Saved]) -> String {
+    (views.len() + 1..).map(|i| format!("{} {i}", t("Kamera", "Camera"))).find(|x| views.iter().all(|v| v.name != *x)).unwrap_or_default()
+}
+fn stage_help(ui: &mut Ui, r: &mut RenderAsk) {
+    hint(ui, t("Blick ändern: links ziehen dreht, rechts ziehen verschiebt, das Mausrad zoomt.", "Change the view: left-drag rotates, right-drag moves, the wheel zooms."));
+    let flying = r.rolling() && r.film.way == Ride::Flight;
+    if r.look.is_some() && r.cam.is_none() && !flying && ui.small_button(t("Blick zurücksetzen", "Reset View")).on_hover_text(t("Wieder der Blick aus dem Modellfenster", "Back to the view in the model window")).clicked() {
+        (r.look, r.from) = (None, None);
+    }
+}
+
 impl App {
     pub fn render_ui(&mut self, ui: &mut Ui, r: &mut RenderAsk) -> End {
         let ctx = ui.ctx().clone();
@@ -285,7 +325,10 @@ impl App {
             if s.turn == r.turn.load(Ordering::Relaxed) {
                 r.tex = Some(ctx.load_texture("render", ColorImage::from_rgba_unmultiplied([s.w, s.h], &s.px), TextureOptions::LINEAR));
                 r.view = Some((s.cam, s.lens));
-                self.cad.speed = s.speed;
+                r.rough = false;
+                if let Some(s) = s.speed {
+                    self.cad.speed = s;
+                }
             }
         }
         while let Ok((p, x)) = r.sky_rx.try_recv() {
@@ -342,7 +385,7 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(400.0);
-                self.render_stage(ui, r);
+                self.render_stage(ui, r, &views);
             });
             ui.add_space(6.0);
             ui.vertical(|ui| {
@@ -359,7 +402,10 @@ impl App {
             });
         });
         let film = r.page == Page::Film;
-        let ok = !film || r.film.way != Ride::Flight || views.len() - r.film.skip.len().min(views.len()) > 1;
+        let ok = !film || r.film.way != Ride::Flight || r.stops(self.m().map_or(&[], |d| &d.design.model.views)).len() > 1;
+        if !ok {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| hint(ui, t("Zum Ausgeben fehlen noch Stationen für die Kamerafahrt.", "The camera flight still needs stops before you can export.")));
+        }
         let end = footer(ui, if film { t("Film ausgeben …", "Export Movie…") } else { t("Rendern", "Render") }, ok && !r.loading && !r.fetching);
         if !matches!(end, End::Open) {
             // Die Vorschau hat ausgedient.
@@ -370,24 +416,81 @@ impl App {
     /// Blick, aus dem gerendert wird.
     fn render_cam(&self, r: &RenderAsk) -> Option<Camera> {
         let d = self.m()?;
-        Some(r.cam.and_then(|i| d.design.model.views.get(i)).map_or(d.goal.unwrap_or(d.cam), |v| v.cam))
+        Some(r.cam.and_then(|i| d.design.model.views.get(i)).map_or(r.look.unwrap_or(d.goal.unwrap_or(d.cam)), |v| v.cam))
+    }
+    /// Merkt sich den Blick `cam` als Ansicht im Modell und wählt sie.
+    fn keep_cam(&mut self, r: &mut RenderAsk, cam: Camera) {
+        let lens = r.shot.lens;
+        let Some(d) = self.mm() else { return };
+        let n = d.design.model.views.len();
+        let v = Saved { cam, lens: Some(lens), ..d.view_now(cam_name(&d.design.model.views)) };
+        d.design.edit(t("Kamera merken", "Save Camera"), |m| m.views.push(v));
+        d.touch();
+        (r.cam, r.from, r.seen) = (Some(n), None, None);
+    }
+    fn drop_cam(&mut self, r: &mut RenderAsk, i: usize) {
+        (r.cam, r.from, r.still, r.seen) = (None, None, false, None);
+        r.film.skip.retain(|x| *x != i);
+        r.film.skip.iter_mut().filter(|x| **x > i).for_each(|x| *x -= 1);
+        if let Some(d) = self.mm() {
+            d.design.edit(t("Kamera löschen", "Delete Camera"), |m| _ = (i < m.views.len()).then(|| m.views.remove(i)));
+            d.sel.clear();
+            d.touch();
+        }
+    }
+    /// Blick in der Vorschau ziehen: links drehen, rechts verschieben, Mausrad zoomt.
+    fn stage_move(&mut self, ui: &Ui, r: &mut RenderAsk, x: &Response, q: Rect, views: &[Saved]) {
+        let (delta, wheel, pinch) = ui.input(|i| (i.pointer.delta(), i.smooth_scroll_delta().y, i.zoom_delta()));
+        let (turn, pan) = (x.dragged_by(PointerButton::Primary) && delta != Vec2::ZERO, x.dragged_by(PointerButton::Secondary) && delta != Vec2::ZERO);
+        let f = if x.contains_pointer() { f64::from(pinch) * (f64::from(wheel) * 0.004).exp() } else { 1.0 };
+        if turn || pan || (f - 1.0).abs() > 1e-4 {
+            let flight = r.page == Page::Film && r.film.way == Ride::Flight;
+            let mut c = self.render_cam(r);
+            if flight && r.rolling() {
+                // Es geht dort weiter, wo die Fahrt gerade ist.
+                let list: Vec<_> = r.stops(views).iter().map(|v| (v.cam, v.lens.unwrap_or(r.shot.lens))).collect();
+                c = ride::flight(&list, r.film.round, f64::from(r.at)).map(|(c, _)| c).or(c);
+            }
+            let Some(mut c) = c else { return };
+            if turn {
+                c.yaw -= f64::from(delta.x) * 0.008;
+                c.pitch = (c.pitch + f64::from(delta.y) * 0.008).clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+            }
+            if pan {
+                let ([a, b, _], s) = (c.axes(), c.span / f64::from(q.height().max(1.0)));
+                c.target = mad(mad(c.target, a, -f64::from(delta.x) * s), b, f64::from(delta.y) * s);
+            }
+            c.span = (c.span / f).clamp(1e-3, 1e7);
+            r.from = r.cam.take().or(r.from);
+            (r.look, r.still, r.moved) = (Some(c), flight, Some(Instant::now()));
+        }
+        if let Some(m) = r.moved {
+            let wait = std::time::Duration::from_millis(250);
+            if m.elapsed() > wait && !x.dragged() {
+                r.moved = None;
+            }
+            ui.ctx().request_repaint_after(wait / 4);
+        }
     }
     /// Rechnet die Vorschau neu, wenn sich etwas geändert hat.
     fn render_look(&mut self, r: &mut RenderAsk, ctx: &Context) {
         let key = r.key();
-        if r.seen.as_ref() == Some(&key) || r.loading || r.fetching {
+        // Beim Ziehen kommt erst das begonnene Bild zu Ende, sonst wäre keines zu sehen.
+        if r.seen.as_ref() == Some(&key) || r.loading || r.fetching || (key.rough && r.rough) {
             return;
         }
+        let rough = key.rough;
         let (rect, base) = (self.ui.canvas, self.render_cam(r));
         let (Some(d), Some(base)) = (self.mm(), base) else { return };
         d.shot = Some(r.shot.clone());
-        r.seen = Some(key);
-        let film = (r.page == Page::Film).then(|| (d.twin(), r.film.clone(), f64::from(r.at)));
-        let size = if film.is_some() { r.film.size } else { [r.shot.w, r.shot.h] };
+        (r.seen, r.rough) = (Some(key), rough);
+        let film = r.rolling().then(|| (d.twin(), r.film.clone(), f64::from(r.at)));
+        let size = if r.page == Page::Film { r.film.size } else { [r.shot.w, r.shot.h] };
         let (cam, parts) = (d.shot_cam(base, size, rect), if film.is_some() { vec![] } else { d.render_parts() });
         let n = r.turn.fetch_add(1, Ordering::Relaxed) + 1;
-        let k = (400.0 / size[0] as f64).min(300.0 / size[1] as f64);
-        let shot = Shot { rays: 14, ..r.shot.clone() };
+        let k = (400.0 / size[0] as f64).min(300.0 / size[1] as f64) * if rough { 0.5 } else { 1.0 };
+        let rays = if rough { 4 } else { 14 };
+        let shot = Shot { rays, ..r.shot.clone() };
         let (turn, tx, ctx) = (r.turn.clone(), r.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let (parts, cam, mut shot) = match film {
@@ -396,14 +499,14 @@ impl App {
                     let time = at * a.length(&d);
                     a.pose(&mut d, None, time);
                     let (c, s) = reel.at(&a, at);
-                    (d.render_parts(), c, Shot { rays: 14, ..s })
+                    (d.render_parts(), c, Shot { rays, ..s })
                 }
                 None => (parts, cam, shot),
             };
             (shot.w, shot.h) = (((size[0] as f64 * k) as usize).max(1), ((size[1] as f64 * k) as usize).max(1));
             let start = Instant::now();
             if let Some(px) = trace::render(&parts, &cam, &shot, &|_| turn.load(Ordering::Relaxed) == n) {
-                let speed = (shot.w * shot.h * shot.rays) as f64 / start.elapsed().as_secs_f64().max(1e-3);
+                let speed = (!rough).then(|| (shot.w * shot.h * shot.rays) as f64 / start.elapsed().as_secs_f64().max(1e-3));
                 // Vor einer Kulisse rechnet das Bild immer mit Perspektive.
                 let cam = Camera { persp: cam.persp || shot.scene.place.is_some() && !shot.transparent, ..cam };
                 let _ = tx.send(Small { turn: n, w: shot.w, h: shot.h, px, cam, lens: shot.lens, speed });
@@ -411,10 +514,10 @@ impl App {
             }
         });
     }
-    /// Vorschau; ein Klick stellt scharf oder richtet die gewählte Leuchte aus.
-    fn render_stage(&mut self, ui: &mut Ui, r: &mut RenderAsk) {
+    /// Vorschau; Ziehen ändert den Blick, ein Klick stellt scharf oder richtet die gewählte Leuchte aus.
+    fn render_stage(&mut self, ui: &mut Ui, r: &mut RenderAsk, views: &[Saved]) {
         let k = tk();
-        let (b, x) = ui.allocate_exact_size(vec2(400.0, 300.0), Sense::click());
+        let (b, x) = ui.allocate_exact_size(vec2(400.0, 300.0), Sense::click_and_drag());
         ui.painter().rect_filled(b, k.rad(0.6), k.panel3);
         let s = if r.page == Page::Film { r.film.size } else { [r.shot.w, r.shot.h] }.map(|v| v as f32);
         let q = Rect::from_center_size(b.center(), Vec2::from(s) * (b.width() / s[0]).min(b.height() / s[1]));
@@ -427,6 +530,7 @@ impl App {
             }
             None => _ = ui.painter().text(b.center(), Align2::CENTER_CENTER, t("Vorschau wird berechnet …", "Calculating preview…"), FontId::proportional(12.5), k.muted),
         }
+        self.stage_move(ui, r, &x, q, views);
         let lamp = r.shot.lamps.get(r.lamp).filter(|_| r.page == Page::Light);
         let mark = match r.page {
             Page::Camera if r.shot.lens.blur > 0.0 => Some(r.shot.lens.focus),
@@ -436,9 +540,11 @@ impl App {
         let (Some(mark), Some((cam, lens))) = (mark, r.view) else {
             if r.page == Page::Film {
                 ui.add_space(4.0);
-                slider(ui, t("Stelle im Film", "Position in the movie"), &mut r.at, 0.0..=1.0, "");
+                if slider(ui, t("Stelle im Film", "Position in the movie"), &mut r.at, 0.0..=1.0, "").changed() {
+                    r.still = false;
+                }
             }
-            return;
+            return stage_help(ui, r);
         };
         let (w, h) = (q.width() as f64, q.height() as f64);
         if let Some((p, _)) = mark.and_then(|p| cam.project_from(p, w, h, lens.far())) {
@@ -479,6 +585,7 @@ impl App {
                 }
             }
         });
+        stage_help(ui, r);
     }
     fn page_picture(&mut self, ui: &mut Ui, r: &mut RenderAsk) {
         let s = &mut r.shot;
@@ -520,13 +627,7 @@ impl App {
         field(ui, t("Kamera", "Camera"), |ui| {
             choice(ui, "render-cam", &mut r.cam, &list, 130.0);
             if let Some(i) = r.cam && icon_button(ui, Icon::Trash, 22.0, false, t("Kamera löschen", "Delete camera")).clicked() {
-                r.cam = None;
-                r.film.skip.clear();
-                if let Some(d) = self.mm() {
-                    d.design.edit(t("Kamera löschen", "Delete Camera"), |m| _ = (i < m.views.len()).then(|| m.views.remove(i)));
-                    d.sel.clear();
-                    d.touch();
-                }
+                self.drop_cam(r, i);
             }
         });
         if let Some(l) = r.cam.filter(|_| r.cam != was).and_then(|i| views.get(i)).and_then(|v| v.lens) {
@@ -559,14 +660,8 @@ impl App {
         }
         ui.add_space(6.0);
         if ui.button(t("Als Kamera merken", "Save as Camera")).clicked() {
-            let (lens, cam) = (r.shot.lens, self.render_cam(r));
-            if let (Some(d), Some(cam)) = (self.mm(), cam) {
-                let n = d.design.model.views.len();
-                let name = (n + 1..).map(|i| format!("{} {i}", t("Kamera", "Camera"))).find(|x| d.design.model.views.iter().all(|v| v.name != *x)).unwrap_or_default();
-                let v = Saved { cam, lens: Some(lens), ..d.view_now(name) };
-                d.design.edit(t("Kamera merken", "Save Camera"), |m| m.views.push(v));
-                d.touch();
-                r.cam = Some(n);
+            if let Some(cam) = self.render_cam(r) {
+                self.keep_cam(r, cam);
             }
         }
         hint(ui, t("Gemerkte Kameras stehen links im Browser unter „Ansichten“ und dienen der Kamerafahrt als Stationen.", "Saved cameras are listed under “Views” in the browser on the left and serve as stops for the camera flight."));
@@ -694,25 +789,13 @@ impl App {
                 let photo = a.lit && r.shot.scene.photo.is_some();
                 hint(ui, if photo { t("Ein eigenes Foto hat nur eine Blickrichtung und bleibt hinter dem Objekt stehen. Für eine Runde passt ein Untergrund wie Tisch oder Beton.", "Your own photo has only one viewing direction and stays behind the object. For a full circle, choose a ground such as table or concrete.") } else { t("Das Objekt steht fest, die Kamera fährt einmal darum herum. Der Hintergrund zieht dabei vorbei.", "The object stays in place while the camera travels around it once. The background moves past.") });
             }
-            Ride::Flight => {
-                section(ui, t("Stationen", "Stops"));
-                for (i, v) in views.iter().enumerate() {
-                    let mut on = !a.skip.contains(&i);
-                    if ui.checkbox(&mut on, &v.name).changed() {
-                        a.skip.retain(|x| *x != i);
-                        if !on {
-                            a.skip.push(i);
-                        }
-                    }
-                }
-                if views.len() < 2 {
-                    hint(ui, t("Eine Fahrt braucht mindestens zwei gemerkte Kameras. Blick einstellen, dann unter „Kamera“ auf „Als Kamera merken“ klicken.", "A flight needs at least two saved cameras. Set the view, then click “Save as Camera” under “Camera”."));
-                } else {
-                    ui.checkbox(&mut a.round, t("Am Ende zurück zum Anfang", "Return to the start at the end"));
-                }
-            }
+            Ride::Flight => {}
             Ride::Study => {}
         }
+        if a.way == Ride::Flight {
+            self.stops_ui(ui, r, views);
+        }
+        let a = &mut r.film;
         section(ui, t("Ausgabe", "Output"));
         self.film_format_ui(ui, a);
         let n = self.m().map_or(1.0, |d| (a.length(d) * a.fps as f64).round().max(1.0));
@@ -721,6 +804,80 @@ impl App {
             text += &format!(" · {}", span(n * (a.size[0] * a.size[1] * a.rays) as f64 / self.cad.speed));
         }
         hint(ui, &text);
+    }
+    /// Stationen der Kamerafahrt, gleich hier anzulegen und zu ändern.
+    fn stops_ui(&mut self, ui: &mut Ui, r: &mut RenderAsk, views: &[Saved]) {
+        section(ui, t("Stationen", "Stops"));
+        let mut drop = None;
+        for (i, v) in views.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let mut on = !r.film.skip.contains(&i);
+                if ui.checkbox(&mut on, "").on_hover_text(t("Bei der Fahrt anfahren", "Include in the flight")).changed() {
+                    r.film.skip.retain(|x| *x != i);
+                    if !on {
+                        r.film.skip.push(i);
+                    }
+                }
+                if ui.selectable_label(r.still && r.cam == Some(i), &v.name).on_hover_text(t("In der Vorschau zeigen", "Show in the preview")).clicked() {
+                    r.go(i, v);
+                }
+                if icon_button(ui, Icon::Trash, 20.0, false, t("Kamera löschen", "Delete camera")).clicked() {
+                    drop = Some(i);
+                }
+            });
+        }
+        if let Some(i) = drop {
+            return self.drop_cam(r, i);
+        }
+        let few = r.stops(views).len() < 2;
+        if few {
+            hint(ui, t("Eine Fahrt braucht mindestens zwei Stationen. Blick in der Vorschau einstellen und hinzufügen, oder eine Fahrt vorschlagen lassen.", "A flight needs at least two stops. Set the view in the preview and add it, or let PixelFlop suggest a flight."));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("+ Station aus diesem Blick", "+ Stop from This View")).clicked() {
+                // Zeigt die Vorschau gerade die Fahrt, zählt ihr Blick an dieser Stelle.
+                let list: Vec<_> = r.stops(views).iter().map(|v| (v.cam, v.lens.unwrap_or(r.shot.lens))).collect();
+                let way = r.rolling().then(|| ride::flight(&list, r.film.round, f64::from(r.at))).flatten().map(|(c, _)| c);
+                if let Some(cam) = way.or_else(|| self.render_cam(r)) {
+                    if views.iter().any(|v| v.cam == cam) {
+                        self.toast(t("Diesen Blick gibt es schon als Station. Ändere ihn erst in der Vorschau.", "This view is already a stop. Change it in the preview first."));
+                    } else {
+                        self.keep_cam(r, cam);
+                        r.still = true;
+                    }
+                }
+            }
+            if let Some((i, v)) = r.from.filter(|_| r.still && r.cam.is_none()).and_then(|i| Some((i, views.get(i)?))) && ui.button(t("{} anpassen", "Update {}").replace("{}", &v.name)).on_hover_text(t("Übernimmt den gezeigten Blick für diese Station", "Uses the view shown for this stop")).clicked() {
+                let (lens, look) = (r.shot.lens, r.look);
+                if let (Some(d), Some(cam)) = (self.mm(), look) {
+                    d.design.edit(t("Kamera ändern", "Change Camera"), |m| if let Some(v) = m.views.get_mut(i) { (v.cam, v.lens) = (cam, Some(lens)) });
+                    d.touch();
+                    (r.cam, r.from, r.seen) = (Some(i), None, None);
+                }
+            }
+            if few && ui.button(t("Fahrt vorschlagen", "Suggest a Flight")).clicked() {
+                let (lens, cam) = (r.shot.lens, self.render_cam(r));
+                if let (Some(d), Some(cam)) = (self.mm(), cam) {
+                    let b = d.extent();
+                    let base = d.view_now(String::new());
+                    let list = ride::tour(&cam, if b.is_empty() { cam.target } else { b.center() });
+                    d.design.edit(t("Fahrt vorschlagen", "Suggest a Flight"), |m| {
+                        for cam in list {
+                            let name = cam_name(&m.views);
+                            m.views.push(Saved { name, cam, lens: Some(lens), ..base.clone() });
+                        }
+                    });
+                    d.touch();
+                    (r.cam, r.from, r.still, r.at, r.seen) = (None, None, false, 0.0, None);
+                }
+            }
+        });
+        if !few {
+            ui.checkbox(&mut r.film.round, t("Am Ende zurück zum Anfang", "Return to the start at the end"));
+            if r.still && ui.button(t("Fahrt ansehen", "View Flight")).clicked() {
+                r.still = false;
+            }
+        }
     }
     pub fn render_done(&mut self, r: RenderAsk) {
         let shot = r.shot.clone();

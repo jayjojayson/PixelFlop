@@ -27,7 +27,8 @@ Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die N
 - **Kamera:** Brennweite von 14 bis 300 mm und Schärfentiefe. Ein Klick in die Vorschau legt fest, wo es scharf ist. Kameras lassen sich im Modell merken und wieder abrufen.
 - **Eigene Leuchten:** Flächenlicht, Punktlicht und Strahler mit Farbe, Stärke, Größe, Richtung, Höhe und Abstand. Ein Klick in die Vorschau richtet eine Leuchte aus.
 - **Eigenes Umgebungsbild:** ein Rundumbild als HDR, EXR, JPG oder PNG. Es beleuchtet das Modell, spiegelt sich darin und ist auf Wunsch dahinter zu sehen. Auch die fertigen Umgebungen lassen sich drehen und abdunkeln.
-- **Film:** Das Objekt dreht sich vor stehendem Hintergrund, oder es steht fest und die Kamera kreist einmal herum, etwa um den Tisch. Dazu Kamerafahrt entlang der gemerkten Kameras und Bewegungsstudie, alles gerendert mit Licht und Schatten. Ein Schieber zeigt vorab jede Stelle des Films. Ausgabe als GIF, WebP, PNG oder Video.
+- **Film:** Das Objekt dreht sich vor stehendem Hintergrund, oder es steht fest und die Kamera kreist einmal herum, etwa um den Tisch. Dazu Kamerafahrt entlang der gemerkten Kameras und Bewegungsstudie, alles gerendert mit Licht und Schatten. Stationen der Kamerafahrt legt man im Reiter „Film“ an, „Fahrt vorschlagen“ macht aus dem Blick eine fertige Fahrt. Ein Schieber zeigt vorab jede Stelle des Films. Ausgabe als GIF, WebP, PNG oder Video.
+- **Blick in der Vorschau einstellen:** links ziehen dreht, rechts ziehen verschiebt, das Mausrad zoomt.
 - Während des Renderns zeigt die Fußleiste den Fortschritt und einen Knopf zum Abbrechen. Vorher steht dort, wie lange es etwa dauert.
 - Licht und Kamera bleiben im Modell gespeichert.
 - Assistent, MCP und Skripte können das ebenfalls.

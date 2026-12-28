@@ -2784,3 +2784,84 @@ fn joint_sweep_reports_and_limits() {
     let r = model(&h).design.model.asm.joint(id).unwrap().range(0, &Default::default());
     assert!(r[0].unwrap() >= f[0] && r[1].unwrap() <= f[1]);
 }
+
+#[test]
+fn a_camera_flight_is_made_in_the_render_window() {
+    use pixelflop::cad::looks::CadAsk;
+    use pixelflop::cad::studio::{Page, RenderAsk, Ride};
+    use pixelflop::dialogs::Dialog;
+    use pixelflop::more::Ask;
+    fn ask(h: &mut H) -> &mut RenderAsk {
+        match &mut h.state_mut().dialog {
+            Some(Dialog::Ask(Ask::Cad(CadAsk::Render(r)))) => r,
+            _ => panic!("Fenster fehlt"),
+        }
+    }
+    fn look(h: &mut H, name: &str) {
+        for _ in 0..100 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        shot(h, name);
+    }
+    let click = |h: &mut H, n: &str| {
+        h.get_by_label(n).click();
+        h.run_steps(3);
+    };
+    let ready = |h: &H| !h.get_by_label("Film ausgeben …").accesskit_node().is_disabled();
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    h.state_mut().cad_run(CadCmd::Render);
+    h.run_steps(3);
+    let r = ask(&mut h);
+    (r.page, r.film.way) = (Page::Film, Ride::Flight);
+    r.shot.scene.place = Some(pixelflop_cad::scene::Place::Table);
+    look(&mut h, "fahrt-leer");
+    assert!(!ready(&h));
+    let window = model(&h).cam;
+    // Station anlegen, Blick ziehen, zweite Station anlegen: Schon geht es los.
+    click(&mut h, "+ Station aus diesem Blick");
+    click(&mut h, "+ Station aus diesem Blick");
+    assert_eq!(model(&h).design.model.views.len(), 1, "derselbe Blick zählt nur einmal");
+    let mid = h.get_by_label_contains("Blick ändern").rect().min + vec2(200.0, -210.0);
+    press(&mut h, mid, mid + vec2(90.0, 20.0));
+    let c = ask(&mut h).look.unwrap();
+    assert!((c.yaw - window.yaw).abs() > 0.4 && c.pitch > window.pitch);
+    assert!(h.query_by_label("Kamera 1 anpassen").is_some());
+    click(&mut h, "+ Station aus diesem Blick");
+    assert!(ready(&h) && model(&h).design.model.views[1].cam == c);
+    look(&mut h, "fahrt-zwei");
+    // Station zeigen, zoomen und anpassen
+    h.get_all_by_label("Kamera 1").find(|n| n.rect().min.x > 700.0).unwrap().click();
+    h.run_steps(3);
+    assert!(ask(&mut h).still && ask(&mut h).cam == Some(0));
+    h.event(Event::PointerMoved(mid));
+    h.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, 80.0), phase: TouchPhase::Move, source: MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
+    h.run_steps(12);
+    click(&mut h, "Kamera 1 anpassen");
+    let v = &model(&h).design.model.views;
+    assert!(v.len() == 2 && v[0].cam.span < window.span * 0.95 && v[0].cam.yaw == window.yaw);
+    // Fahrt ansehen, dann beide löschen und eine vorschlagen lassen
+    click(&mut h, "Fahrt ansehen");
+    assert!(!ask(&mut h).still);
+    for _ in 0..2 {
+        h.get_all_by_label("Kamera löschen").next().unwrap().click();
+        h.run_steps(3);
+    }
+    assert!(!ready(&h) && model(&h).design.model.views.is_empty());
+    click(&mut h, "Fahrt vorschlagen");
+    assert!(ready(&h) && model(&h).design.model.views.len() == 3);
+    for at in [0.0, 0.5, 1.0] {
+        ask(&mut h).at = at;
+        look(&mut h, &format!("fahrt-vorschlag-{}", (at * 10.0) as i32));
+    }
+    // Auch auf den anderen Seiten lässt sich der Blick ziehen und zurücksetzen.
+    ask(&mut h).page = Page::Picture;
+    h.run_steps(3);
+    let c = ask(&mut h).look;
+    press(&mut h, mid, mid + vec2(-60.0, 0.0));
+    assert!(ask(&mut h).look != c && !ask(&mut h).still);
+    look(&mut h, "fahrt-bild");
+    click(&mut h, "Blick zurücksetzen");
+    assert!(ask(&mut h).look.is_none() && model(&h).cam == window);
+}

@@ -32,6 +32,15 @@ pub fn turn(cam: &Camera, shot: &Shot, mid: V3, at: f64) -> (Camera, Shot) {
     (orbit(cam, mid, at), shot)
 }
 
+/// Vorschlag für eine Fahrt: von links heran, nah vorbei und rechts etwas höher wieder zurück.
+pub fn tour(cam: &Camera, mid: V3) -> [Camera; 3] {
+    let stop = |at: f64, near: f64, up: f64| {
+        let c = orbit(cam, mid, at);
+        Camera { span: c.span * near, pitch: (c.pitch + up).clamp(0.12, 1.2), ..c }
+    };
+    [stop(-0.14, 1.1, 0.0), stop(0.0, 0.78, -0.12), stop(0.14, 1.0, 0.15)]
+}
+
 /// Stelle einer weichen Fahrt durch alle Kameras, `at` von 0 bis 1. `round` führt zurück zum Anfang.
 pub fn flight(stops: &[(Camera, Lens)], round: bool, at: f64) -> Option<(Camera, Lens)> {
     let n = stops.len();
