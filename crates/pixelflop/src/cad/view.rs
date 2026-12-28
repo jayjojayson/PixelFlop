@@ -8,6 +8,7 @@ use crate::app::App;
 use crate::commands::Cmd;
 use crate::icons::Icon;
 use crate::lang::t;
+use crate::mouse::{self, Job, Place};
 use crate::theme::{Tokens, semibold, tk};
 use crate::widgets::icon_button;
 use eframe::egui::*;
@@ -503,7 +504,8 @@ impl App {
             return;
         }
         if matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_))) {
-            return self.sheet_view(ui, &resp, whole);
+            self.sheet_view(ui, &resp, whole);
+            return self.mouse_taps(&resp);
         }
         let mut card = self.cad.card.take();
         let fast = self.set.gpu;
@@ -517,32 +519,34 @@ impl App {
         let shown = d.shown();
 
         // Kamera
-        let (space, alt, shift, delta) = ui.input(|i| (i.key_down(Key::Space), i.modifiers.alt, i.modifiers.shift, i.pointer.delta()));
+        let delta = ui.input(|i| i.pointer.delta());
         let sketching = matches!(d.mode, Mode::Sketch(_));
         let cube = if panes.is_some() { Rect::from_min_size(pos2(r.max.x - 76.0, r.min.y + 8.0), Vec2::splat(68.0)) } else { Rect::from_min_size(pos2(r.max.x - 112.0, r.min.y + 12.0), Vec2::splat(100.0)) };
         let on_cube = resp.hover_pos().is_some_and(|p| cube.contains(p));
         let grabbed = matches!(&d.mode, Mode::Form(f) if f.grab.is_some() || f.turn.is_some());
         let eye = Eye { cam: d.cam, r };
-        let (mut orbit, mut pan) = (false, false);
-        if resp.drag_started_by(PointerButton::Primary) && ui.input(|i| i.modifiers.command) && !(space || alt || sketching || playing) && !on_handle(d, &eye, &resp) {
-            let base = if let Mode::Form(f) = &d.mode { d.design.before(f.id) } else { shown.clone() };
-            d.band = ui.input(|i| i.pointer.press_origin()).filter(|p| !cube.contains(*p) && super::band::fits(d, &base));
-        }
-        // Links dreht, rechts verschiebt, das Rad ist nur für den Zoom da.
-        if resp.dragged_by(PointerButton::Secondary) {
-            pan = true;
-        } else if resp.dragged_by(PointerButton::Primary) && !grabbed && d.band.is_none() {
-            if space {
-                pan = true;
-            } else if alt || (!sketching && !on_handle(d, &eye, &resp)) {
-                (orbit, pan) = (!shift || alt, shift && !alt);
+        // Was das Ziehen bewegt, legt die Mausbelegung fest. In Skizzen und auf Griffen gehört links dem Werkzeug.
+        let left = resp.dragged_by(PointerButton::Primary);
+        let mut way = None;
+        if d.band.is_none() && resp.dragged() && !(left && grabbed) {
+            let tool = left && (sketching || on_handle(d, &eye, &resp));
+            way = mouse::drag(ui, &resp, Place::Model, tool, None);
+            if way == Some(Job::Box) {
+                if resp.drag_started() && !playing {
+                    let base = if let Mode::Form(f) = &d.mode { d.design.before(f.id) } else { shown.clone() };
+                    d.band = ui.input(|i| i.pointer.press_origin()).filter(|p| !cube.contains(*p) && super::band::fits(d, &base));
+                }
+                way = if d.band.is_some() { None } else { mouse::drag(ui, &resp, Place::Model, tool, way) };
             }
         }
-        if (orbit || pan) && delta != Vec2::ZERO {
+        if let Some(j) = way.filter(|_| delta != Vec2::ZERO) {
             d.goal = None;
-            if orbit {
-                d.cam.yaw -= delta.x as f64 * 0.008;
-                d.cam.pitch = (d.cam.pitch + delta.y as f64 * 0.008).clamp(-math::PI / 2.0, math::PI / 2.0);
+            if j == Job::Turn {
+                d.cam.yaw -= delta.x as f64 * mouse::turn();
+                d.cam.pitch = (d.cam.pitch + delta.y as f64 * mouse::turn()).clamp(-math::PI / 2.0, math::PI / 2.0);
+            } else if j == Job::Zoom {
+                let at = ui.input(|i| i.pointer.press_origin()).unwrap_or(r.center());
+                zoom_at(&mut d.cam, r, at, 1.0 / f64::from(mouse::pull(delta)));
             } else {
                 let [x, y, _] = d.cam.axes();
                 let s = eye.px();
@@ -550,11 +554,15 @@ impl App {
             }
         }
         if resp.contains_pointer() && !blocked && !on_card {
-            let (wheel, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
-            let f = pinch as f64 * (wheel as f64 * 0.004).exp();
+            let (f, by) = mouse::wheel(ui, Place::Model);
             if (f - 1.0).abs() > 1e-4 {
                 d.goal = None;
-                zoom_at(&mut d.cam, r, resp.hover_pos().unwrap_or(r.center()), 1.0 / f);
+                zoom_at(&mut d.cam, r, resp.hover_pos().unwrap_or(r.center()), 1.0 / f64::from(f));
+            }
+            if by != Vec2::ZERO {
+                d.goal = None;
+                let ([x, y, _], s) = (d.cam.axes(), Eye { cam: d.cam, r }.px());
+                d.cam.target = mad(mad(d.cam.target, x, -f64::from(by.x) * s), y, f64::from(by.y) * s);
             }
         }
         if let Some(g) = d.goal {
@@ -567,7 +575,7 @@ impl App {
             ctx.request_repaint();
         }
         let eye = Eye { cam: d.cam, r };
-        let moving = orbit || pan || d.goal.is_some();
+        let moving = way.is_some() || d.goal.is_some();
 
         // Treffen
         let base = match &d.mode {
@@ -766,6 +774,9 @@ impl App {
             self.sketch_view(ui, &resp, &eye, moving);
         }
         self.cad.card = card;
+        if !on_cube && !on_card {
+            self.mouse_taps(&resp);
+        }
         // Die Leiste steht immer in der Mitte der Zeichenfläche, egal, wo die Boxen gerade sind.
         self.view_bar(ui, whole, &mut todo);
         for x in todo {

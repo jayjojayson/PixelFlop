@@ -388,7 +388,7 @@ impl App {
                     self.toast(format!("„{}“ {}", w.0, t("ist gelöscht.", "has been deleted.")));
                 }
             }
-            Extra::Customize => self.customize(0),
+            Extra::Customize => self.open_prefs(crate::prefs::Page::Keys),
             Extra::CodeNew | Extra::TableNew | Extra::Templates | Extra::PageSetup | Extra::PageAdd | Extra::PageCopy | Extra::PageDelete | Extra::PageBack | Extra::PageOn | Extra::PageNumbers | Extra::OnAllPages | Extra::Chain | Extra::Unchain | Extra::ChainNext | Extra::ChainPages | Extra::PdfOut => self.press_cmd(x),
             Extra::LoadPresets => self.load_presets(),
             Extra::ToRelief | Extra::ToCanvas => {

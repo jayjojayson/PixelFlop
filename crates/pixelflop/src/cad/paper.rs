@@ -8,6 +8,7 @@ use crate::files::{file_name, with_ext};
 use crate::icons::Icon;
 use crate::lang::{de, loc, t};
 use crate::mcp::{merge, read};
+use crate::mouse::{self, Place};
 use crate::remote::Res;
 use crate::theme::{semibold, tk};
 use crate::widgets::{choice, hint, section};
@@ -805,11 +806,16 @@ impl App {
         }
         e.zoom = e.zoom.clamp(fit * 0.2, 200.0);
         let mut desk = Desk { r, zoom: e.zoom, mid: e.mid };
-        let space = ui.input(|i| i.key_down(Key::Space));
         let mouse = resp.hover_pos().filter(|_| !on_card && !blocked);
         if let (Some(p), false) = (mouse, blocked) {
-            let (wheel, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
-            let f = pinch * (wheel * 0.004).exp();
+            let (mut f, by) = mouse::wheel(ui, Place::Sheet);
+            if e.drag.is_none() && mouse::drag(ui, resp, Place::Sheet, false, None) == Some(mouse::Job::Zoom) {
+                f *= mouse::pull(ui.input(|i| i.pointer.delta()));
+            }
+            if by != Vec2::ZERO {
+                e.mid = add2(e.mid, [-desk.mm(by.x), desk.mm(by.y)]);
+                desk.mid = e.mid;
+            }
             if (f - 1.0).abs() > 1e-4 {
                 let at = desk.from(p);
                 e.zoom = (e.zoom * f).clamp(fit * 0.2, 200.0);
@@ -824,7 +830,7 @@ impl App {
         // Beim Ziehen zeigt das Blatt schon die neue Lage.
         let mut now = s.clone();
         let mut acts: Vec<Box<dyn FnOnce(&mut App)>> = vec![];
-        if resp.drag_started_by(PointerButton::Primary) && !space && e.tool.is_none() {
+        if resp.drag_started_by(PointerButton::Primary) && !mouse::taken(ui.ctx(), Place::Sheet) && e.tool.is_none() {
             let from = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
             let (ink, _) = page::ink(&s, &e.shown(), &facts);
             e.drag = thing_at(&ink, &s, &e.seen, desk.from(from), desk.mm(grip)).map(|x| (x, [0.0; 2]));
@@ -833,12 +839,11 @@ impl App {
             }
         }
         let delta = ui.input(|i| i.pointer.delta());
-        let by = |b| resp.dragged_by(b);
-        if let Some((_, m)) = e.drag.as_mut().filter(|_| by(PointerButton::Primary)) {
+        if let Some((_, m)) = e.drag.as_mut().filter(|_| resp.dragged_by(PointerButton::Primary)) {
             if let Some((a, b)) = ui.input(|i| Some((i.pointer.press_origin()?, i.pointer.latest_pos()?))) {
                 *m = sub2(desk.from(b), desk.from(a));
             }
-        } else if by(PointerButton::Middle) || by(PointerButton::Secondary) || by(PointerButton::Primary) {
+        } else if mouse::drag(ui, resp, Place::Sheet, false, None) == Some(mouse::Job::Pan) {
             e.mid = add2(e.mid, [-desk.mm(delta.x), desk.mm(delta.y)]);
             desk.mid = e.mid;
         }

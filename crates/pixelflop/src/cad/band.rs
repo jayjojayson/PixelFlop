@@ -1,4 +1,4 @@
-//! Auswahlrahmen in der 3D-Ansicht: Strg oder Cmd und mit links ziehen.
+//! Auswahlrahmen in der 3D-Ansicht, von Haus aus mit Strg oder Cmd und links.
 //! Nach rechts aufgezogen zählt nur, was ganz darin liegt, nach links alles, was der Rahmen berührt.
 
 use super::form::{self, Want};
@@ -117,7 +117,7 @@ pub fn work(d: &mut CadDoc, base: &State, eye: &Eye, p: &Painter, resp: &Respons
         return;
     };
     let r = Rect::from_two_pos(a, m);
-    if resp.dragged_by(PointerButton::Primary) {
+    if resp.dragged() {
         let k = tk();
         p.rect(r, 0.0, k.accent.gamma_multiply(0.12), Stroke::new(1.0, k.accent), StrokeKind::Inside);
         return;

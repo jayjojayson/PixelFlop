@@ -44,6 +44,7 @@ pub struct Settings {
     pub memory: crate::memory::Memory,
     /// Die Drehgeste dreht die Ansicht.
     pub turn_gesture: bool,
+    pub mouse: crate::mouse::Mouse,
     /// Profil des Monitors: leer vom System, „-“ keins, sonst der Name.
     pub monitor: String,
     /// Ausgeschaltete Erweiterungen nach Dateinamen.
@@ -135,6 +136,7 @@ impl Default for Settings {
             gpu: true,
             memory: Default::default(),
             turn_gesture: true,
+            mouse: Default::default(),
             monitor: String::new(),
             ext_off: vec![],
             sheets: vec![],
@@ -205,6 +207,7 @@ impl Settings {
         s.lang = s.lang.or(s.german.take().map(|g| if g { Lang::De } else { Lang::En }));
         s.look.clean();
         s.panels.clean();
+        s.mouse.clean();
         s.designs.iter_mut().for_each(|d| d.look.clean());
         s.ui_scale = s.ui_scale.clamp(0.7, 2.0);
         s.sidebar = s.sidebar.clamp(240.0, 520.0);

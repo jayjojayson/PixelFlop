@@ -5,6 +5,19 @@ Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die N
 
 ## [0.3.4] – 2026-12-28
 
+### Neu: Maussteuerung nach Wunsch
+- **Einstellungen › Steuerung:** Jede Maustaste lässt sich frei belegen, für Bild, Fotos, 3D-Modell und Zeichnungsblatt getrennt. Zur Wahl stehen Drehen, Verschieben, Zoomen und Auswahlrahmen, auch mit Umschalt, Alt, Cmd oder Strg und Leertaste. Eine Aufgabe kann mehrere Belegungen haben.
+- Neu belegt wird mit einem Klick auf das Plus und der gewünschten Taste im Feld. Gehörte die Taste schon einer anderen Aufgabe, steht das dabei.
+- **Fünf Vorlagen,** darunter „Mittlere Taste dreht“, „Rechte Taste dreht“ und eine für das Trackpad. Der Standard bleibt wie bisher und lässt sich jederzeit wiederherstellen.
+- **Mausrad:** zoomen oder verschieben, je Bereich wählbar. Dazu Zoomrichtung, Zoomtempo und Drehtempo.
+- **Einfacher Klick** mit rechter, mittlerer und den Seitentasten: etwa „Alles zeigen“, „Befehle suchen“ oder „Rückgängig“.
+- Die Hinweise in der Fußleiste und im Fenster „Rendern“ nennen immer die eingestellte Belegung.
+
+### Neu: Einstellungen mit Seitenleiste und Suche
+- Links stehen die Bereiche in Gruppen, rechts die Einstellungen in klappbaren Abschnitten. Kürzel, Menüs und Werkzeugleiste sind jetzt ebenfalls hier zu finden.
+- **Suche** mit Cmd+F oder Strg+F: findet Einstellungen und Befehle mit ihrem Kürzel und springt dorthin.
+- Jeder Bereich lässt sich einzeln auf den Standard zurücksetzen.
+
 ### Neu: Vorher und nachher in „Fotos“
 - **Drei Ansichten in der Fußleiste der Einzelansicht:** „Bearbeitet“, „Original“ und „Geteilt“. Die Taste B wechselt zwischen Original und Bearbeitet, T teilt das Bild.
 - **Geteiltes Bild:** Eine Linie trennt Original und Bearbeitung und lässt sich nach links und rechts ziehen. Ein Doppelklick stellt sie in die Mitte. Zoom und Ausschnitt gelten für beide Seiten.
@@ -28,7 +41,7 @@ Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die N
 - **Eigene Leuchten:** Flächenlicht, Punktlicht und Strahler mit Farbe, Stärke, Größe, Richtung, Höhe und Abstand. Ein Klick in die Vorschau richtet eine Leuchte aus.
 - **Eigenes Umgebungsbild:** ein Rundumbild als HDR, EXR, JPG oder PNG. Es beleuchtet das Modell, spiegelt sich darin und ist auf Wunsch dahinter zu sehen. Auch die fertigen Umgebungen lassen sich drehen und abdunkeln.
 - **Film:** Das Objekt dreht sich vor stehendem Hintergrund, oder es steht fest und die Kamera kreist einmal herum, etwa um den Tisch. Dazu Kamerafahrt entlang der gemerkten Kameras und Bewegungsstudie, alles gerendert mit Licht und Schatten. Stationen der Kamerafahrt legt man im Reiter „Film“ an, „Fahrt vorschlagen“ macht aus dem Blick eine fertige Fahrt. Ein Schieber zeigt vorab jede Stelle des Films. Ausgabe als GIF, WebP, PNG oder Video.
-- **Blick in der Vorschau einstellen:** links ziehen dreht, rechts ziehen verschiebt, das Mausrad zoomt.
+- **Blick in der Vorschau einstellen:** ziehen und zoomen mit derselben Mausbelegung wie im Modell.
 - Während des Renderns zeigt die Fußleiste den Fortschritt und einen Knopf zum Abbrechen. Vorher steht dort, wie lange es etwa dauert.
 - Licht und Kamera bleiben im Modell gespeichert.
 - Assistent, MCP und Skripte können das ebenfalls.

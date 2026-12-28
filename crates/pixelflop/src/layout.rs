@@ -450,7 +450,8 @@ impl App {
                     ui.add(Spinner::new().size(13.0).color(k.accent2));
                     ui.label(small(format!("{b} …")));
                 } else {
-                    let s = if matches!(self.m().map(|d| &d.mode), Some(crate::cad::Mode::Sheet(_))) { t("Verschieben: rechte Maustaste, freie Fläche oder Leertaste + ziehen   ·   Zoomen: Mausrad oder zwei Finger", "Pan: right mouse button, empty area or Space + drag   ·   Zoom: mouse wheel or two fingers").to_string() } else { crate::cad::cmd::nav_text().replace('\n', "   ·   ") };
+                    let at = if matches!(self.m().map(|d| &d.mode), Some(crate::cad::Mode::Sheet(_))) { crate::mouse::Place::Sheet } else { crate::mouse::Place::Model };
+                    let s = crate::mouse::help(at, true).replace('\n', "   ·   ");
                     ui.add(Label::new(small(s)).truncate());
                 }
                 return;

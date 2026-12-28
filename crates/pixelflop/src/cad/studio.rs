@@ -7,6 +7,7 @@ use crate::bridge::Stop;
 use crate::dialogs::{End, field, footer};
 use crate::icons::Icon;
 use crate::lang::{de, loc, msg, t};
+use crate::mouse::{self, Job};
 use crate::theme::tk;
 use crate::widgets::{choice, color3_button, hint, icon_button, section, slider, slider_log};
 use eframe::egui::*;
@@ -311,7 +312,7 @@ fn cam_name(views: &[Saved]) -> String {
     (views.len() + 1..).map(|i| format!("{} {i}", t("Kamera", "Camera"))).find(|x| views.iter().all(|v| v.name != *x)).unwrap_or_default()
 }
 fn stage_help(ui: &mut Ui, r: &mut RenderAsk) {
-    hint(ui, t("Blick ändern: links ziehen dreht, rechts ziehen verschiebt, das Mausrad zoomt.", "Change the view: left-drag rotates, right-drag moves, the wheel zooms."));
+    hint(ui, &format!("{} {}", t("Blick ändern –", "Change the view –"), mouse::help(mouse::Place::Model, false).replace('\n', " · ")));
     let flying = r.rolling() && r.film.way == Ride::Flight;
     if r.look.is_some() && r.cam.is_none() && !flying && ui.small_button(t("Blick zurücksetzen", "Reset View")).on_hover_text(t("Wieder der Blick aus dem Modellfenster", "Back to the view in the model window")).clicked() {
         (r.look, r.from) = (None, None);
@@ -438,11 +439,19 @@ impl App {
             d.touch();
         }
     }
-    /// Blick in der Vorschau ziehen: links drehen, rechts verschieben, Mausrad zoomt.
+    /// Blick in der Vorschau ziehen, mit derselben Mausbelegung wie im Modell.
     fn stage_move(&mut self, ui: &Ui, r: &mut RenderAsk, x: &Response, q: Rect, views: &[Saved]) {
-        let (delta, wheel, pinch) = ui.input(|i| (i.pointer.delta(), i.smooth_scroll_delta().y, i.zoom_delta()));
-        let (turn, pan) = (x.dragged_by(PointerButton::Primary) && delta != Vec2::ZERO, x.dragged_by(PointerButton::Secondary) && delta != Vec2::ZERO);
-        let f = if x.contains_pointer() { f64::from(pinch) * (f64::from(wheel) * 0.004).exp() } else { 1.0 };
+        let mut delta = ui.input(|i| i.pointer.delta());
+        let job = mouse::drag(ui, x, mouse::Place::Model, false, Some(Job::Box)).filter(|_| delta != Vec2::ZERO);
+        let (turn, mut pan) = (job == Some(Job::Turn), job == Some(Job::Pan));
+        let (mut f, by) = if x.contains_pointer() { mouse::wheel(ui, mouse::Place::Model) } else { (1.0, Vec2::ZERO) };
+        if job == Some(Job::Zoom) {
+            f *= mouse::pull(delta);
+        }
+        if by != Vec2::ZERO && job.is_none() {
+            (delta, pan) = (by, true);
+        }
+        let f = f64::from(f);
         if turn || pan || (f - 1.0).abs() > 1e-4 {
             let flight = r.page == Page::Film && r.film.way == Ride::Flight;
             let mut c = self.render_cam(r);
@@ -453,8 +462,8 @@ impl App {
             }
             let Some(mut c) = c else { return };
             if turn {
-                c.yaw -= f64::from(delta.x) * 0.008;
-                c.pitch = (c.pitch + f64::from(delta.y) * 0.008).clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+                c.yaw -= f64::from(delta.x) * mouse::turn();
+                c.pitch = (c.pitch + f64::from(delta.y) * mouse::turn()).clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
             }
             if pan {
                 let ([a, b, _], s) = (c.axes(), c.span / f64::from(q.height().max(1.0)));

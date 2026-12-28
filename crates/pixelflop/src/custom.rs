@@ -26,6 +26,7 @@ thread_local! {
 
 /// Übernimmt die Anpassungen aus den Einstellungen.
 pub fn apply(s: &Settings) {
+    crate::mouse::apply(&s.mouse);
     let mut o = Own { hidden: s.hidden.iter().cloned().collect(), ..Default::default() };
     for (id, k) in &s.keys {
         match id.strip_prefix("Tool.") {
@@ -105,11 +106,10 @@ fn needed(c: Cmd) -> bool {
 
 #[derive(Default)]
 pub struct Custom {
-    pub tab: usize,
-    q: String,
+    pub q: String,
     /// Kennung des Befehls, dessen Kürzel gerade eingegeben wird.
     pub rec: Option<String>,
-    note: String,
+    pub note: String,
 }
 
 /// Name in Listen, wo der Zusammenhang des Menüs fehlt.
@@ -126,10 +126,6 @@ impl App {
     /// Werkzeuggruppen der Leiste, wie eingestellt.
     pub fn toolbar(&self) -> Vec<Vec<Tool>> {
         self.set.toolbar.clone().unwrap_or_else(|| GROUPS.iter().map(|g| g.to_vec()).collect())
-    }
-    pub fn customize(&mut self, tab: usize) {
-        self.cust = Custom { tab, ..Default::default() };
-        self.dialog = Some(crate::dialogs::Dialog::Customize);
     }
 
     /// Belegt eine Taste neu und nimmt sie einem anderen Befehl notfalls weg.
@@ -176,27 +172,12 @@ impl App {
         self.set.save();
     }
 
-    pub fn customize_ui(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            for (i, n) in [t("Tastenkürzel", "Keyboard Shortcuts"), t("Menüs", "Menus"), t("Werkzeugleiste", "Toolbar")].into_iter().enumerate() {
-                if ui.selectable_label(self.cust.tab == i, n).clicked() {
-                    (self.cust.tab, self.cust.rec) = (i, None);
-                }
-            }
-        });
-        ui.add_space(2.0);
-        match self.cust.tab {
-            0 => self.custom_keys(ui),
-            1 => self.custom_menus(ui),
-            _ => self.custom_toolbar(ui),
-        }
-    }
     fn custom_search(&mut self, ui: &mut Ui) -> String {
         ui.add(TextEdit::singleline(&mut self.cust.q).hint_text(t("Befehl oder Werkzeug suchen", "Search commands or tools")).desired_width(f32::INFINITY));
         self.cust.q.trim().to_lowercase()
     }
 
-    fn custom_keys(&mut self, ui: &mut Ui) {
+    pub fn custom_keys(&mut self, ui: &mut Ui) {
         let k = tk();
         hint(ui, t("Auf ein Kürzel klicken und die neue Tastenkombination drücken. Rücktaste nimmt es weg, Esc bricht ab.", "Click a shortcut and press the new key combination. Backspace removes it, Esc cancels."));
         if let Some(id) = self.cust.rec.clone() {
@@ -221,7 +202,8 @@ impl App {
         rows.extend(Cmd::all().into_iter().filter(|c| !fixed(*c)).map(|c| (c.key(), full_name(c), c.shortcut_text())));
         rows.retain(|r| q.is_empty() || r.1.to_lowercase().contains(&q));
         let (mut set, mut back) = (None, None);
-        ScrollArea::vertical().id_salt("keys").max_height(330.0).min_scrolled_height(330.0).auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
+        let h = (ui.available_height() - 26.0).max(80.0);
+        ScrollArea::vertical().id_salt("keys").max_height(h).min_scrolled_height(h).auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
             for (id, name, key) in &rows[range] {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
                 let own = self.set.keys.contains_key(id);
@@ -258,18 +240,15 @@ impl App {
         if !self.cust.note.is_empty() {
             ui.label(RichText::new(&self.cust.note).size(11.5).color(k.accent2));
         }
-        if ui.add_enabled(!self.set.keys.is_empty(), Button::new(t("Alle Kürzel zurücksetzen", "Reset All Shortcuts"))).clicked() {
-            self.set.keys.clear();
-            apply(&self.set);
-        }
     }
 
-    fn custom_menus(&mut self, ui: &mut Ui) {
+    pub fn custom_menus(&mut self, ui: &mut Ui) {
         hint(ui, t("Abgewählte Punkte fehlen in den Menüs. Kürzel und Befehlssuche finden sie weiterhin.", "Unchecked items are missing from the menus. Shortcuts and command search still find them."));
         let q = self.custom_search(ui);
         let rows: Vec<(Cmd, String)> = Cmd::all().into_iter().filter(|c| !needed(*c)).map(|c| (c, full_name(c))).filter(|r| q.is_empty() || r.1.to_lowercase().contains(&q)).collect();
         let mut flip = None;
-        ScrollArea::vertical().id_salt("menus").max_height(330.0).min_scrolled_height(330.0).auto_shrink(false).show_rows(ui, 22.0, rows.len(), |ui, range| {
+        let h = (ui.available_height() - 4.0).max(80.0);
+        ScrollArea::vertical().id_salt("menus").max_height(h).min_scrolled_height(h).auto_shrink(false).show_rows(ui, 22.0, rows.len(), |ui, range| {
             for (c, n) in &rows[range] {
                 let mut on = !hidden(*c);
                 if ui.checkbox(&mut on, n).changed() {
@@ -280,13 +259,9 @@ impl App {
         if let Some((c, off)) = flip {
             self.hide_command(c, off);
         }
-        if ui.add_enabled(!self.set.hidden.is_empty(), Button::new(t("Alle Menüpunkte zeigen", "Show All Menu Items"))).clicked() {
-            self.set.hidden.clear();
-            apply(&self.set);
-        }
     }
 
-    fn custom_toolbar(&mut self, ui: &mut Ui) {
+    pub fn custom_toolbar(&mut self, ui: &mut Ui) {
         let k = tk();
         hint(ui, t("Werkzeuge in andere Gruppen ziehen. Jede Zeile ist ein Knopf der Leiste, das erste Werkzeug liegt oben.", "Drag tools into other groups. Each row is one button of the toolbar, the first tool is on top."));
         let bar = self.toolbar();
@@ -294,7 +269,8 @@ impl App {
         let n = bar.len();
         // Zeile, Stelle und Werkzeug; Zeile n + 1 heißt: nicht in der Leiste.
         let mut drop: Option<(usize, usize, Tool)> = None;
-        ScrollArea::vertical().id_salt("bar").max_height(350.0).min_scrolled_height(350.0).auto_shrink(false).show(ui, |ui| {
+        let h = (ui.available_height() - 4.0).max(80.0);
+        ScrollArea::vertical().id_salt("bar").max_height(h).min_scrolled_height(h).auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             let empty = vec![];
             for row in 0..n + 2 {
@@ -360,9 +336,6 @@ impl App {
             if v.iter().any(|g| !g.is_empty()) {
                 self.set_toolbar(Some(v));
             }
-        }
-        if ui.add_enabled(self.set.toolbar.is_some(), Button::new(t("Leiste zurücksetzen", "Reset Toolbar"))).clicked() {
-            self.set_toolbar(None);
         }
     }
 }

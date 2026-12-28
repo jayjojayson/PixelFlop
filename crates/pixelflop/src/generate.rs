@@ -137,7 +137,7 @@ impl App {
             hint(ui, w);
             if ui.link(t("Einstellungen öffnen", "Open preferences")).clicked() {
                 self.set.ai.painter = m.who;
-                self.open_prefs(2);
+                self.open_prefs(crate::prefs::Page::Ai);
             }
         } else if !m.who.local() {
             hint(ui, &match m.mode {

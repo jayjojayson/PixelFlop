@@ -657,7 +657,7 @@ impl App {
             LayerCw => self.turn_layer([0.0, 1.0, -1.0, 0.0], &name),
             LayerCcw => self.turn_layer([0.0, -1.0, 1.0, 0.0], &name),
             Layer180 => self.turn_layer([-1.0, 0.0, 0.0, -1.0], &name),
-            Prefs => self.dialog = Some(Dialog::Prefs),
+            Prefs => self.open_prefs(self.prefs.page),
             Adjust(i) => {
                 let a = Adjustment::catalog().swap_remove(i);
                 if i == INVERT {

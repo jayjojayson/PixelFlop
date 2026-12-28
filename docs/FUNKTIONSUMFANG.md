@@ -299,12 +299,14 @@ Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohn
 | Werkzeugleiste anordnen | Werkzeuge in Leiste und Menüs mit der Maus sortieren, auch über Gruppen und Reiter hinweg, jederzeit zurücksetzbar |
 | Skizze aus Schnitt | Umriss von Körpern, Netzen und Scans an einer Ebene als Linien, Bögen und Kreise, mit einstellbarer Genauigkeit |
 | Ziehen im Zeichenpanel | Ringe zum Drehen von Körpern, zwei Pfeile bei der Extrusion mit zwei Seiten |
-| Bedienung | Links drehen, rechts verschieben, Mausrad zoomt, Auswahlrahmen mit Cmd oder Strg; schlankes Menü, alle Werkzeuge in den Reitern |
+| Bedienung | Links drehen, rechts verschieben, Mausrad zoomt, Auswahlrahmen mit Cmd oder Strg, alles umstellbar; schlankes Menü, alle Werkzeuge in den Reitern |
 
-### Seit 0.3.4: Vorher/Nachher und Rendern wie im Fotostudio
+### Seit 0.3.4: Eigene Maussteuerung, Vorher/Nachher und Rendern wie im Fotostudio
 
 | Bereich | Umfang |
 |---|---|
+| Maussteuerung | Drehen, Verschieben, Zoomen und Auswahlrahmen frei auf Maus- und Zusatztasten legen, getrennt für Bild, Fotos, 3D und Zeichnungsblatt; Mausrad, Tempo, einfacher Klick, fünf Vorlagen |
+| Einstellungen | Bereiche in einer Seitenleiste, Suche, klappbare Abschnitte, jeder Bereich einzeln zurücksetzbar |
 | Vorher/Nachher in „Fotos“ | Bearbeitet, Original oder geteiltes Bild mit verschiebbarer Linie; Tasten B und T |
 | Fotos in der Bildbearbeitung | Übergabe samt Entwicklung, Speichern legt `<Name>_changed_copy` neben das Original, Ebenen bleiben erhalten, beide bilden einen Stapel |
 | Bereiche in der Fotoentwicklung | Verlauf, Kreis und Pinsel mit eigenen Reglern, Rand an Kanten im Motiv, Anzeige in Rot; einzeln oder gemeinsam auf viele Fotos übertragbar |

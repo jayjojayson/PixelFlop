@@ -6,6 +6,7 @@ use super::view::{self, AXES, Eye, nice};
 use super::CadDoc;
 use crate::icons::Icon;
 use crate::lang::{de, t};
+use crate::mouse;
 use crate::theme::tk;
 use crate::widgets::{choice, hint, section, slider, slider_log};
 use eframe::egui::*;
@@ -444,7 +445,8 @@ fn cage_work(f: &mut Form, eye: &Eye, p: &Painter, resp: &Response, on: bool) {
     let k = tk();
     let ctx = resp.ctx.clone();
     let mouse = resp.interact_pointer_pos().or(resp.hover_pos()).filter(|_| on || f.free.grab.is_some());
-    let (origin, more, alt) = ctx.input(|i| (i.pointer.press_origin(), i.modifiers.shift || i.modifiers.command, i.modifiers.alt));
+    let (origin, more) = ctx.input(|i| (i.pointer.press_origin(), i.modifiers.shift || i.modifiers.command));
+    let alt = mouse::taken(&ctx, mouse::Place::Model);
     let list = arrows(f);
     let angle = |m: Pos2, o: V3| eye.to(o).map(|c| f64::from((m - c).angle()));
     // Zug beginnen
@@ -593,7 +595,7 @@ fn cage_work(f: &mut Form, eye: &Eye, p: &Painter, resp: &Response, on: bool) {
 }
 fn clay_work(d: &CadDoc, f: &mut Form, eye: &Eye, p: &Painter, resp: &Response, on: bool) {
     let ctx = resp.ctx.clone();
-    let (press, down, mods, space) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers, i.key_down(Key::Space)));
+    let (press, down, mods) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers));
     let mouse = resp.interact_pointer_pos().or(resp.hover_pos()).filter(|_| on || f.free.live.is_some());
     if !ctx.text_edit_focused() {
         let k = ctx.input(|i| i32::from(i.key_pressed(Key::CloseBracket)) - i32::from(i.key_pressed(Key::OpenBracket)));
@@ -606,7 +608,7 @@ fn clay_work(d: &CadDoc, f: &mut Form, eye: &Eye, p: &Painter, resp: &Response, 
     }
     // Strich beginnen
     let start = press || (resp.drag_started_by(PointerButton::Primary) && f.free.live.is_none());
-    if let (true, Some((m, h))) = (start && on && !mods.alt && !space && resp.is_pointer_button_down_on(), hit) {
+    if let (true, Some((m, h))) = (start && on && !mouse::taken(&ctx, mouse::Place::Model) && resp.is_pointer_button_down_on(), hit) {
         let was = f.kind.clone();
         f.free.keep(&was);
         let mut s = f.free.brush.clone();

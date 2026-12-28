@@ -5,7 +5,6 @@ use crate::cad::cmd::CadCmd;
 use crate::commands::Cmd;
 use crate::lang::t;
 use crate::dialogs::field;
-use crate::widgets::section;
 use eframe::egui::*;
 use pixelflop_core::color::{Mode, Profile};
 use pixelflop_sys::{Home, Item, Keys};
@@ -216,14 +215,11 @@ impl App {
         }
     }
     pub fn prefs_system(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
-        section(ui, t("Monitor", "Monitor"));
         let name = self.sys.monitor.as_ref().map_or(t("Kein Profil gefunden", "No profile found").to_string(), |p| p.name.clone());
         if pixelflop_sys::MATCHES_COLORS {
             field(ui, t("Farbprofil", "Color profile"), |ui| {
                 ui.label(name).on_hover_text(t("macOS rechnet die Farben selbst für diesen Monitor um.", "macOS converts the colors for this monitor by itself."));
             });
-            ui.checkbox(&mut self.set.window_menu, t("Menüs auch im Fenster zeigen", "Show menus in the window as well"));
             return;
         }
         field(ui, t("Farbprofil", "Color profile"), |ui| {

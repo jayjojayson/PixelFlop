@@ -5,6 +5,7 @@ use crate::actions::{self, Step};
 use crate::commands::Cmd;
 use crate::doc::{Doc, Grey, Target, View};
 use crate::lang::t;
+use crate::mouse::{self, Btn, Job, Place};
 use crate::theme::{semibold, tk};
 use crate::tools::{MarqueeStyle, PaintSet, ShapeMode, Tool};
 use crate::widgets::{checker, checker_quad};
@@ -1470,6 +1471,7 @@ impl App {
         // In der Mustervorschau arbeitet man in jeder Kachel wie in der mittleren.
         if !fingers {
             self.pointer(ui, rect, &resp, map.moved(self.ui.fold));
+            self.mouse_taps(&resp);
         }
 
         // Bild
@@ -1584,14 +1586,14 @@ impl App {
 
     fn pointer(&mut self, ui: &mut Ui, rect: Rect, resp: &Response, map: Map) {
         let ctx = ui.ctx().clone();
-        let (m, space, pos, down, up, middle, dbl) = ctx.input(|i| {
+        let (m, space, pos, down, up, held, dbl) = ctx.input(|i| {
             (
                 i.modifiers,
                 i.key_down(Key::Space),
                 i.pointer.latest_pos(),
                 i.pointer.button_pressed(PointerButton::Primary),
                 i.pointer.button_released(PointerButton::Primary),
-                i.pointer.button_pressed(PointerButton::Middle),
+                mouse::mods(i),
                 i.pointer.button_double_clicked(PointerButton::Primary),
             )
         });
@@ -1623,14 +1625,23 @@ impl App {
         if over {
             self.cursor_icon(&ctx, pos, map, m, space && !typing);
         }
-        if (down || middle) && over && rect.contains(pos) {
+        // Tasten der Mausbelegung; während links ein Werkzeug arbeitet, bleiben die anderen still.
+        let held = if typing { held & !mouse::SPACE } else { held };
+        let job = ctx.input(|i| {
+            let b = Btn::ALL.into_iter().find(|b| i.pointer.button_pressed(b.egui()))?;
+            if b != Btn::Left && i.pointer.primary_down() { None } else { mouse::now().job(Place::Image, b, held, true, None) }
+        });
+        if (down || job.is_some()) && over && rect.contains(pos) {
             if let Some(id) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
-            if middle || (space && !typing) || self.tool == Tool::Hand {
-                if let Some(v) = self.d().and_then(|d| d.view) {
+            let view = self.d().and_then(|d| d.view);
+            if job == Some(Job::Pan) || job.is_none() && self.tool == Tool::Hand {
+                if let Some(v) = view {
                     self.act = Act::Pan(v, pos);
                 }
+            } else if let (Some(j), Some(v)) = (job, view) {
+                self.act = if j == Job::Turn { Act::Turn(v, pos) } else { Act::ZoomDrag { from: pos, at: p, zoom: v.zoom, moved: true } };
             } else if self.tool == Tool::RotateView {
                 if dbl {
                     self.view_cmd(crate::more::Extra::TurnReset);
@@ -1647,8 +1658,8 @@ impl App {
             }
             return;
         }
-        let middle_up = ctx.input(|i| i.pointer.button_released(PointerButton::Middle));
-        if up || middle_up {
+        let other_up = matches!(self.act, Act::Pan(..) | Act::Turn(..) | Act::ZoomDrag { .. }) && ctx.input(|i| Btn::ALL[1..].iter().any(|b| i.pointer.button_released(b.egui())));
+        if up || other_up {
             self.drag(&ctx, p, pos, m, map);
             self.release(p, pos, m, map);
         } else if ctx.input(|i| i.pointer.any_down() && i.events.iter().any(|e| matches!(e, Event::PointerMoved(_) | Event::ModifiersChanged(_)))) {

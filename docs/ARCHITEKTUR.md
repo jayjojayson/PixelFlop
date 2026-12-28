@@ -158,6 +158,8 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 - Der 3D-Bereich (`cad`) teilt sich Fenster, Themes, Einstellungen und Assistent mit der Bildbearbeitung. Text und Formen haben ihr eigenes Fenster (`typeset`).
 - Die 3D-Ansicht zeichnet die Grafikkarte (`cad/card`). Netze und Linien bleiben dort liegen, beim Drehen wandert nur der Blick. Ein Test vergleicht das Bild mit dem des Prozessors.
 - Paneele liegen in Gruppen (`dock`), ihre Anordnung steht in den Einstellungen. Vorgaben verwaltet `library`, eigene Kürzel, Menüs und Werkzeugleiste `custom`.
+- `prefs` baut das Einstellungsfenster aus Bereichen (`Page`) und klappbaren Abschnitten (`part`). Neue Einstellungen gehören auch in `Page::finds`, sonst findet die Suche sie nicht.
+- `mouse` kennt die Mausbelegung. Ansichten fragen dort nach der Aufgabe einer Taste (`drag`), dem Rad (`wheel`) und ob links gerade die Ansicht bewegt (`taken`), statt Tasten selbst zu prüfen.
 - Eigene Farben und Maße (`design`) legen sich über das Theme. Schrift und Akzent werden so abgestimmt, dass sie lesbar bleiben.
 
 ### Themes

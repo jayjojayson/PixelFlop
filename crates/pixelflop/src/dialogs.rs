@@ -7,13 +7,15 @@ use crate::commands::{Cmd, Modify};
 use crate::doc::Grey;
 use crate::files::Backup;
 use crate::icons::{self, Icon};
-use crate::lang::{Lang, de, lang, loc, msg, t};
+use crate::lang::{de, loc, msg, t};
 use crate::modes::{DuoEdit, ToneEdit};
 use crate::more::Ask;
+use crate::mouse;
 use crate::optbar::stroke_positions;
 use crate::panels::adjust::{Hist, adjust_ui};
 use crate::panels::props::{fill_ui, filter_params};
-use crate::theme::{Theme, Tokens, semibold, tk};
+use crate::prefs::Page;
+use crate::theme::{semibold, tk};
 use crate::tools::Tool;
 use crate::update::VERSION;
 use crate::widgets::*;
@@ -283,7 +285,6 @@ pub enum Dialog {
     Guide { horizontal: bool, pos: f32 },
     Palette { q: String, sel: usize },
     Shortcuts,
-    Customize,
     About,
     Live(Box<LiveOp>),
     Batch(BatchSetup),
@@ -363,7 +364,8 @@ impl Dialog {
             .into(),
             Dialog::Fill { .. } => t("Fläche füllen", "Fill").into(),
             Dialog::Stroke { .. } => t("Kontur füllen", "Stroke").into(),
-            Dialog::Prefs => t("Einstellungen", "Preferences").into(),
+            // Die Einstellungen zeichnen ihren Kopf mit der Suche selbst.
+            Dialog::Prefs => String::new(),
             Dialog::ImageSize(_) => t("Bildgröße", "Image Size").into(),
             Dialog::CanvasSize(_) => t("Arbeitsfläche", "Canvas Size").into(),
             Dialog::Rotate { .. } => t("Bild drehen", "Rotate Image").into(),
@@ -373,7 +375,6 @@ impl Dialog {
             Dialog::Refine(_) => t("Kante verfeinern", "Refine Edge").into(),
             Dialog::Guide { .. } => t("Neue Hilfslinie", "New Guide").into(),
             Dialog::Shortcuts => t("Tastenkürzel", "Keyboard Shortcuts").into(),
-            Dialog::Customize => t("Oberfläche anpassen", "Customize Interface").into(),
             Dialog::Live(l) => l.op.name(),
             Dialog::Batch(_) | Dialog::BatchRun => t("Stapelverarbeitung", "Batch").into(),
             Dialog::Unsaved { .. } => t("Änderungen sichern?", "Save changes?").into(),
@@ -392,12 +393,12 @@ impl Dialog {
     }
     fn width(&self) -> f32 {
         match self {
-            Dialog::New { .. } | Dialog::Shortcuts | Dialog::Customize => 560.0,
+            Dialog::New { .. } | Dialog::Shortcuts => 560.0,
             Dialog::Print(_) => 590.0,
             Dialog::Style(_) => 500.0,
             Dialog::Live(l) if matches!(l.op, Op::Develop { .. } | Op::Gallery(_)) => 520.0,
             Dialog::Palette { .. } | Dialog::Update => 480.0,
-            Dialog::Prefs => 602.0,
+            Dialog::Prefs => 880.0,
             Dialog::Ask(a) => a.width(),
             Dialog::Export(_) | Dialog::Profile { .. } | Dialog::Batch(_) | Dialog::BatchRun | Dialog::Unsaved { .. } | Dialog::Recovery { .. } | Dialog::About => 400.0,
             _ => 320.0,
@@ -433,7 +434,7 @@ fn label(ui: &mut Ui, s: &str) {
     label_w(ui, s, 110.0);
 }
 /// Linksbündige Beschriftung fester Breite, damit die Felder untereinander stehen.
-fn label_w(ui: &mut Ui, s: &str, w: f32) {
+pub fn label_w(ui: &mut Ui, s: &str, w: f32) {
     let (r, x) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
     x.widget_info(|| WidgetInfo::labeled(Role::Label, true, s));
     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, s, FontId::proportional(12.5), tk().muted);
@@ -456,7 +457,7 @@ impl App {
         let Some(mut dlg) = self.dialog.take() else { return };
         self.poll(&mut dlg);
         let k = tk();
-        let (title, width) = (dlg.title(), dlg.width());
+        let (title, width) = (dlg.title(), dlg.width().min(ctx.content_rect().width() - 60.0));
         // Jede Dialogart merkt sich ihre eigene Größe.
         let kind = std::mem::discriminant(&dlg);
         let mut end = End::Open;
@@ -488,7 +489,7 @@ impl App {
         if !popup && end == End::Open && self.dialog.is_none() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) && !matches!(dlg, Dialog::Recovery { .. }) {
                 end = End::Cancel;
-            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(&dlg, Dialog::Ask(a) if a.typing()) && !matches!(dlg, Dialog::Shortcuts | Dialog::Customize | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
+            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(&dlg, Dialog::Ask(a) if a.typing()) && !matches!(dlg, Dialog::Shortcuts | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
                 end = End::Ok;
             }
         }
@@ -907,7 +908,7 @@ impl App {
                 }
             }
             Dialog::Recovery { files, dirs } => self.recover(files, dirs),
-            Dialog::Prefs | Dialog::Palette { .. } | Dialog::Shortcuts | Dialog::Customize | Dialog::About | Dialog::Update => {}
+            Dialog::Prefs | Dialog::Palette { .. } | Dialog::Shortcuts | Dialog::About | Dialog::Update => {}
         }
     }
 
@@ -1340,11 +1341,14 @@ impl App {
                         row(&mut c[1], x.name(), x.key());
                     }
                     section(&mut c[1], t("Auf der Leinwand", "On the canvas"));
+                    let pan = mouse::now().grips(mouse::Place::Image, mouse::Job::Pan).last().map(mouse::Grip::name);
+                    if let Some(s) = &pan {
+                        row(&mut c[1], t("Bild verschieben", "Pan"), s);
+                    }
                     for (a, b) in [
-                        (t("Leertaste", "Space"), t("Bild verschieben", "Pan")),
                         (t("Strg/Cmd halten", "Hold Ctrl/Cmd"), t("Ebene verschieben", "Move layer")),
                         ("Alt", t("Farbe aufnehmen, Quelle setzen", "Pick color, set source")),
-                        (t("Alt + Mausrad", "Alt + wheel"), "Zoom"),
+                        (if mouse::now().wheel[mouse::Place::Image as usize] == mouse::Wheel::Pan { t("Alt + Mausrad", "Alt + wheel") } else { t("Mausrad", "Mouse wheel") }, "Zoom"),
                         ("[  ]", t("Pinselgröße", "Brush size")),
                         ("{  }", t("Pinselhärte", "Brush hardness")),
                         ("0 – 9", t("Deckkraft", "Opacity")),
@@ -1361,17 +1365,21 @@ impl App {
                         c[1].painter().text(r.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, a, FontId::proportional(11.5), k.accent2);
                     }
                 });
-                let own = ui.button(t("Anpassen …", "Customize…")).clicked();
+                let mut to = None;
+                ui.horizontal(|ui| {
+                    if ui.button(t("Anpassen …", "Customize…")).clicked() {
+                        to = Some(Page::Keys);
+                    }
+                    if ui.button(t("Maussteuerung …", "Mouse Controls…")).clicked() {
+                        to = Some(Page::Mouse);
+                    }
+                });
                 let e = close_button(ui);
-                if own {
-                    self.customize(0);
+                if let Some(p) = to {
+                    self.open_prefs(p);
                     return End::Cancel;
                 }
                 e
-            }
-            Dialog::Customize => {
-                self.customize_ui(ui);
-                close_button(ui)
             }
             Dialog::About => {
                 ui.vertical_centered(|ui| {
@@ -1518,120 +1526,6 @@ impl App {
                 *dlg = d;
             }
         }
-    }
-
-    fn prefs_ui(&mut self, ui: &mut Ui) -> End {
-        let tab_id = Id::unique("prefs-tab");
-        let mut tab: usize = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
-        ui.horizontal(|ui| {
-            for (i, n) in [(0, t("Allgemein", "General")), (1, t("Design", "Design")), (3, t("Speicher", "Memory")), (2, t("KI", "AI"))] {
-                if ui.selectable_label(tab == i, n).clicked() {
-                    tab = i;
-                }
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(tab_id, tab));
-        ui.add_space(2.0);
-        match tab {
-            0 => self.prefs_general(ui),
-            1 => self.prefs_design(ui),
-            3 => self.prefs_memory(ui),
-            _ => self.prefs_ai(ui),
-        }
-        let e = close_button(ui);
-        if e != End::Open {
-            self.set.save();
-        }
-        e
-    }
-    fn prefs_design(&mut self, ui: &mut Ui) {
-        let k = tk();
-        section(ui, t("Theme", "Theme"));
-        ui.horizontal(|ui| {
-            for th in Theme::ALL {
-                let c = Tokens::of(th);
-                let (r, s) = ui.allocate_exact_size(vec2(114.0, 92.0), Sense::click());
-                let on = self.set.theme == th;
-                s.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, th.name()));
-                // Kleine Vorschau des Fensters in den Farben des Themes.
-                let p = ui.painter();
-                let v = Rect::from_min_size(r.min, vec2(114.0, 68.0));
-                p.rect(v, k.rad(0.8), c.bg, Stroke::new(if on { 2.0 } else { 1.0 }, if on || s.hovered() { k.accent } else { k.border2 }), StrokeKind::Outside);
-                let g = if c.gap > 0.0 { 3.0 } else { 0.0 };
-                let q = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(v.min + vec2(x0 + g, y0 + g), v.min + vec2(x1 - g, y1 - g));
-                let cr = if g > 0.0 { 3.0 } else { 1.0 };
-                p.rect_filled(q(1.0, 1.0, 113.0, 12.0), cr, c.bar1);
-                p.rect_filled(q(1.0, 13.0, 12.0, 67.0), cr, c.panel);
-                p.rect_filled(q(80.0, 13.0, 113.0, 67.0), cr, c.panel);
-                p.rect_filled(Rect::from_min_size(v.min + vec2(28.0, 26.0), vec2(38.0, 26.0)), 1.0, c.panel3);
-                let bar = Rect::from_min_size(v.min + vec2(88.0, 24.0), vec2(18.0, 4.0));
-                if c.gradient { brand_rect(p, bar, CornerRadius::same(2), 1.0) } else { p.rect_filled(bar, 2.0, c.accent); }
-                p.rect_filled(Rect::from_min_size(v.min + vec2(88.0, 32.0), vec2(16.0, 2.5)), 1.0, c.muted);
-                p.rect_filled(Rect::from_min_size(v.min + vec2(88.0, 37.0), vec2(12.0, 2.5)), 1.0, c.muted);
-                p.text(r.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, th.name(), if on { semibold(12.0) } else { FontId::proportional(12.0) }, k.text);
-                if s.clicked() {
-                    self.set_theme(th);
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.set.follow_system, t("Hell und dunkel wie im System", "Light and dark like the system"));
-            if self.set.follow_system {
-                let list = Theme::ALL.map(|t| (t, t.name()));
-                ui.label(t("Tag", "Day"));
-                choice(ui, "day", &mut self.set.day, &list, 100.0);
-                ui.label(t("Nacht", "Night"));
-                choice(ui, "night", &mut self.set.night, &list, 100.0);
-            }
-        });
-        ui.add_space(4.0);
-        self.design_ui(ui);
-    }
-    fn prefs_general(&mut self, ui: &mut Ui) {
-        section(ui, t("Oberfläche", "Interface"));
-        field(ui, t("Anzeige", "View Mode"), |ui| self.view_choice(ui));
-        field(ui, t("Sprache", "Language"), |ui| {
-            let mut l = lang();
-            if choice(ui, "lang", &mut l, &Lang::ALL.map(|l| (l, l.name())), 120.0) {
-                self.run(Cmd::Language(l));
-                self.dialog = None;
-            }
-        });
-        field(ui, t("Größe", "Scale"), |ui| {
-            let mut z = (self.set.ui_scale * 100.0).round() as i32;
-            if choice(ui, "scale", &mut z, &[(80, "80 %"), (90, "90 %"), (100, "100 %"), (110, "110 %"), (125, "125 %"), (150, "150 %"), (175, "175 %"), (200, "200 %")], 120.0) {
-                self.set.ui_scale = z as f32 / 100.0;
-                ui.ctx().set_zoom_factor(self.set.ui_scale);
-            }
-        });
-        field(ui, t("Rasterweite", "Grid size"), |ui| {
-            ui.add(DragValue::new(&mut self.set.grid_size).range(2..=2000).suffix(" px"));
-        });
-        ui.add_space(4.0);
-        section(ui, t("Arbeit und Sicherheit", "Work and Safety"));
-        field(ui, t("Sicherung", "Backup"), |ui| {
-            choice(ui, "autosave", &mut self.set.autosave_minutes, &[(0, t("Aus", "Off")), (1, t("Jede Minute", "Every minute")), (5, t("Alle 5 Minuten", "Every 5 minutes")), (10, t("Alle 10 Minuten", "Every 10 minutes")), (30, t("Alle 30 Minuten", "Every 30 minutes"))], 150.0);
-        });
-        ui.checkbox(&mut self.set.turn_gesture, t("Ansicht mit zwei Fingern drehen", "Rotate the view with two fingers")).on_hover_text(t("Gilt für Trackpad und Touchbildschirm. Gerade Lagen rasten ein.", "For trackpads and touch screens. Straight angles snap."));
-        let name = self.gpu.as_ref().map(|g| g.name.clone());
-        ui.add_enabled_ui(name.is_some(), |ui| {
-            let tip = match &name {
-                Some(n) => format!("{n}. {}", t("Ebenen fasst beim Speichern immer der Prozessor zusammen. Aufwendige Filter und große Pinsel weichen auf der Grafikkarte in der Regel höchstens um eine Tonstufe ab.", "Layers are always merged by the processor when saving. Heavy filters and large brushes usually differ by one tonal level at most on the graphics card.")),
-                None => t("Diese Grafikkarte eignet sich nicht dafür.", "This graphics card is not suitable.").into(),
-            };
-            let mut on = self.set.gpu && name.is_some();
-            if ui.checkbox(&mut on, t("Bild, Filter, Pinsel und 3D-Ansicht auf der Grafikkarte berechnen", "Use the graphics card for images, filters, brushes and the 3D view")).on_hover_text(&tip).on_disabled_hover_text(&tip).changed() {
-                self.set.gpu = on;
-                self.sync_engine();
-                for i in 0..self.docs.len() {
-                    self.docs[i].comp = self.compositor();
-                    self.docs[i].touch_all();
-                }
-            }
-        });
-        self.prefs_system(ui);
-        ui.add_space(4.0);
-        ui.checkbox(&mut self.set.check_updates, t("Automatisch nach Updates suchen", "Check for updates automatically")).on_hover_text(t("Fragt bei GitHub nach der neuesten Version. Installiert wird nur nach deiner Bestätigung.", "Asks GitHub for the latest version. Nothing installs without your confirmation."));
     }
 
     fn palette_ui(&mut self, ui: &mut Ui, q: &mut String, sel: &mut usize) -> End {

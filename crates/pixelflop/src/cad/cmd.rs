@@ -4,7 +4,7 @@ use super::Mode;
 use super::ribbon;
 use super::world::Probe;
 use crate::app::App;
-use crate::commands::{Cmd, keys_text, menu_item};
+use crate::commands::{Cmd, menu_item};
 use crate::icons::{self, Icon};
 use crate::lang::{Lang, lang, t};
 use crate::more::Extra;
@@ -792,7 +792,7 @@ impl App {
                 }
                 crate::custom::line(ui);
                 if !recording() {
-                    ui.label(RichText::new(nav_text()).size(11.5).color(tk().muted));
+                    ui.label(RichText::new(crate::mouse::help(crate::mouse::Place::Model, true)).size(11.5).color(tk().muted));
                 }
             });
         });
@@ -803,9 +803,4 @@ impl App {
             self.cad_run(c);
         }
     }
-}
-/// Kurze Erklärung der Mausbedienung.
-pub fn nav_text() -> String {
-    let key = |m| keys_text(m, Key::A).trim_end_matches('A').trim_end_matches('+').to_string();
-    t("Drehen: linke Maustaste ziehen, in Skizzen mit {}\nVerschieben: rechte Maustaste oder Leertaste + ziehen\nZoomen: Mausrad oder zwei Finger\nAuswahlrahmen: {} + links ziehen", "Orbit: drag the left mouse button, in sketches with {}\nPan: right mouse button or Space + drag\nZoom: mouse wheel or two fingers\nSelection box: {} + left drag").replacen("{}", &key(Modifiers::ALT), 1).replacen("{}", &key(Modifiers::COMMAND), 1)
 }

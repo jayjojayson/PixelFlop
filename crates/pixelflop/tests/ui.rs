@@ -1394,11 +1394,11 @@ fn own_designs_change_colors_font_and_shape() {
     h.state_mut().run(Cmd::Prefs);
     h.run_steps(3);
     shot(&mut h, "einstellungen-allgemein");
-    h.state_mut().open_prefs(3);
+    h.state_mut().open_prefs(pixelflop::prefs::Page::Power);
     h.run_steps(3);
     h.get_by_label("Protokoll gespeicherter Bilder nach dem Schließen behalten");
     shot(&mut h, "einstellungen-speicher");
-    h.state_mut().open_prefs(0);
+    h.state_mut().open_prefs(pixelflop::prefs::Page::General);
     h.run_steps(3);
     h.get_by_label("Design").click();
     h.run_steps(3);
@@ -1498,7 +1498,7 @@ fn assistant_window_and_its_settings() {
     shot(&mut h, "skripte");
     h.state_mut().set.ai.provider = pixelflop::ai::Provider::Claude;
     h.state_mut().set.ai.painter = pixelflop::ai::Provider::OpenRouter;
-    h.state_mut().open_prefs(2);
+    h.state_mut().open_prefs(pixelflop::prefs::Page::Ai);
     h.run_steps(3);
     shot(&mut h, "einstellungen-ki");
     h.state_mut().set.ai.net_port = 20_000 + (std::process::id() % 20_000) as u16;
@@ -2372,10 +2372,10 @@ fn shortcuts_menus_and_toolbar_are_customized() {
     assert_eq!(Cmd::ViaCopy.shortcut(), None);
     h.state_mut().assign("Tool.Brush", Some((Modifiers::NONE, Key::Y)));
     assert_eq!(Tool::Brush.key(), "Y");
-    h.state_mut().cust.tab = 1;
+    h.state_mut().open_prefs(pixelflop::prefs::Page::Menus);
     shot(&mut h, "anpassen-menues");
     h.state_mut().hide_command(Cmd::DupLayer, true);
-    h.state_mut().cust.tab = 2;
+    h.state_mut().open_prefs(pixelflop::prefs::Page::Toolbar);
     shot(&mut h, "anpassen-leiste");
     key(&mut h, Key::Escape, Modifiers::NONE);
     assert!(h.state().dialog.is_none());
@@ -3114,4 +3114,133 @@ fn keyframes_videos_and_sound_share_one_timeline() {
     assert!((pixelflop_core::audio::length(&out).unwrap() - 1.6).abs() < 0.05);
     let _ = std::fs::remove_file(film);
     let _ = std::fs::remove_file(out);
+}
+
+// ---- Steuerung und Einstellungen ----
+
+fn drag_with(h: &mut H, b: PointerButton, at: Pos2, by: Vec2, modifiers: Modifiers) {
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::PointerMoved(at));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: at, button: b, pressed: true, modifiers });
+    h.step();
+    for i in (1..=5).filter(|_| by != Vec2::ZERO) {
+        h.event(Event::PointerMoved(at + by * (i as f32 / 5.0)));
+        h.step();
+    }
+    h.event(Event::PointerButton { pos: at + by, button: b, pressed: false, modifiers });
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+}
+
+#[test]
+fn mouse_buttons_are_assigned_in_the_preferences() {
+    use pixelflop::mouse::{Btn, Grip, Job, Mouse, Place, SHIFT, Tap, Wheel};
+    use pixelflop::prefs::Page;
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Blaue Stunde".into(), None, "Öffnen");
+    settle(&mut h);
+    h.state_mut().open_prefs(Page::Mouse);
+    h.run_steps(3);
+    shot(&mut h, "steuerung");
+    // Umschalt und rechts wird dem Zoomen im Bild zugeordnet.
+    h.get_all_by_label("Zoomen: Maustaste hinzufügen").next().unwrap().click();
+    h.run_steps(3);
+    shot(&mut h, "steuerung-feld");
+    let pad = h.get_by_label("Feld für die neue Maustaste").rect().center();
+    drag_with(&mut h, PointerButton::Secondary, pad, Vec2::ZERO, Modifiers::SHIFT);
+    assert_eq!(h.state().set.mouse.grips(Place::Image, Job::Zoom).collect::<Vec<_>>(), [Grip::new(Btn::Right, SHIFT)]);
+    assert_eq!((h.state().set.mouse.which(), h.state().prefs.grab), (Mouse::PRESETS, None));
+    // Die linke Taste bleibt im Bild den Werkzeugen, Esc bricht nur die Eingabe ab.
+    h.get_all_by_label("Drehen: Maustaste hinzufügen").next().unwrap().click();
+    h.run_steps(3);
+    let pad = h.get_by_label("Feld für die neue Maustaste").rect().center();
+    drag_with(&mut h, PointerButton::Primary, pad, Vec2::ZERO, Modifiers::NONE);
+    assert!(h.state().prefs.grab.is_some() && h.state().set.mouse.grips(Place::Image, Job::Turn).next().is_none());
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().prefs.grab.is_none() && h.state().dialog.is_some());
+    // Die mittlere Taste wechselt vom Verschieben zum Drehen.
+    h.get_all_by_label("Drehen: Maustaste hinzufügen").next().unwrap().click();
+    h.run_steps(3);
+    let pad = h.get_by_label("Feld für die neue Maustaste").rect().center();
+    drag_with(&mut h, PointerButton::Middle, pad, Vec2::ZERO, Modifiers::NONE);
+    h.get_by_label("„Mitte“ gehörte bisher zu „Verschieben“ und ist dort jetzt frei.");
+    shot(&mut h, "steuerung-eigen");
+    h.state_mut().set.mouse.taps[0] = Tap::Full;
+    h.state_mut().set.mouse.wheel[Place::Image as usize] = Wheel::Zoom;
+    h.run_steps(2);
+    h.get_by_label("Fertig").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    // Und so wirkt es auf der Leinwand.
+    let c = h.state().ui.canvas.unwrap().center();
+    let view = |h: &H| h.state().d().unwrap().view.unwrap();
+    let was = view(&h);
+    drag_with(&mut h, PointerButton::Middle, c + vec2(100.0, 0.0), vec2(0.0, 80.0), Modifiers::NONE);
+    assert!(view(&h).angle > 0.3 && view(&h).zoom == was.zoom);
+    drag_with(&mut h, PointerButton::Secondary, c, vec2(80.0, 0.0), Modifiers::SHIFT);
+    let big = view(&h).zoom;
+    assert!(big > was.zoom * 1.5, "{big}");
+    h.event(Event::PointerMoved(c));
+    h.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, 60.0), phase: TouchPhase::Move, modifiers: Modifiers::NONE, source: MouseWheelSource::Wheel });
+    h.run_steps(20);
+    assert!(view(&h).zoom > big * 1.1);
+    drag_with(&mut h, PointerButton::Secondary, c, Vec2::ZERO, Modifiers::NONE);
+    assert_eq!(view(&h).zoom, 1.0);
+
+    // Zurücksetzen fragt nach und stellt alles wieder her.
+    h.state_mut().open_prefs(Page::Mouse);
+    h.run_steps(3);
+    h.get_by_label("Standard dieser Seite wiederherstellen").click();
+    h.run_steps(3);
+    assert_ne!(h.state().set.mouse, Mouse::default());
+    h.get_by_label("Wirklich zurücksetzen?").click();
+    h.run_steps(3);
+    assert_eq!(h.state().set.mouse, Mouse::default());
+    assert_eq!(*pixelflop::mouse::now(), Mouse::default());
+}
+
+#[test]
+fn preferences_have_pages_and_a_search() {
+    use pixelflop::prefs::Page;
+    let mut h = app(Theme::Light);
+    h.state_mut().add_doc(scene(), "Blaue Stunde".into(), None, "Öffnen");
+    h.state_mut().run(Cmd::Prefs);
+    h.run_steps(3);
+    for (i, p) in Page::ALL.into_iter().enumerate() {
+        h.get_by_role_and_label(Role::Button, p.name()).click();
+        h.run_steps(3);
+        assert_eq!(h.state().prefs.page, p);
+        shot(&mut h, &format!("prefs-{i}"));
+    }
+    key(&mut h, Key::F, Modifiers::COMMAND);
+    h.event(Event::Text("zoomt".into()));
+    h.run_steps(3);
+    shot(&mut h, "prefs-suche");
+    h.get_by_label("Steuerung: Zoomtempo").click();
+    h.run_steps(3);
+    assert_eq!(h.state().prefs.page, Page::Mouse);
+    // Ein Abschnitt lässt sich zuklappen.
+    assert!(h.query_by_label("Zoomrichtung umkehren").is_some());
+    let head = h.get_by_label("Rad, Trackpad und Tempo");
+    head.scroll_to_me();
+    h.run_steps(5);
+    shot(&mut h, "prefs-tempo");
+    h.get_by_label("Rad, Trackpad und Tempo").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Zoomrichtung umkehren").is_none());
+    key(&mut h, Key::F, Modifiers::COMMAND);
+    h.event(Event::Text("neue ebene".into()));
+    h.run_steps(3);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!((h.state().prefs.page, h.state().cust.q.is_empty()), (Page::Keys, false));
+    // Auch im kleinsten Fenster passt alles hinein.
+    h.set_size(vec2(600.0, 400.0));
+    h.state_mut().open_prefs(Page::Mouse);
+    h.run_steps(5);
+    shot(&mut h, "prefs-klein");
+    assert!(h.get_by_label("Fertig").rect().max.y < 400.0);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
 }

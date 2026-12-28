@@ -10,6 +10,7 @@ use super::{CadDoc, Mode, Pick, num};
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::lang::{de, msg, t};
+use crate::mouse;
 use crate::theme::{semibold, tk};
 use crate::widgets::{hint, section};
 use eframe::egui::*;
@@ -1241,12 +1242,12 @@ impl App {
         };
         let Mode::Sketch(s) = &mut d.mode else { return };
         let mouse = resp.interact_pointer_pos().or(resp.hover_pos()).filter(|p| !cube.contains(*p));
-        let (alt, more, space, free) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift, i.key_down(Key::Space), i.modifiers.command));
+        let (more, free) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
         let select = s.tool == CadCmd::DrawSelect;
         let picks = !select && s.needs() == 0;
         let label = mouse.filter(|_| select || s.tool == CadCmd::Dim).and_then(|m| s.labels.iter().rev().find(|l| l.1.contains(m)).map(|l| l.0));
         let axes = matches!(s.tool, CadCmd::Dim | CadCmd::Flip) || s.tool.group() == Group::Rule;
-        let live = !moving && !alt && !space;
+        let live = !moving && !mouse::taken(ui.ctx(), mouse::Place::Model);
         // Während eine Form entsteht, gehört der Klick der Form.
         let size = mouse.filter(|_| live && label.is_none() && s.drag.is_none() && (select || s.needs() > 0 && s.pts.is_empty())).and_then(|m| s.size_at(m));
 

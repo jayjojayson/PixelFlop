@@ -9,6 +9,7 @@ use crate::mcp::Out;
 use crate::remote::Res;
 use crate::script;
 use crate::theme::{semibold, tk};
+use crate::prefs::part;
 use crate::widgets::*;
 use eframe::egui::*;
 use pixelflop_core::io::write_atomic;
@@ -262,7 +263,7 @@ impl App {
                         self.help.open = false;
                     }
                     if icon_button(ui, Icon::Settings, 24.0, false, t("Dienst und Modell einstellen", "Set service and model")).clicked() {
-                        self.open_prefs(2);
+                        self.open_prefs(crate::prefs::Page::Ai);
                     }
                     if icon_button(ui, Icon::Trash, 24.0, false, t("Verlauf leeren", "Clear conversation")).clicked() {
                         self.assist_stop();
@@ -470,37 +471,34 @@ impl App {
 
     // ---- Einstellungen ----
 
-    pub fn open_prefs(&mut self, tab: usize) {
-        self.ctx.data_mut(|d| d.insert_temp(Id::unique("prefs-tab"), tab));
-        self.dialog = Some(crate::dialogs::Dialog::Prefs);
-    }
     pub fn prefs_ai(&mut self, ui: &mut Ui) {
-        section(ui, t("Assistent", "Assistant"));
-        crate::dialogs::field(ui, t("Dienst", "Service"), |ui| _ = choice(ui, "ai-who", &mut self.set.ai.provider, &Provider::CHAT.map(|p| (p, p.name())), 220.0));
-        self.conn_ui(ui, self.set.ai.provider, false);
-        ui.add_space(4.0);
-        section(ui, t("Bilder erzeugen", "Generate Images"));
-        crate::dialogs::field(ui, t("Dienst", "Service"), |ui| _ = choice(ui, "ai-paint", &mut self.set.ai.painter, &Provider::PAINT.map(|p| (p, p.name())), 220.0));
-        self.conn_ui(ui, self.set.ai.painter, true);
-        ui.add_space(4.0);
-        section(ui, t("Andere Programme (MCP) und Kommandozeile", "Other Apps (MCP) and Command Line"));
-        let mut on = self.set.ai.live;
-        if ui.checkbox(&mut on, t("MCP-Clients dürfen im offenen Fenster mitarbeiten", "MCP clients may work in the open window")).on_hover_text(t("Nur Programme auf diesem Rechner. Ohne Haken arbeitet der MCP-Server unsichtbar mit eigenen Bildern.", "Only apps on this computer. When off, the MCP server works invisibly with its own images.")).changed() {
-            self.set.ai.live = on;
-            self.sync_live();
-        }
-        self.net_ui(ui);
-        ui.horizontal(|ui| {
-            if ui.button(t("MCP-Eintrag kopieren", "Copy MCP Entry")).on_hover_text(t("Für die Einstellungen des MCP-Clients, etwa LM Studio", "For the settings of the MCP client, such as LM Studio")).clicked() {
-                ui.ctx().copy_text(mcp_entry());
-                self.toast(t("Kopiert. Füge den Eintrag in die Einstellungen des MCP-Clients ein.", "Copied. Paste the entry into the settings of the MCP client."));
+        part(ui, t("Assistent", "Assistant"), |ui| {
+            crate::dialogs::field(ui, t("Dienst", "Service"), |ui| _ = choice(ui, "ai-who", &mut self.set.ai.provider, &Provider::CHAT.map(|p| (p, p.name())), 220.0));
+            self.conn_ui(ui, self.set.ai.provider, false);
+        });
+        part(ui, t("Bilder erzeugen", "Generate Images"), |ui| {
+            crate::dialogs::field(ui, t("Dienst", "Service"), |ui| _ = choice(ui, "ai-paint", &mut self.set.ai.painter, &Provider::PAINT.map(|p| (p, p.name())), 220.0));
+            self.conn_ui(ui, self.set.ai.painter, true);
+        });
+        part(ui, t("Andere Programme (MCP) und Kommandozeile", "Other Apps (MCP) and Command Line"), |ui| {
+            let mut on = self.set.ai.live;
+            if ui.checkbox(&mut on, t("MCP-Clients dürfen im offenen Fenster mitarbeiten", "MCP clients may work in the open window")).on_hover_text(t("Nur Programme auf diesem Rechner. Ohne Haken arbeitet der MCP-Server unsichtbar mit eigenen Bildern.", "Only apps on this computer. When off, the MCP server works invisibly with its own images.")).changed() {
+                self.set.ai.live = on;
+                self.sync_live();
             }
-            if cfg!(unix) && ui.button(t("Kommandozeile einrichten", "Set Up Command Line")).on_hover_text(t("Legt den Befehl „pixelflop“ in ~/.local/bin an", "Adds the command “pixelflop” to ~/.local/bin")).clicked() {
-                match install_cli() {
-                    Ok(m) => self.toast(m),
-                    Err(e) => self.error(e),
+            self.net_ui(ui);
+            ui.horizontal(|ui| {
+                if ui.button(t("MCP-Eintrag kopieren", "Copy MCP Entry")).on_hover_text(t("Für die Einstellungen des MCP-Clients, etwa LM Studio", "For the settings of the MCP client, such as LM Studio")).clicked() {
+                    ui.ctx().copy_text(mcp_entry());
+                    self.toast(t("Kopiert. Füge den Eintrag in die Einstellungen des MCP-Clients ein.", "Copied. Paste the entry into the settings of the MCP client."));
                 }
-            }
+                if cfg!(unix) && ui.button(t("Kommandozeile einrichten", "Set Up Command Line")).on_hover_text(t("Legt den Befehl „pixelflop“ in ~/.local/bin an", "Adds the command “pixelflop” to ~/.local/bin")).clicked() {
+                    match install_cli() {
+                        Ok(m) => self.toast(m),
+                        Err(e) => self.error(e),
+                    }
+                }
+        });
         });
     }
     pub fn net_problem(&self) -> String {

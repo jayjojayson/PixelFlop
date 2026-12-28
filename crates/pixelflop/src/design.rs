@@ -252,21 +252,23 @@ impl App {
             self.ctx.request_repaint();
         }
 
-        ui.add_space(4.0);
-        section(ui, t("Eigene Designs", "My Designs"));
+    }
+    pub fn designs_ui(&mut self, ui: &mut Ui) {
         let id = Id::unique("design-name");
         let (mut use_it, mut drop_it) = (None, None);
-        ui.horizontal_wrapped(|ui| {
-            for (i, d) in self.set.designs.iter().enumerate() {
-                let on = d.theme == self.set.theme && d.look == self.set.look;
-                if ui.selectable_label(on, &d.name).clicked() {
-                    use_it = Some(d.clone());
+        if !self.set.designs.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for (i, d) in self.set.designs.iter().enumerate() {
+                    let on = d.theme == self.set.theme && d.look == self.set.look;
+                    if ui.selectable_label(on, &d.name).clicked() {
+                        use_it = Some(d.clone());
+                    }
+                    if ui.small_button("×").on_hover_text(t("Design löschen", "Delete design")).clicked() {
+                        drop_it = Some(i);
+                    }
                 }
-                if ui.small_button("×").on_hover_text(t("Design löschen", "Delete design")).clicked() {
-                    drop_it = Some(i);
-                }
-            }
-        });
+            });
+        }
         if let Some(i) = drop_it {
             self.set.designs.remove(i);
         }

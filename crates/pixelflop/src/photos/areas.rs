@@ -193,7 +193,7 @@ impl App {
         let over = pos.filter(|p| s.contains_pointer() && clip.contains(*p));
         let l = &mut self.pics.local;
         let mut taken = l.tool.is_some() || paints || l.grab.is_some();
-        if let (None, Some(p), true, true) = (&l.grab, over, pressed, s.is_pointer_button_down_on()) {
+        if let (None, Some(p), true, true) = (&l.grab, over, pressed && !crate::mouse::taken(ui.ctx(), crate::mouse::Place::Photos), s.is_pointer_button_down_on()) {
             let at = round(of(p));
             let grab = |hold, area| Some(Grab { hold, area, start: at, at });
             match l.tool {

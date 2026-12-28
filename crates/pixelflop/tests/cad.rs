@@ -2865,3 +2865,59 @@ fn a_camera_flight_is_made_in_the_render_window() {
     click(&mut h, "Blick zurücksetzen");
     assert!(ask(&mut h).look.is_none() && model(&h).cam == window);
 }
+
+#[test]
+fn mouse_presets_change_the_3d_view() {
+    use pixelflop::mouse::{self, Mouse, Tap};
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let r = h.state().ui.canvas.unwrap();
+    let at = r.center() + vec2(0.0, 150.0);
+    let cam = |h: &H| h.state().m().unwrap().cam;
+    let drag = |h: &mut H, button: PointerButton, a: Pos2, by: Vec2, modifiers: Modifiers| {
+        h.event(Event::ModifiersChanged(modifiers));
+        h.event(Event::PointerMoved(a));
+        h.run_steps(2);
+        h.event(Event::PointerButton { pos: a, button, pressed: true, modifiers });
+        h.step();
+        for i in (1..=6).filter(|_| by != Vec2::ZERO) {
+            h.event(Event::PointerMoved(a + by * (i as f32 / 6.0)));
+            h.step();
+        }
+        h.event(Event::PointerButton { pos: a + by, button, pressed: false, modifiers });
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(3);
+    };
+    let mut m = Mouse::preset(1);
+    m.taps[1] = Tap::Full;
+    h.state_mut().set.mouse = m.clone();
+    mouse::apply(&m);
+    let was = cam(&h);
+    drag(&mut h, PointerButton::Middle, at, vec2(60.0, 0.0), Modifiers::NONE);
+    assert!(cam(&h).yaw != was.yaw && cam(&h).target == was.target);
+    let was = cam(&h);
+    drag(&mut h, PointerButton::Middle, at, vec2(60.0, 0.0), Modifiers::SHIFT);
+    assert!(cam(&h).yaw == was.yaw && cam(&h).target != was.target);
+    let was = cam(&h);
+    drag(&mut h, PointerButton::Middle, at, vec2(0.0, -60.0), Modifiers::COMMAND);
+    assert!(cam(&h).yaw == was.yaw && cam(&h).span < was.span);
+    // Links zieht jetzt ohne Zusatztaste den Auswahlrahmen auf.
+    let was = cam(&h);
+    h.state_mut().mm().unwrap().sel.clear();
+    let k = r.shrink2(vec2(330.0, 90.0));
+    drag(&mut h, PointerButton::Primary, k.min, k.size(), Modifiers::NONE);
+    assert_eq!((cam(&h).yaw, cam(&h).target), (was.yaw, was.target));
+    assert!(!h.state().m().unwrap().sel.is_empty());
+    // Ein Klick mit der mittleren Taste führt zur Grundansicht.
+    drag(&mut h, PointerButton::Middle, at, Vec2::ZERO, Modifiers::NONE);
+    calm(&mut h);
+    assert!((cam(&h).yaw - was.yaw).abs() > 1e-3);
+    // Die Hinweise unten nennen die neue Belegung.
+    assert!(mouse::help(mouse::Place::Model, true).starts_with("Drehen: Mitte oder "), "{}", mouse::help(mouse::Place::Model, true));
+    // Zwei Finger verschieben mit der Trackpad-Vorlage.
+    mouse::apply(&Mouse::preset(4));
+    let was = cam(&h);
+    h.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(30.0, 20.0), phase: TouchPhase::Move, modifiers: Modifiers::NONE, source: MouseWheelSource::Wheel });
+    h.run_steps(20);
+    assert!(cam(&h).span == was.span && cam(&h).target != was.target);
+}

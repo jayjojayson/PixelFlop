@@ -9,6 +9,7 @@ use crate::icons::{self, Icon};
 use crate::lang::{Lang, lang, t};
 use crate::layout::{area_frame, backdrop};
 use crate::more::Extra;
+use crate::mouse;
 use crate::theme::{Theme, semibold, tk};
 use crate::widgets::*;
 use eframe::egui::*;
@@ -660,12 +661,15 @@ impl App {
                     ui.put(Rect::from_center_size(pic.right_top() + vec2(-18.0, 18.0), Vec2::splat(16.0)), Spinner::new().size(16.0).color(k.accent2));
                 }
                 let taken = !many && half != Half::Before && self.area_canvas(ui, &s, q, clip, path);
-                if s.dragged() && !(taken && s.dragged_by(PointerButton::Primary)) {
-                    self.pics.pan += s.drag_delta() / (base.size() * self.pics.zoom);
+                let job = mouse::drag(ui, &s, mouse::Place::Photos, taken, None);
+                let (mut f, mut by) = if s.hovered() { mouse::wheel(ui, mouse::Place::Photos) } else { (1.0, Vec2::ZERO) };
+                match job {
+                    Some(mouse::Job::Pan) => by += s.drag_delta(),
+                    Some(mouse::Job::Zoom) => f *= mouse::pull(s.drag_delta()),
+                    _ => {}
                 }
-                if let Some(at) = s.hover_pos() {
-                    let (wheel, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-                    let f = pinch * (wheel * 0.004).exp();
+                self.pics.pan += by / (base.size() * self.pics.zoom);
+                if let Some(at) = s.hover_pos().or(s.interact_pointer_pos()) {
                     if f != 1.0 {
                         let z = (self.pics.zoom * f).clamp(1.0, 32.0);
                         // Der Punkt unter dem Zeiger bleibt stehen.
@@ -674,7 +678,7 @@ impl App {
                         self.pics.zoom = z;
                     }
                 }
-                if s.double_clicked() && !taken {
+                if s.double_clicked() && !taken || mouse::tapped(&s) == mouse::Tap::Full {
                     let full = self.pics.photo(path).and_then(|p| p.facts.as_ref()).map_or(ts.x, |f| f.w as f32);
                     let z = if self.pics.zoom > 1.01 { 1.0 } else { (full / (base.width() * ppp)).clamp(1.5, 32.0) };
                     self.pics.pan = if z == 1.0 { Vec2::ZERO } else { s.interact_pointer_pos().map_or(Vec2::ZERO, |a| { let d = (a - base.center()) / base.size(); d / z - d }) };
@@ -687,6 +691,7 @@ impl App {
             }
             let l = 0.5 - 0.5 / self.pics.zoom;
             self.pics.pan = self.pics.pan.clamp(Vec2::splat(-l), Vec2::splat(l));
+            self.mouse_taps(&s);
             if s.clicked() && many {
                 self.pics.cur = Some(path.clone());
             }

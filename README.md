@@ -75,6 +75,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Gebäude mit Wänden, Türen und Fenstern, dazu der Grundriss mit Raumflächen
 - Punktwolken und Scans nachbauen, Schnitte durch Netze als Skizze übernehmen, Leiterplatten einlesen, Roboter-Modelle als URDF ausgeben
 - Werkzeugleiste und Menüs mit der Maus nach eigenen Wünschen anordnen
+- Maustasten, Mausrad und Tastenkürzel frei belegen
 - Bilder als Relief oder Vorlage übernehmen, Ansichten in der Bildbearbeitung weiterverwenden
 
 ## Fotos verwalten

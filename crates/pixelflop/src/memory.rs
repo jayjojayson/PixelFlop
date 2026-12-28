@@ -106,7 +106,13 @@ impl App {
 
     pub(crate) fn prefs_memory(&mut self, ui: &mut Ui) {
         let before = self.set.memory.clone();
-        section(ui, t("Speicher", "Memory"));
+        crate::prefs::part(ui, t("Speicher", "Memory"), |ui| self.memory_ui(ui));
+        crate::prefs::part(ui, t("Protokoll", "History"), |ui| self.kept_ui(ui));
+        if self.set.memory != before {
+            self.set.memory.apply();
+        }
+    }
+    fn memory_ui(&mut self, ui: &mut Ui) {
         let total = pixelflop_sys::swap::memory().unwrap_or_default() as f64 / (1u64 << 30) as f64;
         field(ui, t("Für Bilder", "For Images"), |ui| {
             ui.add(DragValue::new(&mut self.set.memory.share).range(10..=90).suffix(" %"));
@@ -128,8 +134,8 @@ impl App {
         let [ram, disk] = swap::used().map(|n| n as f64 / (1 << 20) as f64);
         hint(ui, &format!("{} {ram:.0} MB · {} {disk:.0} MB", t("Belegt:", "In use:"), t("ausgelagert:", "swapped:")));
         hint(ui, t("Reicht der Arbeitsspeicher nicht, liegen weitere Pixel auf der Festplatte. Ein schnelles, internes Laufwerk eignet sich am besten.", "When memory runs out, further pixels are kept on disk. A fast internal drive works best."));
-        ui.add_space(4.0);
-        section(ui, t("Protokoll", "History"));
+    }
+    fn kept_ui(&mut self, ui: &mut Ui) {
         field(ui, t("Länge", "Length"), |ui| {
             if ui.add(DragValue::new(&mut self.set.history_steps).range(5..=1000).suffix(t(" Schritte", " steps"))).changed() {
                 let n = self.set.history_steps;
@@ -157,8 +163,5 @@ impl App {
             }
             hint(ui, &format!("{n} · {:.0} MB", size as f64 / (1 << 20) as f64));
         });
-        if self.set.memory != before {
-            self.set.memory.apply();
-        }
     }
 }

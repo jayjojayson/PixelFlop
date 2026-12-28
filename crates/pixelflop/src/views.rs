@@ -5,6 +5,7 @@ use crate::canvas::Map;
 use crate::doc::View;
 use crate::lang::{de, loc, t};
 use crate::more::Extra;
+use crate::mouse;
 use crate::theme::{semibold, tk};
 use eframe::egui::*;
 use pixelflop_core::color::Vision;
@@ -86,7 +87,7 @@ impl View {
     }
     /// Rad, Trackpad und Zoomgeste.
     pub fn navigate(&mut self, ui: &Ui, rect: Rect, size: [f32; 2]) {
-        let (scroll, zoom, at, alt, touch) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.pointer.hover_pos(), i.modifiers.alt, i.multi_touch()));
+        let (at, touch) = ui.input(|i| (i.pointer.hover_pos(), i.multi_touch()));
         let ppp = ui.pixels_per_point();
         if let Some(m) = touch {
             self.pan(m.translation_delta * ppp);
@@ -95,10 +96,9 @@ impl View {
             return;
         }
         let off = (at.unwrap_or(rect.center()) - rect.center()) * ppp;
+        let (zoom, scroll) = mouse::wheel(ui, mouse::Place::Image);
         if zoom != 1.0 {
             self.zoom_at(self.zoom * zoom, off);
-        } else if alt && scroll.y != 0.0 {
-            self.zoom_at(self.zoom * (scroll.y / 160.0).exp(), off);
         } else if scroll != Vec2::ZERO {
             self.pan(scroll * ppp);
         }
