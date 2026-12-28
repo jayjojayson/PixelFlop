@@ -3,9 +3,10 @@
 set -uo pipefail
 log=$(mktemp)
 fail=0
+# Auf GitHub (dort ist CI gesetzt) gilt das Profil „ci“ aus Cargo.toml, es übersetzt deutlich schneller.
 run() {
   echo "== cargo test $*"
-  cargo test --locked --no-fail-fast "$@" 2>&1 | tee "$log"
+  cargo test ${CI:+--profile ci} --workspace --locked --no-fail-fast "$@" 2>&1 | tee "$log"
   local code=${PIPESTATUS[0]}
   [ "$code" = 0 ] && return
   fail=1
@@ -19,9 +20,10 @@ run() {
     printf '::error title=cargo test %s (Code %s)::%s\n' "$*" "$code" "${why//$'\n'/%0A}"
   fi
 }
-run -p pixelflop-core -p pixelflop-cad -p pixelflop-sys -p pixelflop-update
-run -p pixelflop --lib --bins --test remote --test ai
+# Jeder Aufruf gilt für alle Teile (--workspace): Wechselt die Auswahl, wechseln auch die Merkmale der
+# fremden Pakete, und fast hundert davon würden doppelt übersetzt. Unter Windows kostet das viele Minuten.
+run --lib --bins --test core --test text --test tools --test menu --test remote --test ai
 # Jeder Oberflächentest öffnet ein eigenes Grafikgerät. Nacheinander, denn der Vulkan-Treiber
 # ohne Grafikkarte belegt für jedes alle Kerne und viel Speicher.
-for t in ui cad photos i18n gpu; do run -p pixelflop --test "$t" -- --test-threads=1; done
+for t in ui cad photos i18n gpu; do run --test "$t" -- --test-threads=1; done
 exit "$fail"

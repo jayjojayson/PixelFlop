@@ -40,6 +40,18 @@ opt-level = 3
 [profile.dev.package.pixelflop-core]
 opt-level = 3
 
+# Für die Tests auf GitHub: Dort zählt vor allem die Zeit zum Übersetzen, die Tests laufen damit genauso schnell.
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false
+[profile.ci.package."*"]
+opt-level = 1
+[profile.ci.package.pixelflop-cad]
+opt-level = 1
+[profile.ci.package.pixelflop-core]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
