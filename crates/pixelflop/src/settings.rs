@@ -29,6 +29,8 @@ pub struct Settings {
     pub last_check: u64,
     pub skip_version: String,
     pub recent: Vec<PathBuf>,
+    /// So viele davon zeigt die Startseite; 0 blendet sie aus.
+    pub recent_shown: usize,
     /// Nach einem Update wieder zu öffnende Dateien.
     pub reopen: Vec<PathBuf>,
     pub rulers: bool,
@@ -68,8 +70,8 @@ pub struct Settings {
     pub hidden: std::collections::BTreeSet<String>,
     /// Eigene Gruppen der Werkzeugleiste.
     pub toolbar: Option<Vec<Vec<crate::tools::Tool>>>,
-    /// Farbige Symbole auch in der Leiste selbst.
-    pub tool_colors: bool,
+    /// Farbige Symbole auch in der Leiste selbst. Bis 0.3.5 hieß der Eintrag `tool_colors` und war aus.
+    pub color_tools: bool,
     /// Eigene Anordnung der Werkzeugleiste im 3D-Bereich nach Gruppe.
     pub ribbon: std::collections::BTreeMap<String, crate::cad::ribbon::Strip>,
     pub fg: [u8; 4],
@@ -126,6 +128,7 @@ impl Default for Settings {
             last_check: 0,
             skip_version: String::new(),
             recent: vec![],
+            recent_shown: 5,
             reopen: vec![],
             rulers: true,
             grid: false,
@@ -152,7 +155,7 @@ impl Default for Settings {
             keys: Default::default(),
             hidden: Default::default(),
             toolbar: None,
-            tool_colors: false,
+            color_tools: true,
             ribbon: Default::default(),
             fg: [0, 0, 0, 255],
             bg: [255, 255, 255, 255],
@@ -216,6 +219,7 @@ impl Settings {
         s.sidebar = s.sidebar.clamp(240.0, 520.0);
         s.history_steps = s.history_steps.clamp(5, 1000);
         s.grid_size = s.grid_size.max(2);
+        s.recent_shown = s.recent_shown.min(crate::start::MOST);
         s
     }
     pub fn save(&self) {
@@ -228,7 +232,7 @@ impl Settings {
     pub fn add_recent(&mut self, p: &std::path::Path) {
         self.recent.retain(|r| r != p);
         self.recent.insert(0, p.into());
-        self.recent.truncate(12);
+        self.recent.truncate(crate::start::KEPT);
     }
 }
 

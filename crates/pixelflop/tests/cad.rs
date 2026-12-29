@@ -190,7 +190,7 @@ fn every_command_opens_and_closes() {
     assert!((v - 80.0 * 50.0 * 24.0).abs() < 1e-6);
     use CadCmd::*;
     // `Send` öffnet ein echtes Programm und hat einen eigenen Test mit einem Ersatz dafür.
-    let files = [ImportMesh, ImportCloud, ImportBoard, ExportRobot, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportSketch, ToImage, Send, Link, SheetOut];
+    let files = [ImportMesh, ImportCloud, ImportBoard, ExportRobot, ImportLines, Canvas, Relief, ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportGlb, ExportUsd, ExportSketch, ToImage, Send, Link, SheetOut];
     let around = |h: &mut H, c: CadCmd| {
         h.state_mut().cad_run(c);
         h.run_steps(3);
@@ -1218,9 +1218,10 @@ fn graphics_card_draws_the_same_picture() {
         s.items[0].ghost = ghost;
         s.cap = [1.0, 0.6, 0.2];
         // Textur mit Glanz, danach Zebrastreifen
-        if matches!(n, 5 | 6) {
-            let skin = pixelflop_cad::skin::Skin { grain: if n == 5 { pixelflop_cad::skin::Grain::Wood } else { pixelflop_cad::skin::Grain::Checker }, size: 30.0 };
-            s.items[0].tex = Some((d.tex(&skin, [180, 120, 70]).unwrap(), pixelflop_cad::math::Map::shift([3.0, 0.0, 1.0])));
+        if matches!(n, 1 | 5 | 6 | 8) {
+            use pixelflop_cad::skin::Grain;
+            let skin = pixelflop_cad::skin::Skin { grain: match n { 1 => Grain::Turned, 5 => Grain::Wood, 6 => Grain::Checker, _ => Grain::Sunburst }, size: 30.0 };
+            s.items[0].tex = Some((d.tex(&skin, [180, 120, 70], &s.items[0].solid.bounds()).unwrap(), pixelflop_cad::math::Map::shift([3.0, 0.0, 1.0])));
             s.items[0].gloss = 0.9;
         }
         s.items[0].metal = matches!(n, 1 | 6 | 12);
@@ -1415,7 +1416,7 @@ fn variants_links_and_history() {
         let mut m = pixelflop_cad::model::Design::default();
         m.add("x", serde_json::from_value(boxed([0.0; 3], [w, 10.0, 10.0])).unwrap()).unwrap();
         let solid = m.state().bodies[0].solid.clone();
-        std::fs::write(&part, pixelflop_cad::io::write(&[pixelflop_cad::io::Part { name: "a".into(), solid, color: [9; 3] }], "stl").unwrap()).unwrap();
+        std::fs::write(&part, pixelflop_cad::io::write(&[pixelflop_cad::io::Part { name: "a".into(), solid, color: [9; 3], finish: Default::default() }], "stl").unwrap()).unwrap();
     };
     write(10.0);
     let v = volume(&h);
@@ -1472,6 +1473,18 @@ fn finishes_views_and_probes() {
     d.touch();
     h.state_mut().cad.unfold = Some(0);
     shot(&mut h, "look-wood");
+    if std::env::var_os("PIXELFLOP_SHOTS").is_some() {
+        use pixelflop_cad::skin::{Grain, Skin};
+        for g in [Grain::Turned, Grain::Sunburst, Grain::Pearled, Grain::Striped] {
+            let d = h.state_mut().mm().unwrap();
+            d.design.edit("x", |m| {
+                let l = m.look_mut(b);
+                (l.material, l.skin) = (8, Some(Skin { grain: g, size: g.usual() }));
+            });
+            d.touch();
+            shot(&mut h, &format!("look-{g:?}").to_lowercase());
+        }
+    }
     // Eigenes Bild als Textur
     let mut img = pixelflop_core::buffer::PixelBuf::new(8, 8);
     (0..8).for_each(|i| img.set(i, i, [255, 0, 0, 255]));
@@ -3059,4 +3072,31 @@ fn origin_planes_stay_small_and_easy_to_hit() {
     click(&mut h, [10.0, 10.0, 78.0]);
     let Mode::Sketch(s) = &model(&h).mode else { panic!("Skizze auf Fläche") };
     assert!((s.frame.o[2] - 78.0).abs() < 1e-9);
+}
+/// Holz zeigt auf Längsseiten Maserung, auf Stirnseiten Ringe, in der Ansicht und beim Rendern.
+#[test]
+fn wood_looks_like_wood() {
+    let mut h = scene(serde_json::json!([
+        boxed([0.0; 3], [410.0, 125.0, 78.0]),
+        boxed([0.0, 170.0, 0.0], [60.0, 60.0, 60.0]),
+        {"type": "primitive", "shape": "cylinder", "at": [160, 190, 0], "size": [80, 80, 50], "op": "new"},
+    ]));
+    let ids: Vec<_> = model(&h).design.state().bodies.iter().map(|b| b.id).collect();
+    let d = h.state_mut().mm().unwrap();
+    d.design.edit("x", |m| ids.iter().for_each(|b| m.look_mut(*b).dress(13)));
+    d.touch();
+    h.state_mut().cad_run(CadCmd::Home);
+    calm(&mut h);
+    shot(&mut h, "holz-ansicht");
+    let d = h.state_mut().mm().unwrap();
+    let s = view::scene(d, &d.design.state(), &pixelflop::theme::tk(), false);
+    let cam = d.cam;
+    let parts: Vec<_> = s.items.iter().map(|i| pixelflop_cad::trace::Part { item: i.clone(), finish: pixelflop_cad::skin::Finish { gloss: i.gloss, metal: false, clear: 0.0 } }).collect();
+    let r = pixelflop_cad::trace::render(&parts, &cam, &pixelflop_cad::trace::Shot { w: 900, h: 600, rays: 24, ..Default::default() }, &|_| true).unwrap();
+    if let Ok(dir) = std::env::var("PIXELFLOP_SHOTS") {
+        // Aus der Nähe und auf die Stirnseite.
+        let near = pixelflop_cad::view::Camera { span: cam.span * 0.35, yaw: cam.yaw - 0.9, ..cam };
+        std::fs::write(std::path::Path::new(&dir).join("holz-nah.rgba"), pixelflop_cad::view::render(&s, &near, 900, 600, 2).rgba).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join("holz-rendern.rgba"), &r).unwrap();
+    }
 }

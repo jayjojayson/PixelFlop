@@ -76,7 +76,11 @@ impl App {
                 if busy {
                     ui.disable();
                 }
-                ScrollArea::horizontal().auto_shrink(false).scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                // Rechts fest: der Weg in den 3D-Bereich. Die Optionen rollen davor.
+                let all = ui.available_rect_before_wrap();
+                let left = self.canvas_button(ui, all);
+                let mut ui = ui.new_child(UiBuilder::new().max_rect(all.with_max_x(left)));
+                ScrollArea::horizontal().auto_shrink(false).scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.add_space(10.0);
                         self.options_bar(ui);
@@ -200,6 +204,30 @@ impl App {
             }
         }
         ui.min_rect().min.x
+    }
+
+    /// Knopf „Vorlage für 3D“ am Ende der Optionsleiste; gibt an, wo er links beginnt.
+    fn canvas_button(&mut self, ui: &mut Ui, all: Rect) -> f32 {
+        if self.xf.is_some() || self.warp.is_some() {
+            return all.max.x;
+        }
+        let k = tk();
+        let c = Cmd::X(crate::more::Extra::ToCanvas);
+        let text = (all.width() > 820.0).then(|| ui.painter().layout_no_wrap(t("Vorlage für 3D", "Reference for 3D").into(), semibold(12.0), Color32::PLACEHOLDER));
+        let h = 26.0 * k.density;
+        let w = 32.0 + text.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+        let r = Rect::from_min_size(pos2(all.max.x - w - 10.0, all.center().y - h / 2.0), vec2(w, h));
+        let s = ui.interact(r, ui.scope_id().with("to3d"), Sense::click()).on_hover_text(format!("{}: {}", c.name(), t("legt das Bild als Zeichenvorlage in ein 3D-Modell", "puts the image into a 3D model to draw over")));
+        s.widget_info(|| WidgetInfo::labeled(Role::Button, true, c.name()));
+        ui.painter().rect(r, k.rad(0.8), if s.hovered() { k.soft } else { k.panel3 }, Stroke::new(1.0, k.border), StrokeKind::Inside);
+        icons::paint_color(ui.painter(), Rect::from_center_size(pos2(r.min.x + 16.0, r.center().y), Vec2::splat(18.0)), Icon::CadBox, icons::BLUE, 1.0);
+        if let Some(g) = text {
+            ui.painter().galley_with_override_text_color(pos2(r.min.x + 30.0, r.center().y - g.size().y / 2.0), g, k.text);
+        }
+        if s.clicked() {
+            self.run(c);
+        }
+        r.min.x - 8.0
     }
 
     /// Umschalter zwischen Bildbearbeitung, Fotos und 3D, sobald etwas offen ist.
@@ -343,16 +371,18 @@ impl App {
                     let (r, resp) = ui.allocate_exact_size(vec2(size + 4.0, size), Sense::click());
                     let name = shown.name();
                     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+                    let at = Rect::from_center_size(r.center(), Vec2::splat(size * 0.62 + 2.0));
                     if on && k.gradient {
                         crate::widgets::brand_rect(ui.painter(), r, k.rad(0.75), 0.95);
-                        icons::paint(ui.painter(), r.shrink(size * 0.2), shown.icon(), Color32::WHITE);
-                    } else if self.set.tool_colors {
-                        if on || resp.hovered() {
-                            ui.painter().rect_filled(r, k.rad(0.9), if on { k.soft } else { k.panel3 });
-                        }
-                        icons::paint_color(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(size * 0.62)), shown.icon(), icons::BLUE, 1.0);
+                    } else if on || resp.hovered() {
+                        ui.painter().rect_filled(r, k.rad(0.9), if on { k.soft } else { k.panel3 });
+                    }
+                    if on && k.gradient {
+                        icons::paint(ui.painter(), at, shown.icon(), Color32::WHITE);
+                    } else if self.set.color_tools {
+                        icons::paint_color(ui.painter(), at, shown.icon(), icons::BLUE, if ui.is_enabled() { 1.0 } else { 0.5 });
                     } else {
-                        paint_icon_button(ui, r, &resp, shown.icon(), on);
+                        icons::paint(ui.painter(), at, shown.icon(), if on { k.accent2 } else if resp.hovered() { k.text } else { k.muted });
                     }
                     if g.len() > 1 {
                         let c = r.right_bottom() - vec2(4.0, 4.0);
@@ -383,8 +413,8 @@ impl App {
                             if on || s.hovered() {
                                 ui.painter().rect_filled(r, k.rad(0.6), if on { k.soft } else { k.panel3 });
                             }
-                            let at = Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(18.0));
-                            if self.set.tool_colors {
+                            let at = Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(20.0));
+                            if self.set.color_tools {
                                 icons::paint_color(ui.painter(), at, x.icon(), icons::BLUE, 1.0);
                             } else {
                                 icons::paint(ui.painter(), at, x.icon(), if on { k.accent2 } else { k.text });
@@ -467,8 +497,7 @@ impl App {
                 return;
             }
             let Some(d) = self.d() else {
-                ui.label(small(format!("PixelFlop {}", env!("CARGO_PKG_VERSION"))));
-                return;
+                return self.start_status(ui);
             };
             let (w, h, dpi, z) = (d.doc.width, d.doc.height, d.doc.dpi, d.view.map_or(1.0, |v| v.zoom));
             let c = &d.doc.color;
@@ -535,88 +564,6 @@ impl App {
                 }
             });
         });
-    }
-
-    /// Startbild: Auswahl zwischen Bildbearbeitung und 3D.
-    fn welcome(&mut self, ui: &mut Ui) {
-        let k = tk();
-        let r = ui.available_rect_before_wrap();
-        backdrop(ui.painter(), r);
-        let mut go = None;
-        let h = 470.0 + 26.0 * self.set.recent.len().min(6) as f32;
-        let area = Rect::from_center_size(r.center(), vec2(820.0f32.min(r.width() - 40.0), h.min(r.height())));
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)));
-        let (lr, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
-        icons::logo(ui.painter(), lr);
-        ui.add_space(8.0);
-        wordmark(&mut ui, 28.0);
-        ui.add_space(4.0);
-        ui.label(RichText::new(t("Was möchtest du machen?", "What would you like to do?")).size(14.0).color(k.muted));
-        ui.add_space(18.0);
-        let gap = 16.0;
-        let w = (ui.available_width() - gap * 2.0) / 3.0;
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 190.0), Sense::hover());
-        let cards = [
-            (Icon::Image, t("Bild", "Image"), t("Fotos bearbeiten, malen und gestalten, mit Ebenen, Masken und Filtern", "Edit photos, paint and design with layers, masks and filters"), t("Neues Bild", "New Image"), Cmd::New),
-            (Icon::PhotoCompare, t("Fotos", "Photos"), t("Ordner durchsehen, bewerten, RAW entwickeln und viele Fotos auf einmal ausgeben", "Browse folders, rate, develop RAW and output many photos at once"), t("Fotos verwalten", "Manage Photos"), Cmd::X(crate::more::Extra::Photos)),
-            (Icon::CadBox, t("3D-Modell", "3D Model"), t("Skizze zeichnen, in die Höhe ziehen und als STL für den 3D-Druck sichern", "Draw a sketch, pull it into shape and save it as STL for 3D printing"), t("Neues 3D-Modell", "New 3D Model"), Cmd::X(crate::more::Extra::NewModel)),
-        ];
-        for (i, (icon, title, text, button, c)) in cards.into_iter().enumerate() {
-            let b = Rect::from_min_size(row.min + vec2(i as f32 * (w + gap), 0.0), vec2(w, row.height()));
-            let s = ui.interact(b, ui.scope_id().with(("start", i)), Sense::click());
-            s.widget_info(|| WidgetInfo::labeled(Role::Button, true, button));
-            let hot = s.hovered() || s.has_focus();
-            let p = ui.painter();
-            p.rect(b, k.rad(1.4), if hot { k.panel2 } else { k.panel }, Stroke::new(if hot { 1.6 } else { 1.0 }, if hot { k.accent } else { k.border2 }), StrokeKind::Inside);
-            icons::paint(p, Rect::from_center_size(b.center_top() + vec2(0.0, 40.0), Vec2::splat(40.0)), icon, if hot { k.accent2 } else { k.text });
-            p.text(b.center_top() + vec2(0.0, 79.0), Align2::CENTER_CENTER, title, semibold(16.0), k.text);
-            let mut job = text::LayoutJob::simple(text.into(), FontId::proportional(12.0), k.muted, w - 40.0);
-            job.halign = Align::Center;
-            let g = p.layout_job(job);
-            p.galley(b.center_top() + vec2(0.0, 97.0), g, k.muted);
-            let g = p.layout_no_wrap(button.into(), semibold(12.5), if k.gradient || hot { Color32::WHITE } else { k.accent2 });
-            let q = Rect::from_center_size(b.center_bottom() - vec2(0.0, 28.0), g.size() + vec2(32.0, 14.0));
-            if k.gradient {
-                crate::widgets::brand_rect(p, q, k.rad(0.8), if hot { 1.0 } else { 0.92 });
-            } else {
-                p.rect(q, k.rad(0.8), if hot { k.accent } else { k.soft }, Stroke::new(1.0, k.accent), StrokeKind::Inside);
-            }
-            p.galley(q.center() - g.size() / 2.0, g, k.text);
-            if s.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                go = Some(c);
-            }
-        }
-        ui.add_space(16.0);
-        if ui.add(Button::new(t("Öffnen …", "Open…")).min_size(vec2(140.0, 29.0))).clicked() {
-            go = Some(Cmd::Open);
-        }
-        ui.add_space(8.0);
-        ui.label(RichText::new(t("oder Bilder und 3D-Dateien hierher ziehen", "or drop images and 3D files here")).size(12.0).color(k.muted));
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            let id = Id::unique("welcome-view");
-            let w = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(130.0);
-            ui.add_space((ui.available_width() - w) / 2.0 - ui.spacing().item_spacing.x);
-            let x0 = ui.cursor().min.x;
-            self.view_choice(ui);
-            let used = ui.min_rect().max.x - x0;
-            ui.data_mut(|d| d.insert_temp(id, used));
-        });
-        if !self.set.recent.is_empty() {
-            ui.add_space(16.0);
-            ui.label(RichText::new(t("Zuletzt verwendet", "Recent")).font(semibold(12.5)).color(k.text));
-            ui.add_space(4.0);
-            for (i, p) in self.set.recent.iter().take(6).enumerate() {
-                let n = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let b = ui.add(Button::new(RichText::new(n).color(k.accent2)).frame(false)).on_hover_text(p.display().to_string());
-                if b.clicked() {
-                    go = Some(Cmd::Recent(i));
-                }
-            }
-        }
-        if let Some(c) = go {
-            self.run(c);
-        }
     }
 
     pub fn tool_button(&mut self, ui: &mut Ui, x: Tool) {

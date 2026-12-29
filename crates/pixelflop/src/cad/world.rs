@@ -259,12 +259,15 @@ impl CadDoc {
         out
     }
     /// Textur in der Farbe eines Körpers.
-    pub fn tex(&self, skin: &Skin, color: [u8; 3]) -> Option<Arc<Tex>> {
+    pub fn tex(&self, skin: &Skin, color: [u8; 3], b: &Bounds) -> Option<Arc<Tex>> {
+        if skin.grain.fitted() {
+            return Tex::new(skin, color, &self.design.model, b).map(Arc::new);
+        }
         let key = format!("{skin:?}{color:?}");
         if let Some(t) = self.skins.0.borrow().get(&key) {
             return Some(t.clone());
         }
-        let t = Arc::new(Tex::new(skin, color, &self.design.model)?);
+        let t = Arc::new(Tex::new(skin, color, &self.design.model, b)?);
         let mut l = self.skins.0.borrow_mut();
         // Beim Ziehen an Farbe oder Größe sammelt sich sonst viel an.
         if l.len() > 24 {

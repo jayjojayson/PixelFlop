@@ -196,7 +196,10 @@ extras! {
     MakeImage, false, "Bild erzeugen …", "Generate Image…";
     MakeFill, false, "Auswahl mit Beschreibung füllen …", "Fill Selection from Description…";
     Photos, false, "Fotos verwalten", "Manage Photos";
+    Issues, false, "Fehler melden und Ideen", "Report Issues and Ideas";
     PicsFolder, false, "Fotoordner öffnen …", "Open Photo Folder…";
+    PicsTake, false, "Kamera/Karte übernehmen …", "Import Camera/Card…";
+    PicsTwins, false, "Doppelte Fotos finden", "Find Duplicate Photos";
     PicsReload, false, "Ordner neu einlesen", "Reload Folder";
     PicsGrid, false, "Übersicht der Fotos", "Photo Overview";
     PicsSingle, false, "Einzelbild", "Single Photo";
@@ -263,7 +266,7 @@ impl Extra {
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Connect | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Issues | Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsTake | Extra::PicsTwins | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Connect | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -374,7 +377,8 @@ impl App {
         match x {
             Extra::NewModel => self.cad_new(),
             Extra::Photos => self.photos_on(true),
-            Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsBack | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Output => self.pics_cmd(x),
+            Extra::Issues => self.ctx.open_url(eframe::egui::OpenUrl::new_tab(format!("https://github.com/{}/issues", pixelflop_update::REPO))),
+            Extra::PicsFolder | Extra::PicsTake | Extra::PicsTwins | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsBack | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Output => self.pics_cmd(x),
             Extra::Pane(i) => {
                 if let Some(x) = crate::dock::Pane::ALL.get(i) {
                     self.toggle_pane(*x);

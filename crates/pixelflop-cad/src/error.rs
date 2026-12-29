@@ -36,6 +36,7 @@ macro_rules! errors {
 errors! {
     NoSection = "Die Ebene der Skizze schneidet keinen sichtbaren Körper.", "The sketch plane does not cut any visible body.";
     Empty = "Hier ist nichts, woraus ein Körper entstehen könnte.", "There is nothing here to make a body from.";
+    Squeezed = "Diese GLB-Datei ist gepackt (Draco oder Meshopt) und lässt sich so nicht lesen. Bitte ohne diese Verkleinerung ausgeben.", "This GLB file is compressed (Draco or Meshopt) and cannot be read. Please export it without that compression.";
     NotClosed = "Das Netz ist nicht geschlossen und ergibt keinen Körper.", "The mesh is not closed and does not form a body.";
     OpenSheet = "Das ist eine offene Fläche und kein Volumen. Erst verdicken oder rundum vernähen.", "This is an open surface, not a solid. Thicken it or stitch it closed first.";
     NotOpen = "Dafür braucht es eine offene Fläche.", "This needs an open surface.";

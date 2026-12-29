@@ -1648,6 +1648,9 @@ impl App {
                 } else if let Some(v) = self.d().and_then(|d| d.view) {
                     self.act = Act::Turn(v, pos);
                 }
+            } else if let (Some(v), true) = (view, matches!(self.act, Act::None) && self.beside(pos, map, m)) {
+                self.act = Act::Pan(v, pos);
+                self.ui.aside = Some(pos);
             } else {
                 let f = self.pressure(&ctx);
                 self.press(p, pos, m, map, dbl, f);
@@ -1659,6 +1662,22 @@ impl App {
             return;
         }
         let other_up = matches!(self.act, Act::Pan(..) | Act::Turn(..) | Act::ZoomDrag { .. }) && ctx.input(|i| Btn::ALL[1..].iter().any(|b| i.pointer.button_released(b.egui())));
+        // Ein Klick neben das Bild ohne Bewegung wirkt weiter wie das Werkzeug, etwa zum Aufheben der Auswahl.
+        if let Some(from) = self.ui.aside.filter(|_| matches!(self.act, Act::Pan(..))) {
+            if from.distance(pos) >= 4.0 {
+                self.ui.aside = None;
+            } else if up {
+                self.ui.aside = None;
+                self.act = Act::None;
+                if !self.tool.has_brush() {
+                    self.press(p, pos, m, map, dbl, 1.0);
+                }
+                self.release(p, pos, m, map);
+                return;
+            } else {
+                return;
+            }
+        }
         if up || other_up {
             self.drag(&ctx, p, pos, m, map);
             self.release(p, pos, m, map);
@@ -1674,11 +1693,38 @@ impl App {
         }
     }
 
+    /// Liegt der Punkt so weit neben dem Bild, dass Ziehen die Ansicht verschiebt? Auswahlen, Formen und Striche dürfen
+    /// weiter knapp neben dem Bild beginnen, Werkzeuge mit weiten Wegen wie der Verlauf überall.
+    fn beside(&self, pos: Pos2, map: Map, m: Modifiers) -> bool {
+        use Tool::*;
+        let Some(d) = self.d() else { return false };
+        if m.any() || d.repeat || self.xf.is_some() || self.warp.is_some() || self.text.is_some() || self.crop.is_some() {
+            return false;
+        }
+        let q = map.doc(pos);
+        let away = |v: f32, n: u32| (-v).max(v - n as f32).max(0.0);
+        let far = away(q[0], d.doc.width).hypot(away(q[1], d.doc.height)) * map.s;
+        let edge = match self.tool {
+            Gradient | Pen | PenCurve | PenFree | PathSelect | Crop | PerspCrop | Slice | Artboard | Zoom | Hand | RotateView => return false,
+            Move if self.guide_at(q, map).is_some() => return false,
+            Move | Wand | Eyedropper | Sampler | Note | Count | RedEye | Bucket | EraserMagic | MarqueeRow | MarqueeCol => 0.0,
+            t if t.has_brush() => 48.0 + self.opt.brush(t).size / 2.0 * map.s,
+            _ => 48.0,
+        };
+        far > edge
+    }
+    /// Hilfslinie unter dem Zeiger: waagerecht und Nummer.
+    fn guide_at(&self, p: P, map: Map) -> Option<(bool, usize)> {
+        let d = self.d().filter(|_| self.set.guides)?;
+        let near = |v: &[f32], c: f32| v.iter().position(|g| (g - c).abs() * map.s < 4.0);
+        near(&d.doc.guides_v, p[0]).map(|i| (false, i)).or_else(|| near(&d.doc.guides_h, p[1]).map(|i| (true, i)))
+    }
+
     fn cursor_icon(&self, ctx: &Context, pos: Pos2, map: Map, m: Modifiers, space: bool) {
         use CursorIcon as C;
         let icon = if matches!(self.act, Act::Pan(..)) {
             C::Grabbing
-        } else if space || matches!(self.tool, Tool::Hand | Tool::RotateView) {
+        } else if space || matches!(self.tool, Tool::Hand | Tool::RotateView) || matches!(self.act, Act::None) && self.beside(pos, map, m) {
             C::Grab
         } else if let Some(x) = &self.xf {
             match Self::xf_handle(x, map, pos) {
@@ -1750,14 +1796,10 @@ impl App {
             return;
         }
         // Hilfslinien mit dem Verschieben-Werkzeug greifen.
-        if self.tool == Tool::Move && self.set.guides {
-            if let Some(d) = self.d() {
-                let near = |v: &[f32], c: f32| v.iter().position(|g| (g - c).abs() * map.s < 4.0);
-                let hit = near(&d.doc.guides_v, p[0]).map(|i| (false, i)).or_else(|| near(&d.doc.guides_h, p[1]).map(|i| (true, i)));
-                if let Some((horizontal, i)) = hit {
-                    self.act = Act::Guide { horizontal, i };
-                    return;
-                }
+        if self.tool == Tool::Move {
+            if let Some((horizontal, i)) = self.guide_at(p, map) {
+                self.act = Act::Guide { horizontal, i };
+                return;
             }
         }
         // Strg/Cmd leiht sich das Verschieben-Werkzeug aus.
@@ -2664,7 +2706,8 @@ impl App {
         // Pinselumriss
         let over = self.ui.cursor.is_some() && self.xf.is_none() && self.warp.is_none();
         let alt_pick = m.alt && matches!(self.tool, Tool::Brush | Tool::Pencil | Tool::Mixer);
-        if over && self.tool.has_brush() && !alt_pick && !ctx.input(|i| i.key_down(Key::Space)) {
+        let pans = matches!(self.act, Act::Pan(..)) || matches!(self.act, Act::None) && self.beside(cursor, map, m);
+        if over && !pans && self.tool.has_brush() && !alt_pick && !ctx.input(|i| i.key_down(Key::Space)) {
             let b = self.opt.brush(self.tool);
             let r = b.size / 2.0 * map.s;
             if r >= 2.5 {

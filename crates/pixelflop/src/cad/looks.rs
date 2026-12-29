@@ -406,8 +406,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("Textur", "Texture")).color(tk().muted));
             if choice(ui, "cad-grain", &mut g, &list, 118.0) {
-                let size = skin.as_ref().map_or(40.0, |s| s.size);
-                change(d, t("Textur", "Texture"), &|l| l.skin = g.map(|grain| Skin { grain, size }));
+                let old = skin.as_ref().map(|s| s.size);
+                change(d, t("Textur", "Texture"), &|l| l.skin = g.map(|grain| Skin { grain, size: old.unwrap_or(grain.usual()) }));
             }
             load = icon_button(ui, Icon::Image, 24.0, own.is_some(), t("Eigenes Bild als Textur", "Custom image as texture")).clicked();
         });

@@ -37,6 +37,9 @@ pub enum PicsAsk {
     Paste { list: Vec<PathBuf>, r: Recipe, on: [bool; 5], areas: bool, add: bool },
     Look { name: String, r: Recipe },
     Output(Box<Out>),
+    /// Doppelte Fotos, die in den Papierkorb sollen, und ihre Größe zusammen
+    Trash { list: Vec<PathBuf>, size: u64 },
+    Take(Box<super::stock::TakeAsk>),
 }
 impl PicsAsk {
     pub fn title(&self) -> &'static str {
@@ -46,12 +49,15 @@ impl PicsAsk {
             PicsAsk::Paste { .. } => t("Entwicklung übertragen", "Transfer Develop Settings"),
             PicsAsk::Look { .. } => t("Vorgabe sichern", "Save Preset"),
             PicsAsk::Output(_) => t("Mit Vorgabe ausgeben", "Output with Preset"),
+            PicsAsk::Trash { .. } => t("Doppelte Fotos aufräumen", "Clean Up Duplicates"),
+            PicsAsk::Take(_) => t("Kamera/Karte übernehmen", "Import Camera/Card"),
         }
     }
     pub fn width(&self) -> f32 {
         match self {
             PicsAsk::Output(_) => 700.0,
-            PicsAsk::Rename { .. } => 460.0,
+            PicsAsk::Rename { .. } | PicsAsk::Trash { .. } => 460.0,
+            PicsAsk::Take(_) => 440.0,
             _ => 340.0,
         }
     }
@@ -60,7 +66,7 @@ impl PicsAsk {
 fn number(ui: &mut Ui, v: &mut u32, r: std::ops::RangeInclusive<u32>, unit: &str) {
     ui.add_sized(vec2(90.0, 24.0), DragValue::new(v).range(r).suffix(unit));
 }
-fn pattern_ui(ui: &mut Ui, p: &mut Pattern) {
+pub(super) fn pattern_ui(ui: &mut Ui, p: &mut Pattern) {
     field(ui, t("Name", "Name"), |ui| _ = ui.add(TextEdit::singleline(&mut p.text).desired_width(200.0)));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
@@ -190,6 +196,8 @@ impl App {
                 footer(ui, "OK", !name.trim().is_empty())
             }
             PicsAsk::Output(o) => self.output_ui(ui, o),
+            PicsAsk::Trash { list, size } => self.trash_ui(ui, list, *size),
+            PicsAsk::Take(a) => self.take_ui(ui, a),
         }
     }
     fn output_ui(&mut self, ui: &mut Ui, o: &mut Out) -> End {
@@ -360,6 +368,8 @@ impl App {
 
     pub fn pics_ask_done(&mut self, a: PicsAsk) {
         match a {
+            PicsAsk::Trash { .. } => self.trash_twins(),
+            PicsAsk::Take(a) => self.take_now(&a),
             PicsAsk::Rename { list, pattern } => {
                 let photos: Vec<&Photo> = list.iter().filter_map(|p| self.pics.photo(p)).collect();
                 let plan = shelf::plan(&photos, &pattern);

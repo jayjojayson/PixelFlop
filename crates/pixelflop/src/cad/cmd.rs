@@ -223,7 +223,7 @@ cads! {
     Lighten Calc CadLean "" false "Material sparen" "Save Material" "Eine leichtere Form finden, die dieselbe Last trägt" "Find a lighter shape that carries the same load";
     Link Insert Link "" false "Verknüpfte Datei" "Linked File" "Ein anderes Modell einfügen, das seiner Datei folgt" "Insert another model that follows its file";
     Relink Insert Update "" false "Verknüpfungen aktualisieren" "Update Links" "Verknüpfte Dateien neu einlesen" "Read linked files again";
-    ImportMesh Insert CadMesh "" true "Körper aus Datei" "Bodies from File" "STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ und weitere einlesen" "Read STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ and more";
+    ImportMesh Insert CadMesh "" true "Körper aus Datei" "Bodies from File" "STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, GLB und weitere einlesen" "Read STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, GLB and more";
     ImportCloud Insert CadCloud "" false "Punktwolke oder Scan" "Point Cloud or Scan" "Aus gemessenen Punkten einen Körper nachbauen" "Rebuild a body from measured points";
     ImportBoard Insert CadBoard "" false "Leiterplatte" "Circuit Board" "Platine mit Bauteilen aus KiCad oder IDF einlesen" "Read a board with components from KiCad or IDF";
     ImportLines Insert Curve "" false "SVG oder DXF als Skizze" "SVG or DXF as Sketch" "Linien einer Zeichnung übernehmen" "Take over the lines of a drawing";
@@ -234,6 +234,8 @@ cads! {
     ExportStep Output CadBox "" false "STEP für CAD-Programme" "STEP for CAD Programs" "Mit runden Flächen, Namen und Farben" "With round faces, names and colors";
     ExportObj Output CadMesh "" false "OBJ" "OBJ" "Netz für andere 3D-Programme" "Mesh for other 3D programs";
     ExportPly Output CadMesh "" false "PLY mit Farben" "PLY with Colors" "Netz mit den Farben der Körper" "Mesh with the colors of the bodies";
+    ExportGlb Output CadMesh "" false "GLB für Web und Spiele" "GLB for Web and Games" "Mit Namen, Farben, Glanz und Durchsicht" "With names, colors, gloss and transparency";
+    ExportUsd Output CadMesh "" false "USD für Render-Programme" "USD for Rendering Programs" "Als USDZ auch für die Vorschau auf Telefonen" "As USDZ also for previews on phones";
     ExportRobot Output CadRobot "" false "Roboter-Modell (URDF)" "Robot Model (URDF)" "Bauteile und Gelenke für Simulationen wie ROS und Gazebo" "Components and joints for simulators such as ROS and Gazebo";
     Drawing Output CadSheet "" false "Technische Zeichnung" "Technical Drawing" "Blatt mit Ansichten, Maßen, Schriftfeld und Stückliste" "Sheet with views, dimensions, title block and parts list";
     ExportSketch Output Curve "" false "Skizze als DXF oder SVG" "Sketch as DXF or SVG" "Für Laser, Fräse oder Plotter" "For laser cutters, mills or plotters";
@@ -795,7 +797,7 @@ impl App {
             });
             sub(ui, t("Hilfe", "Help"), |ui| {
                 ui.set_min_width(200.0);
-                for c in [Palette, X(Extra::Connect), CheckUpdate, Website, About] {
+                for c in [Palette, X(Extra::Connect), CheckUpdate, Website, X(Extra::Issues), About] {
                     menu_item(ui, c, c.name(), true, None, &mut go);
                 }
                 crate::custom::line(ui);

@@ -46,6 +46,7 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `area` | Bereiche der Entwicklung: Verlauf, Kreis und Pinselstriche mit eigenen Reglern, unabhängig von der Bildgröße |
 | `photo` / `io::raw` | RAW-Dateien lesen und entwickeln, Objektiv- und Weitwinkelkorrektur |
 | `shelf` / `output` | Fotos: Vorschau, Angaben neben dem Original, Suche, Serien, Umbenennen; Ausgabevorgaben und Wasserzeichen |
+| `twins` / `intake` | Doppelte Fotos aus dem Bildinhalt erkennen; Fotos von einer Karte kopieren und jede Kopie prüfen |
 | `stitch` | Aufnahmen ausrichten und überblenden, Panorama, HDR |
 | `segment` / `scans` | Motiv, Himmel, Schärfe und Haare finden, Fotos auf einem Scan erkennen |
 | `mesh` / `carve` / `calc` | Formgitter und Flächen, inhaltsbasiertes Skalieren, Bild- und Kanalberechnungen |
@@ -143,6 +144,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `house` | Türen und Fenster mit Rahmen, Räume für den Grundriss |
 | `ecad` / `robot` | Leiterplatten aus KiCad und IDF; Roboter-Modell als URDF |
 | `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pf3d` (bis 0.3.4 `.pixelflop3d`); Zeichnen der Ansicht |
+| `web` | GLB lesen und schreiben, USDA und USDZ schreiben |
 
 - Körper sind Netze, jedes Dreieck kennt aber die Form seiner Fläche: Zylinder, Kugel oder eine exakte freie Fläche. STEP bekommt daraus wieder echte Flächen. Rundungen sind so fein geteilt, dass sie glatt gedruckt werden.
 - Körper verrechnet die Bibliothek `manifold-rust`. Ihr Ergebnis ist immer ein geschlossenes Netz.

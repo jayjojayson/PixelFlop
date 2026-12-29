@@ -708,3 +708,164 @@ fn areas_are_drawn_adjusted_and_transferred() {
     shot(&mut h, "bereich-editor");
     assert_eq!(std::fs::read(&src).unwrap(), before, "Original unverändert");
 }
+
+#[test]
+fn duplicates_go_to_the_trash_only_after_asking() {
+    let d = folder("doppel");
+    let far = home().join("doppel-archiv");
+    std::fs::create_dir_all(&far).unwrap();
+    // Eine genaue Kopie im anderen Ordner, eine kleine Fassung im Archiv.
+    std::fs::copy(d.join("DSC_0107.jpg"), far.join("Kopie von 107.jpg")).unwrap();
+    let small = pixelflop_core::transform::resample(&land(5, 1.0, 0.0), 480, 320, pixelflop_core::transform::Resample::Bicubic);
+    std::fs::write(far.join("klein.jpg"), flat::encode(&small, &Default::default(), &flat::ExportOptions { format: flat::Format::Jpeg, quality: 70, ..Default::default() }).unwrap()).unwrap();
+    let count = |d: &Path| pixelflop::photos::pictures(d, true).len();
+    let (n, m) = (count(&d), count(&far));
+    let bin = home().join("papierkorb");
+
+    let mut h = app(Theme::Dark);
+    h.state_mut().pics.bin = Some(bin.clone());
+    h.state_mut().set.photo.folders = vec![d.clone(), far.clone()];
+    h.state_mut().photo_folder(d.clone());
+    settle(&mut h);
+    // Eine Bewertung wandert mit in den Papierkorb, eine Sammlung zeigt danach auf das behaltene Foto.
+    h.state_mut().photo_mark(&[d.join("DSC_0107.jpg")], |s| s.info.rating = 4);
+    settle(&mut h);
+    shot(&mut h, "fotos-spalte");
+    h.state_mut().run(Cmd::X(Extra::PicsTwins));
+    settle(&mut h);
+    settle(&mut h);
+    let t = h.state().pics.twins.as_ref().unwrap();
+    assert!(t.out.is_empty(), "ohne Zutun ist nichts vorgemerkt");
+    let exact: Vec<_> = t.list.iter().filter(|g| g.exact).collect();
+    assert_eq!(exact.len(), 1);
+    assert_eq!(t.items[exact[0].items[0]].path, d.join("DSC_0107.jpg"), "das bewertete bleibt");
+    let has = |a: &str, b: &str| t.list.iter().any(|g| { let v: Vec<String> = g.items.iter().map(|i| pixelflop::files::file_name(&t.items[*i].path)).collect(); v.contains(&a.into()) && v.contains(&b.into()) });
+    assert!(has("DSC_0106.jpg", "klein.jpg") || has("DSC_0109.jpg", "klein.jpg"), "{:?}", t.list);
+    shot(&mut h, "doppel");
+    h.get_by_label("Überzählige vormerken").click();
+    h.run_steps(3);
+    // Kopie und kleine Fassung ja, die Serie nicht.
+    let t = h.state().pics.twins.as_ref().unwrap();
+    let mut out: Vec<String> = t.out.iter().map(|i| pixelflop::files::file_name(&t.items[*i].path)).collect();
+    out.sort();
+    assert_eq!(out, ["Kopie von 107.jpg", "klein.jpg"]);
+    shot(&mut h, "doppel-vorgemerkt");
+    assert_eq!((count(&d), count(&far)), (n, m), "vormerken ändert nichts");
+    // Das letzte Foto einer Gruppe lässt sich nicht auch noch vormerken.
+    h.get_by_label("DSC_0107.jpg").click();
+    h.run_steps(3);
+    let t = h.state().pics.twins.as_ref().unwrap();
+    assert!(!t.out.iter().any(|i| t.items[*i].path == d.join("DSC_0107.jpg")));
+    h.get_by_label("In den Papierkorb …").click();
+    h.run_steps(4);
+    shot(&mut h, "doppel-frage");
+    h.get_by_label("Abbrechen").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none() && (count(&d), count(&far)) == (n, m) && !bin.exists());
+    let gone = h.state().pics.twins.as_ref().unwrap().out.len();
+    h.get_by_label("In den Papierkorb …").click();
+    h.run_steps(4);
+    h.get_by_label("In den Papierkorb").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(count(&d) + count(&far) + gone, n + m);
+    assert_eq!(count(&bin), gone);
+    assert!(d.join("DSC_0107.jpg").exists() && !far.join("Kopie von 107.jpg").exists() && bin.join("Kopie von 107.jpg").exists());
+
+    // Hat sich das behaltene Foto seit der Suche geändert, bleibt das Doppel liegen.
+    std::fs::copy(d.join("DSC_0108.jpg"), far.join("acht.jpg")).unwrap();
+    h.state_mut().run(Cmd::X(Extra::PicsTwins));
+    settle(&mut h);
+    h.state_mut().pics.twins.as_mut().unwrap().suggest();
+    let t = h.state().pics.twins.as_ref().unwrap();
+    let kept = t.list.iter().find(|g| g.exact).map(|g| t.items[g.items[0]].path.clone()).unwrap();
+    std::fs::write(&kept, b"kaputt").unwrap();
+    let all = count(&d) + count(&far);
+    h.state_mut().trash_twins();
+    settle(&mut h);
+    assert!(d.join("DSC_0108.jpg").exists() && far.join("acht.jpg").exists());
+    assert!(count(&d) + count(&far) <= all);
+    // Ohne Treffer.
+    h.state_mut().pics.twins.as_mut().unwrap().list.clear();
+    h.run_steps(3);
+    shot(&mut h, "doppel-keine");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().pics.twins.is_none());
+}
+
+#[test]
+fn photos_come_from_a_card_and_get_a_backup() {
+    let card = home().join("karte/EOS_DIGITAL");
+    for s in ["DCIM/100CANON", "MISC"] {
+        std::fs::create_dir_all(card.join(s)).unwrap();
+    }
+    let dcim = card.join("DCIM/100CANON");
+    for (i, day) in [(1, "2025-08-14T09:12:01"), (2, "2025-08-14T10:30:00"), (3, "2025-08-15T06:00:00")] {
+        write(&dcim, take(&format!("IMG_{i:04}.JPG"), i, day));
+    }
+    std::fs::write(dcim.join("MVI_0004.MP4"), b"film").unwrap();
+    pixelflop_core::intake::set_time(&dcim.join("MVI_0004.MP4"), 1_755_259_200).unwrap();
+    std::fs::write(card.join("MISC/INDEX.JPG"), b"nein").unwrap();
+    let (to, safe) = (home().join("karte/Bilder"), home().join("karte/Sicherung"));
+    for p in [&to, &safe] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let names = |d: &Path| {
+        let mut v: Vec<String> = pixelflop_core::intake::files(d).iter().map(|p| p.strip_prefix(d).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        v.sort();
+        v
+    };
+    let before: Vec<(String, Vec<u8>)> = names(&card).into_iter().map(|n| (n.clone(), std::fs::read(card.join(n)).unwrap())).collect();
+
+    let mut h = app(Theme::Light);
+    fn open(h: &mut H, to: &Path, safe: &Path) {
+        h.state_mut().run(Cmd::X(Extra::PicsTake));
+        for _ in 0..400 {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let Some(Dialog::Ask(Ask::Pics(PicsAsk::Take(a)))) = &mut h.state_mut().dialog else { panic!() };
+            (a.rule.to, a.rule.backup, a.rule.twice) = (Some(to.into()), Some(safe.into()), true);
+            if !a.waiting() {
+                break;
+            }
+        }
+        h.run_steps(3);
+    }
+    h.state_mut().pics.cards = Some(vec![]);
+    h.state_mut().run(Cmd::X(Extra::PicsTake));
+    h.run_steps(3);
+    shot(&mut h, "karte-keine");
+    h.get_by_label("Abbrechen").click();
+    h.run_steps(3);
+    h.state_mut().pics.cards = Some(vec![("EOS_DIGITAL".into(), card.clone())]);
+    open(&mut h, &to, &safe);
+    shot(&mut h, "karte");
+    assert!(names(&to).is_empty());
+    h.get_by_label("Übernehmen").click();
+    h.run_steps(2);
+    settle(&mut h);
+    let want = ["2025/2025-08-14/IMG_0001.JPG", "2025/2025-08-14/IMG_0002.JPG", "2025/2025-08-15/IMG_0003.JPG", "2025/2025-08-15/MVI_0004.MP4"];
+    assert_eq!(names(&to), want);
+    assert_eq!(names(&safe), want);
+    settle(&mut h);
+    assert_eq!(h.state().pics.shown.len(), 3, "die neuen Fotos sind gleich zu sehen");
+    shot(&mut h, "karte-fertig");
+    // Noch einmal: nichts kommt doppelt. Fehlt etwas in der Sicherung, wird es dort ergänzt.
+    std::fs::remove_file(safe.join(want[0])).unwrap();
+    open(&mut h, &to, &safe);
+    h.get_by_label("Übernehmen").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(names(&to), want);
+    assert_eq!(names(&safe), want);
+    // Ein Ziel auf der Karte selbst ist gesperrt.
+    open(&mut h, &card.join("DCIM"), &safe);
+    shot(&mut h, "karte-gesperrt");
+    h.get_by_label("Übernehmen").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_some());
+    for (n, b) in before {
+        assert!(std::fs::read(card.join(&n)).unwrap() == b, "{n} auf der Karte ist unverändert");
+    }
+    assert!(card.join("MISC/INDEX.JPG").exists());
+}

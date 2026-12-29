@@ -1,4 +1,4 @@
-//! Lesen und Schreiben: STL, OBJ und 3MF für den Druck, STEP für andere CAD-Programme, SVG und DXF für Skizzen, dazu das eigene Format.
+//! Lesen und Schreiben: STL, OBJ und 3MF für den Druck, GLB und USD zum Zeigen, STEP für andere CAD-Programme, SVG und DXF für Skizzen, dazu das eigene Format.
 
 use crate::Error;
 use crate::extra::Version;
@@ -7,6 +7,7 @@ use crate::model::{Blob, Kind, Model, State};
 use crate::region::from_lines;
 use crate::refs::{BodyId, PlaneRef};
 use crate::sketch::{Shape, Sketch};
+use crate::skin::Finish;
 use crate::solid::{Face, Solid};
 use pixelflop_core::io::zip;
 use serde::{Deserialize, Serialize};
@@ -17,14 +18,15 @@ use std::sync::Arc;
 /// Endung der Modelle.
 pub const EXT: &str = pixelflop_core::io::OWN_3D[0];
 /// Formate, die Körper aufnehmen.
-pub const OUT: [&str; 5] = ["stl", "3mf", "obj", "ply", "step"];
-pub const IN: [&str; 18] = ["stl", "3mf", "obj", "ply", "off", "step", "stp", "iges", "igs", "brep", "brp", "fcstd", "pcd", "xyz", "pts", "asc", "emn", "kicad_pcb"];
+pub const OUT: [&str; 8] = ["stl", "3mf", "obj", "ply", "step", "glb", "usdz", "usda"];
+pub const IN: [&str; 19] = ["stl", "3mf", "obj", "ply", "off", "glb", "step", "stp", "iges", "igs", "brep", "brp", "fcstd", "pcd", "xyz", "pts", "asc", "emn", "kicad_pcb"];
 
-/// Körper zum Ausgeben: Name, Netz, Farbe.
+/// Körper zum Ausgeben: Name, Netz, Farbe und Oberfläche.
 pub struct Part {
     pub name: String,
     pub solid: Arc<Solid>,
     pub color: [u8; 3],
+    pub finish: Finish,
 }
 
 pub fn write(parts: &[Part], ext: &str) -> Result<Vec<u8>, Error> {
@@ -34,7 +36,7 @@ pub fn write(parts: &[Part], ext: &str) -> Result<Vec<u8>, Error> {
     // Zum Drucken braucht es Volumen; offene Flächen bleiben draußen.
     let full: Vec<Part>;
     let parts = if matches!(ext, "stl" | "stla" | "3mf") && parts.iter().any(|p| p.solid.is_open()) {
-        full = parts.iter().filter(|p| !p.solid.is_open()).map(|p| Part { name: p.name.clone(), solid: p.solid.clone(), color: p.color }).collect();
+        full = parts.iter().filter(|p| !p.solid.is_open()).map(|p| Part { name: p.name.clone(), solid: p.solid.clone(), color: p.color, finish: p.finish }).collect();
         if full.is_empty() {
             return Err(Error::OpenSheet);
         }
@@ -48,6 +50,9 @@ pub fn write(parts: &[Part], ext: &str) -> Result<Vec<u8>, Error> {
         "obj" => Ok(obj(parts).into_bytes()),
         "ply" => Ok(ply(parts)),
         "3mf" => threemf(parts),
+        "glb" => crate::web::glb(parts),
+        "usdz" => crate::web::usdz(parts),
+        "usda" => Ok(crate::web::usda(parts).into_bytes()),
         "step" | "stp" => crate::step::write(parts),
         _ => Err(Error::Format),
     }
@@ -151,6 +156,19 @@ pub fn import(m: &mut Model, data: &[u8], ext: &str) -> Result<bool, Error> {
             return Ok(false);
         }
     }
+    if ext == "glb" {
+        let list = crate::web::read_glb(data, feat)?;
+        let mut fixed = false;
+        for (p, f) in list {
+            fixed |= p.mended;
+            let id = piece(m, p);
+            if let Some(f) = f {
+                let l = m.look_mut(id);
+                (l.gloss, l.metal, l.clear) = (Some(f.gloss), Some(f.metal), Some(f.clear));
+            }
+        }
+        return Ok(fixed);
+    }
     let list = match ext {
         "emn" => return board(m, crate::ecad::idf(data, None)?),
         "kicad_pcb" => return board(m, crate::ecad::kicad(data)?),
@@ -164,18 +182,23 @@ pub fn import(m: &mut Model, data: &[u8], ext: &str) -> Result<bool, Error> {
         }
     };
     let mut fixed = false;
-    for mut p in list {
-        let blob = m.id();
-        p.solid.faces.iter_mut().for_each(|f| f.name.feat = blob + 1);
-        m.blobs.insert(blob, Blob::Mesh(Arc::new(p.solid)));
-        let id = m.push(Kind::Mesh { blob });
-        if !p.name.is_empty() || p.color.is_some() {
-            let l = m.look_mut(BodyId(id, 0));
-            (l.name, l.color) = (p.name, p.color);
-        }
+    for p in list {
         fixed |= p.mended;
+        piece(m, p);
     }
     Ok(fixed)
+}
+/// Legt einen Körper samt Name und Farbe als Schritt an.
+fn piece(m: &mut Model, mut p: crate::step::Piece) -> BodyId {
+    let blob = m.id();
+    p.solid.faces.iter_mut().for_each(|f| f.name.feat = blob + 1);
+    m.blobs.insert(blob, Blob::Mesh(Arc::new(p.solid)));
+    let id = BodyId(m.push(Kind::Mesh { blob }), 0);
+    if !p.name.is_empty() || p.color.is_some() {
+        let l = m.look_mut(id);
+        (l.name, l.color) = (p.name, p.color);
+    }
+    id
 }
 
 /// Legt eine Leiterplatte mit ihren Bauteilen als Schritte in ein Modell.
@@ -207,6 +230,10 @@ pub fn read(data: &[u8], ext: &str, feat: u32) -> Result<(Solid, bool), Error> {
         _ => return Err(Error::Format),
     }
     .ok_or(Error::Damaged)?;
+    closed(v, t, feat)
+}
+/// Körper aus einem Netz, notfalls mit geschlossenen Löchern.
+pub(crate) fn closed(v: Vec<V3>, t: Vec<[u32; 3]>, feat: u32) -> Result<(Solid, bool), Error> {
     match Solid::from_soup(v.clone(), t.clone(), feat) {
         Ok(s) => Ok((s, false)),
         Err(Error::Empty) => Err(Error::Damaged),
@@ -773,7 +800,7 @@ pub fn preview(data: &[u8]) -> Option<Vec<u8>> {
 
 /// Sichtbare oder ausgewählte Körper mit Namen und Farbe.
 pub fn parts(m: &Model, st: &State, only: &[BodyId], name: &dyn Fn(BodyId) -> String, color: &dyn Fn(BodyId) -> [u8; 3]) -> Vec<Part> {
-    st.bodies.iter().filter(|b| if only.is_empty() { !m.look(b.id).is_some_and(|l| l.hidden) } else { only.contains(&b.id) }).map(|b| Part { name: name(b.id), solid: b.solid.clone(), color: color(b.id) }).collect()
+    st.bodies.iter().filter(|b| if only.is_empty() { !m.look(b.id).is_some_and(|l| l.hidden) } else { only.contains(&b.id) }).map(|b| Part { name: name(b.id), solid: b.solid.clone(), color: color(b.id), finish: Finish::of(m.look(b.id)) }).collect()
 }
 
 #[cfg(test)]
@@ -786,7 +813,7 @@ mod tests {
     fn meshes_round_trip() {
         let s = Arc::new(primitive(Prim::Tube, [20.0, 10.0, 7.0], &Frame::XY, 1).unwrap());
         let b = Arc::new(primitive(Prim::Box, [5.0, 5.0, 5.0], &Frame::XY.shifted(30.0), 2).unwrap());
-        let parts = [Part { name: "Rohr & Co".into(), solid: s.clone(), color: [200, 10, 10] }, Part { name: "Würfel".into(), solid: b, color: [1, 2, 3] }];
+        let parts = [Part { name: "Rohr & Co".into(), solid: s.clone(), color: [200, 10, 10], finish: Default::default() }, Part { name: "Würfel".into(), solid: b, color: [1, 2, 3], finish: Default::default() }];
         let want = s.mass().volume + 125.0;
         for e in ["stl", "stla", "obj", "3mf"] {
             let d = write(&parts, e).unwrap();
@@ -827,7 +854,7 @@ mod tests {
         s.add_circle([10.0, 10.0], 4.0);
         let id = d.add("", Kind::Sketch { sketch: s.clone() }).unwrap();
         d.add("", serde_json::from_str(&format!(r#"{{"type":"extrude","sketch":{id}}}"#)).unwrap()).unwrap();
-        let mesh = read(&write(&[Part { name: "a".into(), solid: d.state().bodies[0].solid.clone(), color: [0; 3] }], "stl").unwrap(), "stl", 77).unwrap().0;
+        let mesh = read(&write(&[Part { name: "a".into(), solid: d.state().bodies[0].solid.clone(), color: [0; 3], finish: Default::default() }], "stl").unwrap(), "stl", 77).unwrap().0;
         d.edit("", |m| {
             m.blobs.insert(5, Blob::Mesh(Arc::new(mesh)));
             m.blobs.insert(6, Blob::Image(2, 1, Arc::new(vec![255; 8])));

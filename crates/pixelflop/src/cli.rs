@@ -99,7 +99,7 @@ Angaben für output
 
 Ordner als Quelle meinen alle Bilder darin.
 
-3D-Modelle (pf3d, step, stl, 3mf, obj) lassen sich ebenso umwandeln:
+3D-Modelle (pf3d, step, stl, 3mf, obj, glb) lassen sich ebenso umwandeln:
   pixelflop convert teil.pf3d --to teil.stl
 
 Formate zum Schreiben: ";
@@ -143,7 +143,7 @@ Options for output
 
 Folders as a source mean all images in them.
 
-3D models (pf3d, step, stl, 3mf, obj) can be converted as well:
+3D models (pf3d, step, stl, 3mf, obj, glb) can be converted as well:
   pixelflop convert part.pf3d --to part.stl
 
 Formats for writing: ";

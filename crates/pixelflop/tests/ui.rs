@@ -75,6 +75,55 @@ fn start_page_has_no_menu_until_an_area_is_open() {
         assert!(!h.state().at_start() && h.query_by_label("Datei").is_some());
     }
 }
+/// Zuletzt verwendete Dateien stehen mit Bild, Ordner und Alter da, so viele wie eingestellt.
+#[test]
+fn start_page_shows_recent_files() {
+    let mut h = app(Theme::Dark);
+    let dir = std::env::temp_dir().join(format!("pixelflop-recent-{}", std::process::id())).join("Urlaub 2026");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files: Vec<_> = (0..9u8)
+        .map(|i| {
+            let f = dir.join(format!("Strand mit Leuchtturm {i}.png"));
+            let mut b = PixelBuf::new(300, 200);
+            b.data.chunks_exact_mut(4).enumerate().for_each(|(n, p)| p.copy_from_slice(&[(n % 300 * 255 / 300) as u8, 40 + i * 20, (n / 300) as u8, 255]));
+            std::fs::write(&f, pixelflop_core::io::flat::encode(&b, &Default::default(), &Default::default()).unwrap()).unwrap();
+            f
+        })
+        .collect();
+    files.insert(2, dir.join("Gelöscht.pf3d"));
+    h.state_mut().set.recent = files.clone();
+    let rows = |h: &H| h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Strand") || l.starts_with("Gelöscht"))).count();
+    for _ in 0..200 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(rows(&h), 5);
+    let at = h.get_by_label("Strand mit Leuchtturm 1.png").rect().center();
+    h.hover_at(at);
+    shot(&mut h, "start-5-dark");
+    h.state_mut().set.recent_shown = 10;
+    h.state_mut().run(Cmd::SetTheme(Theme::Light));
+    h.run_steps(4);
+    assert_eq!(rows(&h), 10);
+    h.get_by_label("GitHub");
+    h.get_by_label("Issues");
+    shot(&mut h, "start-10-light");
+    h.remove_cursor();
+    h.set_size(vec2(900.0, 700.0));
+    h.run_steps(4);
+    shot(&mut h, "start-10-small");
+    h.state_mut().set.recent_shown = 0;
+    h.set_size(vec2(1440.0, 900.0));
+    h.run_steps(4);
+    assert_eq!(rows(&h), 0);
+    h.state_mut().set.recent_shown = 5;
+    h.run_steps(4);
+    h.get_by_label("Strand mit Leuchtturm 0.png").click();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(h.state().d().unwrap().path.as_ref(), Some(&files[0]));
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
 fn scr(h: &H, p: [f32; 2]) -> Pos2 {
     let a = h.state();
     let (r, v) = (a.ui.canvas.unwrap(), a.d().unwrap().view.unwrap());
@@ -188,7 +237,7 @@ fn dialogs_open_and_close() {
     blank(&mut h, 200, 150);
     h.state_mut().run(Cmd::SelAll);
     for c in Cmd::all() {
-        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(Extra::PicsFolder | Extra::Photos | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsReload | Extra::PicsShow | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::PicsEdit | Extra::SaveCopy | Extra::ExportLayer | Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartReplace | Extra::SmartRelink | Extra::SmartExport | Extra::FramePlace | Extra::OpenSmart | Extra::LoadPresets)) {
+        if matches!(c, Cmd::Open | Cmd::Place | Cmd::Save | Cmd::SaveAs | Cmd::SaveLayered(_) | Cmd::Quit | Cmd::Close | Cmd::CloseAll | Cmd::CheckUpdate | Cmd::Website | Cmd::X(Extra::Issues) | Cmd::Fullscreen | Cmd::Language(_) | Cmd::X(Extra::PicsFolder | Extra::Photos | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsReload | Extra::PicsTake | Extra::PicsTwins | Extra::PicsShow | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::PicsEdit | Extra::SaveCopy | Extra::ExportLayer | Extra::PlaceLinked | Extra::LoadStack | Extra::Package | Extra::SmartReplace | Extra::SmartRelink | Extra::SmartExport | Extra::FramePlace | Extra::OpenSmart | Extra::LoadPresets)) {
             continue;
         }
         h.state_mut().run(c);
@@ -3292,7 +3341,7 @@ fn menu_settings_follow_the_real_menus() {
         h.run_steps(4);
         shot(&mut h, &format!("einstellungen-leiste-{n}"));
     }
-    h.state_mut().set.tool_colors = true;
+    assert!(h.state().set.color_tools);
     h.state_mut().dialog = None;
     h.run_steps(3);
     shot(&mut h, "leiste-farbig");
@@ -3371,4 +3420,80 @@ fn connecting_an_ai_app_is_explained() {
     h.state_mut().help.guide = true;
     h.run_steps(8);
     shot(&mut h, "ki-app-verbinden-datei");
+}
+
+/// Ziehen neben dem Bild verschiebt die Ansicht, ein Klick dort wirkt weiter wie das Werkzeug.
+#[test]
+fn dragging_beside_the_image_pans() {
+    use pixelflop::tools::Tool;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    let pan = |h: &H| h.state().d().unwrap().view.unwrap().center;
+    let with = |h: &mut H, tool: Tool, at: [f32; 2], by: Vec2| {
+        h.state_mut().set_tool(tool);
+        h.state_mut().zoom_to(1.0, None);
+        h.state_mut().dm().unwrap().view.as_mut().unwrap().center = [150.0, 100.0];
+        h.run_steps(2);
+        let (old, n) = (pan(h), steps(h));
+        let at = scr(h, at);
+        drag_with(h, PointerButton::Primary, at, by, Modifiers::NONE);
+        h.run_steps(2);
+        (pan(h) != old, steps(h) - n)
+    };
+    let by = vec2(60.0, 40.0);
+    for tool in [Tool::Move, Tool::Brush, Tool::MarqueeRect, Tool::Lasso, Tool::Eyedropper, Tool::ShapeRect, Tool::Hand] {
+        assert_eq!(with(&mut h, tool, [-150.0, 100.0], by), (true, 0), "{tool:?}");
+    }
+    shot(&mut h, "neben-dem-bild");
+    // Knapp neben dem Bild und beim Verlauf bleibt alles beim Alten.
+    assert_eq!(with(&mut h, Tool::MarqueeRect, [-10.0, -10.0], by), (false, 1));
+    assert!(h.state().d().unwrap().doc.selection.is_some());
+    // Ein Klick daneben hebt die Auswahl auf, ohne die Ansicht zu bewegen.
+    assert_eq!(with(&mut h, Tool::MarqueeRect, [-150.0, 100.0], Vec2::ZERO), (false, 1));
+    assert!(h.state().d().unwrap().doc.selection.is_none());
+    assert_eq!(with(&mut h, Tool::Brush, [-150.0, 100.0], Vec2::ZERO), (false, 0));
+    assert_eq!(with(&mut h, Tool::Gradient, [-150.0, 100.0], vec2(200.0, 0.0)), (false, 1));
+    assert_eq!(with(&mut h, Tool::Brush, [-10.0, 100.0], by), (false, 1));
+}
+/// In einem niedrigen Fenster lassen sich auch die letzten Einträge langer Menüs erreichen.
+#[test]
+fn long_menus_scroll_in_small_windows() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().set.window_menu = true;
+    blank(&mut h, 300, 200);
+    h.set_size(vec2(1000.0, 420.0));
+    h.run_steps(4);
+    for (menu, last) in [("Datei", "PixelFlop beenden"), ("Bild", ""), ("Ebene", "")] {
+        h.get_by_label(menu).click();
+        h.run_steps(4);
+        shot(&mut h, &format!("menue-klein-{menu}"));
+        if !last.is_empty() {
+            h.event(Event::PointerMoved(pos2(240.0, 250.0)));
+            h.run_steps(2);
+            for _ in 0..12 {
+                h.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, -120.0), modifiers: Modifiers::NONE, phase: TouchPhase::Move, source: MouseWheelSource::Wheel });
+                h.run_steps(3);
+            }
+            h.run_steps(20);
+            let r = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with(last))).next().unwrap().rect();
+            assert!(r.max.y <= 420.0, "{r:?}");
+            shot(&mut h, "menue-klein-unten");
+        }
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+    }
+    h.set_size(vec2(1440.0, 900.0));
+    h.run_steps(4);
+    h.get_by_label("Datei").click();
+    h.run_steps(4);
+    h.get_by_label_contains("Weitere Exporte").hover();
+    h.run_steps(20);
+    shot(&mut h, "menue-datei");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    // Der Knopf in der Optionsleiste führt in den 3D-Bereich.
+    h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Als Vorlage im 3D-Bereich").next().unwrap().click();
+    h.run_steps(10);
+    assert!(h.state().m().is_some());
+    shot(&mut h, "vorlage-3d");
 }

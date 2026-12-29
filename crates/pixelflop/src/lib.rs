@@ -49,6 +49,7 @@ pub mod serial;
 pub mod settings;
 pub mod simple;
 pub mod smart;
+pub mod start;
 pub mod system;
 pub mod theme;
 pub mod timeline;

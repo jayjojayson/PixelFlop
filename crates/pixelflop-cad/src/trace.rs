@@ -424,7 +424,7 @@ impl Stage<'_> {
             (Some(c), _) => c,
             (None, Some((t, back))) => {
                 let w = add(p.map(f64::from), self.tree.mid);
-                linear(t.color(back.at(w), back.dir(n.map(f64::from))))
+                linear(t.color(back.at(w), back.dir(n.map(f64::from)), 0.0))
             }
             _ => linear(part.item.color),
         };

@@ -1336,43 +1336,49 @@ impl App {
                 menu_item(ui, Open, Open.name(), has, None, &mut go);
                 ui.add_enabled_ui(!self.set.recent.is_empty(), |ui| sub(ui, t("Zuletzt verwendet", "Open Recent"), |ui| recent(ui, self, &mut go)));
                 let mut item = |ui: &mut Ui, c: Cmd| menu_item(ui, c, c.name(), has, None, &mut go);
-                item(ui, Place);
-                item(ui, X(Extra::PlaceLinked));
-                item(ui, X(Extra::OpenSmart));
-                item(ui, X(Extra::LoadStack));
-                crate::custom::line(ui);
-                let layered = Layered::ALL.map(SaveLayered);
-                for c in [Save, SaveAs, X(Extra::SaveCopy), X(Extra::Revert), Export, X(Extra::ExportLayer), X(Extra::PdfOut), X(Extra::ExportAnim), X(Extra::ExportFilm), X(Extra::ExportSets)] {
-                    item(ui, c);
-                }
-                item(ui, X(Extra::Package));
-                ui.add_enabled_ui(has, |ui| {
-                    sub(ui, t("Kopie mit Ebenen speichern", "Save Layered Copy"), |ui| {
-                        for l in layered {
-                            item(ui, l);
-                        }
-                    });
+                sub(ui, t("Bilder einfügen", "Insert Images"), |ui| {
+                    for c in [Place, X(Extra::PlaceLinked), X(Extra::OpenSmart), X(Extra::LoadStack)] {
+                        item(ui, c);
+                    }
                 });
                 crate::custom::line(ui);
-                for c in [X(Extra::ToRelief), X(Extra::ToCanvas)] {
+                for c in [Save, SaveAs, X(Extra::SaveCopy), X(Extra::Revert)] {
                     item(ui, c);
                 }
                 crate::custom::line(ui);
-                item(ui, X(Extra::FileInfo));
+                item(ui, Export);
+                ui.add_enabled_ui(has, |ui| {
+                    sub(ui, t("Weitere Exporte", "More Exports"), |ui| {
+                        for c in [X(Extra::ExportLayer), X(Extra::PdfOut), X(Extra::ExportAnim), X(Extra::ExportFilm), X(Extra::ExportSets)] {
+                            item(ui, c);
+                        }
+                        crate::custom::line(ui);
+                        for l in Layered::ALL {
+                            item(ui, SaveLayered(l));
+                        }
+                        item(ui, X(Extra::Package));
+                    });
+                });
                 item(ui, Print);
                 crate::custom::line(ui);
-                for c in [Record, PlayAction, X(Extra::Condition), X(Extra::Droplet)] {
+                for c in [X(Extra::ToCanvas), X(Extra::ToRelief)] {
                     item(ui, c);
                 }
+                crate::custom::line(ui);
                 sub(ui, t("Viele Bilder", "Many Images"), |ui| {
                     for c in [X(Extra::Output), Batch, X(Extra::Processor), X(Extra::ContactSheet), X(Extra::Panorama), X(Extra::Hdr)] {
                         item(ui, c);
                     }
                 });
-                for c in [X(Extra::Scripts), X(Extra::Assistant)] {
-                    item(ui, c);
-                }
+                sub(ui, t("Automatisieren", "Automate"), |ui| {
+                    for c in [Record, PlayAction, X(Extra::Condition), X(Extra::Droplet), X(Extra::Scripts)] {
+                        item(ui, c);
+                    }
+                });
                 sub(ui, t("Erweiterungen", "Extensions"), |ui| self.ext_menu(ui, &mut from_ext));
+                item(ui, X(Extra::Assistant));
+                crate::custom::line(ui);
+                item(ui, X(Extra::FileInfo));
                 crate::custom::line(ui);
                 for c in [Close, X(Extra::CloseOthers), CloseAll] {
                     item(ui, c);
@@ -1627,7 +1633,7 @@ impl App {
                 wide(ui);
                 items!(ui, Palette, Shortcuts, X(Extra::Connect));
                 crate::custom::line(ui);
-                items!(ui, CheckUpdate, Website, About);
+                items!(ui, CheckUpdate, Website, X(Extra::Issues), About);
             });
         });
         if let Some(c) = go.or(own_go).or(from_ext) {

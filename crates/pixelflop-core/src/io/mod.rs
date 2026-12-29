@@ -3,6 +3,7 @@
 pub mod avi;
 pub mod book;
 pub mod exr;
+pub mod fits;
 pub mod flat;
 mod fx;
 pub mod heif;
@@ -146,7 +147,7 @@ const MODEL: &[u8] = b"application/x-pixelflop-3d";
 
 pub const OPEN_EXT: &[&str] = &[
     OWN, OWN_OLD, "psd", "psb", "ora", "kra", "xcf", "pdn", "png", "jpg", "jpeg", "jfif", "webp", "tif", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "pbm", "pgm",
-    "ppm", "heic", "heif", "hif", "avif", "hdr", "exr", "dds", "ff", "svg", "pdf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef", "srw", "raw", "rwl", "3fr", "fff", "iiq", "erf",
+    "ppm", "heic", "heif", "hif", "avif", "hdr", "exr", "dds", "ff", "fits", "fit", "fts", "svg", "pdf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef", "srw", "raw", "rwl", "3fr", "fff", "iiq", "erf",
     "mef", "mos", "mrw", "dcr", "dcs", "kdc", "x3f", "ari", "crm",
 ];
 
@@ -223,6 +224,9 @@ pub fn open_bytes(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
     }
     if data.starts_with(pdn::MAGIC) {
         return pdn::decode(data);
+    }
+    if data.starts_with(fits::MAGIC) {
+        return fits::decode(data, name);
     }
     if data.starts_with(b"%PDF") {
         let b = pdfin::Book::open(data)?;

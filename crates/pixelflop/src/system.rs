@@ -50,6 +50,31 @@ pub fn pause() -> Paused {
 pub fn resume(p: Paused) {
     REC.set(p.0);
 }
+/// Menü, das in niedrigen Fenstern rollt, statt unten abgeschnitten zu werden.
+pub fn tall(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
+    tall_from(ui, 0.0, f);
+}
+fn tall_from(ui: &mut Ui, top: f32, f: impl FnOnce(&mut Ui)) {
+    let high = (ui.ctx().content_rect().bottom() - top - 28.0).max(80.0);
+    let id = ui.scope_id().with("tall");
+    let old = ui.data(|d| d.get_temp::<Vec2>(id)).unwrap_or_default();
+    let size = if old.y > high {
+        // Der Balken bleibt sichtbar, sonst sieht niemand, dass es weitergeht.
+        let s = &mut ui.spacing_mut().scroll;
+        (s.dormant_handle_opacity, s.floating_allocated_width) = (0.6, 8.0);
+        let r = ScrollArea::vertical().max_height(high).min_scrolled_height(high).scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+            ui.set_width(old.x);
+            f(ui);
+        });
+        vec2(old.x, r.content_size.y)
+    } else {
+        f(ui);
+        ui.min_size()
+    };
+    if size != old {
+        ui.data_mut(|d| d.insert_temp(id, size));
+    }
+}
 /// Untermenü, gezeichnet oder mitgeschrieben.
 pub fn sub(ui: &mut Ui, name: impl Into<String>, f: impl FnOnce(&mut Ui)) {
     let name = name.into();
@@ -57,7 +82,9 @@ pub fn sub(ui: &mut Ui, name: impl Into<String>, f: impl FnOnce(&mut Ui)) {
         return;
     }
     if !recording() {
-        ui.menu_button(name, f);
+        // Menüs aus der Leiste reichen bis zum unteren Rand, Untermenüs dürfen auch nach oben ausweichen.
+        let top = if containers::menu::is_in_menu(ui) { 0.0 } else { ui.max_rect().bottom() };
+        ui.menu_button(name, |ui| tall_from(ui, top, f));
         return;
     }
     REC.with_borrow_mut(|r| r.iter_mut().for_each(|r| r.stack.push(vec![])));

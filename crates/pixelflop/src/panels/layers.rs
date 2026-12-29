@@ -592,7 +592,7 @@ impl App {
             let merge = self.label(Cmd::Merge);
             let merge_many = self.d().is_some_and(|d| d.doc.selected.len() > 1);
             let simple = self.set.simple;
-            resp.context_menu(|ui| {
+            resp.context_menu(|ui| crate::system::tall(ui, |ui| {
                 let mut item = |ui: &mut Ui, c: Cmd| {
                     let k = c.shortcut_text();
                     let n = if c == Cmd::Merge { merge.clone() } else { c.name() };
@@ -676,7 +676,7 @@ impl App {
                         }
                     }
                 });
-            });
+            }));
         }
         // Klick in die Leere hebt nichts auf, nimmt aber dem Umbenennen den Fokus.
         if let Some(dg) = dragging {

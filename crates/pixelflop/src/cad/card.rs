@@ -51,6 +51,15 @@ fn levels(t: &Tex, back: &Map, mid: V3) -> Vec<[u8; 4]> {
     let o = back.at(mid);
     let mut v = vec![(t.w as u32).to_ne_bytes(), (t.h as u32).to_ne_bytes(), [0; 4], (t.size as f32).to_ne_bytes()];
     v.extend(back.c.iter().flatten().chain(&o).map(|x| (*x as f32).to_ne_bytes()));
+    // Gerechnete Muster haben statt eines Bildes nur Art, Richtung, Farbe und Mitte.
+    if let Some(t) = &t.wood {
+        (v[1], v[2]) = ((t.along as u32 + 4 * t.trace as u32).to_ne_bytes(), [t.base[0], t.base[1], t.base[2], 255]);
+        v[3] = (t.scale as f32).to_ne_bytes();
+        for i in 0..3 {
+            v[13 + i] = ((o[i] - t.mid[i]) as f32).to_ne_bytes();
+        }
+        return v;
+    }
     let (mut w, mut h, mut px, mut n) = (t.w, t.h, t.px.to_vec(), 0u32);
     loop {
         v.extend(&px);

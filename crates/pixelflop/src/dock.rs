@@ -366,7 +366,7 @@ impl App {
                 self.docks.drag = Some(pane);
             }
             if !simple {
-                s.context_menu(|ui| self.tab_menu(ui, place, pane));
+                s.context_menu(|ui| crate::system::tall(ui, |ui| self.tab_menu(ui, place, pane)));
             }
         }
         if !rest.is_empty() {

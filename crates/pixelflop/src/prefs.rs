@@ -34,7 +34,7 @@ impl Page {
             Page::Mouse => t("Steuerung", "Controls"),
             Page::Keys => t("Tastenkürzel", "Keyboard Shortcuts"),
             Page::Power => t("Speicher und Grafik", "Memory and Graphics"),
-            Page::Ai => t("KI", "AI"),
+            Page::Ai => t("KI Assistent", "AI Assistant"),
         }
     }
     fn icon(self) -> Icon {
@@ -61,10 +61,10 @@ impl Page {
     /// Namen der Einstellungen für die Suche.
     fn finds(self) -> Vec<&'static str> {
         match self {
-            Page::General => vec![t("Anzeige", "View Mode"), t("Sprache", "Language"), t("Größe", "Scale"), t("Rasterweite", "Grid size"), t("Sicherung", "Backup"), t("Automatisch nach Updates suchen", "Check for updates automatically")],
+            Page::General => vec![t("Anzeige", "View Mode"), t("Sprache", "Language"), t("Größe", "Scale"), t("Startseite", "Start Page"), t("Zuletzt verwendet", "Recent"), t("Rasterweite", "Grid size"), t("Sicherung", "Backup"), t("Automatisch nach Updates suchen", "Check for updates automatically")],
             Page::Design => vec![t("Theme", "Theme"), t("Hell und dunkel wie im System", "Light and dark like the system"), t("Akzentfarbe", "Accent color"), t("Kontrast", "Contrast"), t("Schriftart", "Font"), t("Schriftgröße", "Font size"), t("Ecken", "Corners"), t("Abstände", "Spacing"), t("Trennlinien", "Dividers"), t("Bewegungen verringern", "Reduce motion"), t("Eigene Designs", "My Designs")],
             Page::Menus if pixelflop_sys::MATCHES_COLORS => vec![t("Menüs auch im Fenster zeigen", "Show menus in the window as well")],
-            Page::Toolbar => vec![t("Farbige Symbole auch in der Werkzeugleiste", "Colored icons in the toolbar as well")],
+            Page::Toolbar => vec![t("Farbige Symbole auch in Werkzeugleiste Bildeditor", "Colored icons in the image editor toolbar as well")],
             Page::Menus | Page::Keys => vec![],
             Page::Mouse => {
                 let mut v = vec![t("Vorlage", "Preset"), t("Mausrad", "Mouse wheel"), t("Zoomrichtung umkehren", "Reverse zoom direction"), t("Zoomtempo", "Zoom speed"), t("Drehtempo", "Rotation speed"), t("Ansicht mit zwei Fingern drehen", "Rotate the view with two fingers"), t("Einfacher Klick", "Single Click")];
@@ -302,7 +302,7 @@ impl App {
         let s = &mut self.set;
         match page {
             Page::General => {
-                (s.ui_scale, s.grid_size, s.autosave_minutes, s.check_updates) = (d.ui_scale, d.grid_size, d.autosave_minutes, d.check_updates);
+                (s.ui_scale, s.grid_size, s.autosave_minutes, s.check_updates, s.recent_shown) = (d.ui_scale, d.grid_size, d.autosave_minutes, d.check_updates, d.recent_shown);
                 self.ctx.set_zoom_factor(d.ui_scale);
             }
             Page::Design => {
@@ -314,7 +314,7 @@ impl App {
                 s.window_menu = d.window_menu;
             }
             Page::Toolbar => {
-                s.tool_colors = d.tool_colors;
+                s.color_tools = d.color_tools;
                 self.set_toolbar(None);
             }
             Page::Mouse => (s.mouse, s.turn_gesture) = (d.mouse, d.turn_gesture),
@@ -357,6 +357,14 @@ impl App {
                     self.set.ui_scale = z as f32 / 100.0;
                     ui.ctx().set_zoom_factor(self.set.ui_scale);
                 }
+            });
+        });
+        part(ui, t("Startseite", "Start Page"), |ui| {
+            field(ui, t("Zuletzt verwendet", "Recent"), |ui| {
+                let n = |i: usize| format!("{i} {}", t("Dateien", "files"));
+                let v: Vec<(usize, String)> = [0, 3, 5, 8, 10].map(|i| (i, if i == 0 { t("Nicht zeigen", "Hidden").into() } else { n(i) })).into();
+                let v: Vec<(usize, &str)> = v.iter().map(|v| (v.0, v.1.as_str())).collect();
+                choice(ui, "recent", &mut self.set.recent_shown, &v, 120.0);
             });
         });
         part(ui, t("Arbeit und Sicherheit", "Work and Safety"), |ui| {

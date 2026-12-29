@@ -812,7 +812,7 @@ mod tests {
     fn round(name: &str, s: Solid, tol: f64) -> Solid {
         let v = s.mass().volume;
         let k = kinds(&s);
-        let d = super::super::write(&[Part { name: "Teil Ä 'x'".into(), solid: Arc::new(s), color: [255, 128, 0] }]).unwrap();
+        let d = super::super::write(&[Part { name: "Teil Ä 'x'".into(), solid: Arc::new(s), color: [255, 128, 0], finish: Default::default() }]).unwrap();
         if let Ok(p) = std::env::var("PIXELFLOP_STEP") {
             std::fs::write(format!("{p}/{name}.step"), &d).unwrap();
         }
@@ -874,7 +874,7 @@ mod tests {
         for (name, s, n) in [("Rohrwand", pipe, 1), ("Tuch", soft, 4)] {
             let (a, k) = (s.mass().area, s.faces.len());
             assert!(s.is_open() && k == n);
-            let d = super::super::write(&[Part { name: name.into(), solid: Arc::new(s), color: [9; 3] }]).unwrap();
+            let d = super::super::write(&[Part { name: name.into(), solid: Arc::new(s), color: [9; 3], finish: Default::default() }]).unwrap();
             if let Ok(p) = std::env::var("PIXELFLOP_STEP") {
                 std::fs::write(format!("{p}/{name}.step"), &d).unwrap();
             }
@@ -924,7 +924,7 @@ mod tests {
     /// Von Hand geschrieben: Zoll, Grad, Baugruppe mit zwei Exemplaren und eine Fläche aus Kontrollpunkten.
     #[test]
     fn assemblies_units_and_splines() {
-        let part = super::super::write(&[Part { name: "Klotz".into(), solid: Arc::new(primitive(Prim::Box, [1.0, 1.0, 1.0], &Frame::XY, 1).unwrap()), color: [0; 3] }]).unwrap();
+        let part = super::super::write(&[Part { name: "Klotz".into(), solid: Arc::new(primitive(Prim::Box, [1.0, 1.0, 1.0], &Frame::XY, 1).unwrap()), color: [0; 3], finish: Default::default() }]).unwrap();
         let t = String::from_utf8(part).unwrap();
         let mm = t.lines().find(|l| l.contains("LENGTH_UNIT() NAMED")).unwrap();
         let id = mm.split('=').next().unwrap();

@@ -1648,7 +1648,7 @@ fn view_choice(ui: &mut Ui, v: &mut usize) -> bool {
     });
     b != *v
 }
-fn bytes(n: usize) -> String {
+pub fn bytes(n: usize) -> String {
     let f = n as f32;
     if f < 1e6 { format!("{:.0} KB", (f / 1e3).max(1.0)) } else { format!("{:.1} MB", f / 1e6) }
 }

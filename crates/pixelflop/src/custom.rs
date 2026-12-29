@@ -461,7 +461,7 @@ impl App {
     pub fn custom_toolbar(&mut self, ui: &mut Ui) {
         let k = tk();
         hint(ui, t("Werkzeuge in andere Gruppen ziehen. Jede Zeile ist ein Knopf der Leiste, das erste Werkzeug liegt oben.", "Drag tools into other groups. Each row is one button of the toolbar, the first tool is on top."));
-        ui.checkbox(&mut self.set.tool_colors, t("Farbige Symbole auch in der Werkzeugleiste", "Colored icons in the toolbar as well"));
+        ui.checkbox(&mut self.set.color_tools, t("Farbige Symbole auch in Werkzeugleiste Bildeditor", "Colored icons in the image editor toolbar as well"));
         let bar = self.toolbar();
         let rest: Vec<Tool> = Tool::ALL.iter().copied().filter(|x| !bar.iter().any(|g| g.contains(x))).collect();
         let n = bar.len();

@@ -120,12 +120,14 @@ impl App {
                 }
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::new().inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| self.photo_places(ui)));
             });
+            if self.pics.twins.is_none() {
             Panel::right("photo-info").resizable(true).show_separator_line(k.lines).default_size(290.0).size_range(240.0..=460.0).frame(area_frame(k.panel, Margin { left: 0, right: g, top: g, bottom: g })).show(ui, |ui| {
                 if busy {
                     ui.disable();
                 }
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| self.photo_info(ui)));
             });
+            }
         }
         CentralPanel::default().frame(Frame::new().outer_margin(Margin::same(g))).show(ui, |ui| {
             if busy {
@@ -133,6 +135,10 @@ impl App {
             }
             ui.spacing_mut().item_spacing.y = 0.0;
             let h = 40.0 * k.density;
+            if self.pics.twins.is_some() {
+                backdrop(ui.painter(), ui.available_rect_before_wrap());
+                return self.twins_view(ui, &mut want);
+            }
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
             ui.painter().rect_filled(r, if k.gap > 0.0 { k.rad(0.9) } else { CornerRadius::ZERO }, k.bar2);
             let mut bar = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(8.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
@@ -184,7 +190,7 @@ impl App {
 
     fn photo_empty(&mut self, ui: &mut Ui, r: Rect) {
         let k = tk();
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(r.center(), vec2(420.0f32.min(r.width()), 230.0))).layout(Layout::top_down(Align::Center)));
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(r.center(), vec2(420.0f32.min(r.width()), 270.0))).layout(Layout::top_down(Align::Center)));
         let (i, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
         icons::paint(ui.painter(), i, Icon::Image, k.accent2);
         ui.add_space(10.0);
@@ -195,6 +201,10 @@ impl App {
         ui.add_space(14.0);
         if primary(&mut ui, t("Ordner öffnen …", "Open Folder…")).clicked() {
             self.run(Cmd::X(Extra::PicsFolder));
+        }
+        ui.add_space(8.0);
+        if ui.button(Extra::PicsTake.name()).clicked() {
+            self.run(Cmd::X(Extra::PicsTake));
         }
     }
 
@@ -252,6 +262,12 @@ impl App {
             }
         });
         ui.add_space(3.0);
+        for (x, s) in [(Extra::PicsTake, Extra::PicsTake.name()), (Extra::PicsTwins, t("Doppelte finden", "Find Duplicates"))] {
+            if ui.button(s).on_hover_text(x.name()).clicked() {
+                cmd = Some(x);
+            }
+            ui.add_space(3.0);
+        }
         if ui.checkbox(&mut self.set.photo.deep, t("Unterordner einbeziehen", "Include subfolders")).changed() {
             self.set.save();
             cmd = Some(Extra::PicsReload);
@@ -465,7 +481,7 @@ impl App {
                 } else if s.secondary_clicked() && !on {
                     pick = Some(Pick::One(path, Modifiers::NONE));
                 }
-                s.context_menu(|ui| self.photo_menu(ui, &mut cmd));
+                s.context_menu(|ui| crate::system::tall(ui, |ui| self.photo_menu(ui, &mut cmd)));
             }
         });
         self.photo_pick(pick);
@@ -1042,7 +1058,7 @@ impl App {
         let x = |e: Extra| Some(X(e));
         MenuBar::new().ui(ui, |ui| {
             sub(ui, t("Datei", "File"), |ui| {
-                list(ui, self, &mut go, &[x(Extra::PicsFolder), x(Extra::PicsReload), None, Some(New), x(Extra::NewModel), Some(Open)]);
+                list(ui, self, &mut go, &[x(Extra::PicsFolder), x(Extra::PicsTake), x(Extra::PicsReload), x(Extra::PicsTwins), None, Some(New), x(Extra::NewModel), Some(Open)]);
                 ui.add_enabled_ui(!self.set.recent.is_empty(), |ui| sub(ui, t("Zuletzt verwendet", "Open Recent"), |ui| recent(ui, self, &mut go)));
                 list(ui, self, &mut go, &[None, x(Extra::PicsRename), x(Extra::PicsOutput), x(Extra::ContactSheet), None, Some(Close), Some(Quit)]);
             });
@@ -1055,7 +1071,7 @@ impl App {
                 sub(ui, t("Theme", "Theme"), |ui| Theme::ALL.into_iter().for_each(|x| menu_item(ui, SetTheme(x), x.name().into(), true, Some(self.set.theme == x), &mut go)));
                 sub(ui, t("Sprache", "Language"), |ui| Lang::ALL.into_iter().for_each(|x| menu_item(ui, Language(x), x.name().into(), true, Some(lang() == x), &mut go)));
             });
-            sub(ui, t("Hilfe", "Help"), |ui| list(ui, self, &mut go, &[Some(Shortcuts), x(Extra::Connect), Some(CheckUpdate), Some(Website), None, Some(About)]));
+            sub(ui, t("Hilfe", "Help"), |ui| list(ui, self, &mut go, &[Some(Shortcuts), x(Extra::Connect), Some(CheckUpdate), Some(Website), x(Extra::Issues), None, Some(About)]));
         });
         if let Some(c) = go {
             self.run(c);
@@ -1079,8 +1095,9 @@ impl App {
         if let Some(r) = &self.pics.run {
             vline(ui);
             let n = r.done.load(std::sync::atomic::Ordering::Relaxed);
-            ui.add(ProgressBar::new(n as f32 / r.total.max(1) as f32).desired_width(140.0).desired_height(10.0));
-            ui.label(small(format!("{} {n} / {}", t("Ausgabe", "Output"), r.total)));
+            let total = r.total.load(std::sync::atomic::Ordering::Relaxed);
+            ui.add(ProgressBar::new(n as f32 / total.max(1) as f32).desired_width(140.0).desired_height(10.0));
+            ui.label(small(format!("{} {n} / {total}", r.name)));
             if ui.small_button(t("Abbrechen", "Cancel")).clicked() {
                 r.stop.set();
             }

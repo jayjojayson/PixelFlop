@@ -71,7 +71,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Eigene Schichtvorschau und Druckdatei für 3D-Drucker, mit Stützen und Füllung
 - Laser und Schneidplotter mit Schnittbreite, Reihenfolge und Gravur, Teile platzsparend auf Platten verteilt
 - Belastung, Verformung, Wärme und Eigenfrequenzen berechnen, Material sparen
-- Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker und STEP für CAD-Programme, liest STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, SVG und DXF
+- Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker, STEP für CAD-Programme sowie GLB und USD für Webseiten, Spiele und Render-Programme, liest STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, GLB, SVG und DXF
 - Gebäude mit Wänden, Türen und Fenstern, dazu der Grundriss mit Raumflächen
 - Punktwolken und Scans nachbauen, Schnitte durch Netze als Skizze übernehmen, Leiterplatten einlesen, Roboter-Modelle als URDF ausgeben
 - Werkzeugleiste und Menüs mit der Maus nach eigenen Wünschen anordnen
@@ -84,6 +84,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 
 - Ordner mit Vorschau, Sternen, Farben, Stichwörtern, Suche und Filter
 - Viele Fotos gemeinsam einstellen, RAW-Entwicklung kopieren und einfügen, die Originale bleiben unverändert
+- Fotos von Kamera oder Speicherkarte übernehmen, mit Ordnern nach Datum und zweiter Sicherung
+- Doppelte und fast gleiche Fotos im ganzen Bestand finden und aufräumen
 - Teile eines Fotos mit Verlauf, Kreis und Pinsel getrennt entwickeln, auch auf vielen Fotos zugleich
 - Aufnahmen vergleichen, Serien und Belichtungsreihen erkennen
 - Umbenennen in Serie, Sammlungen und Diaschau

@@ -3,6 +3,7 @@
 
 pub mod areas;
 pub mod ask;
+pub mod stock;
 pub mod tools;
 pub mod view;
 
@@ -52,10 +53,12 @@ pub struct PhotoSet {
     pub outputs: Vec<Preset>,
     /// Gesicherte Entwicklungen
     pub looks: Vec<(String, Recipe)>,
+    /// Letzte Wahl beim Übernehmen von einer Karte
+    pub take: pixelflop_core::intake::Rule,
 }
 impl Default for PhotoSet {
     fn default() -> Self {
-        Self { folders: vec![], last: None, sort: Sort::Taken, down: false, thumb: 170.0, deep: false, stack: false, gap: 2, pause: 4.0, pattern: Pattern::default(), outputs: vec![], looks: vec![] }
+        Self { folders: vec![], last: None, sort: Sort::Taken, down: false, thumb: 170.0, deep: false, stack: false, gap: 2, pause: 4.0, pattern: Pattern::default(), outputs: vec![], looks: vec![], take: Default::default() }
     }
 }
 impl PhotoSet {
@@ -110,10 +113,11 @@ pub struct Show {
     /// Vorher gezeigtes Bild, das gerade ausblendet
     pub from: Option<PathBuf>,
 }
-/// Ausgabe vieler Fotos im Hintergrund.
+/// Arbeit an vielen Fotos im Hintergrund.
 pub struct Run {
+    pub name: &'static str,
     pub done: Arc<AtomicUsize>,
-    pub total: usize,
+    pub total: Arc<AtomicUsize>,
     pub stop: Stop,
 }
 
@@ -171,6 +175,14 @@ pub struct Photos {
     pub pan: Vec2,
     pub show: Option<Show>,
     pub run: Option<Run>,
+    /// Gefundene Doppel; solange sie da sind, zeigt die Mitte nur sie.
+    pub twins: Option<stock::Twins>,
+    /// Ordner statt des Papierkorbs, nur für Tests
+    pub bin: Option<PathBuf>,
+    /// Karten statt der angeschlossenen, nur für Tests
+    pub cards: Option<Vec<(String, PathBuf)>>,
+    /// Kleine Bilder von Doppeln aus dem ganzen Bestand und ihre letzte Benutzung
+    loose: HashMap<PathBuf, (Option<TextureHandle>, u64)>,
     scan: u64,
     pub scanning: bool,
     scroll: bool,
@@ -629,6 +641,9 @@ impl Photos {
             match g {
                 Got::Small { path, key, facts, img } => {
                     let tex = img.map(|i| ctx.load_texture("foto", i, TextureOptions::LINEAR));
+                    if self.twins.is_some() {
+                        self.loose.insert(path.clone(), (tex.clone(), self.frame));
+                    }
                     let Some(i) = self.at.get(&path) else { continue };
                     if self.all[*i].facts.is_none() {
                         self.all[*i].facts = facts;
@@ -650,6 +665,12 @@ impl Photos {
             }
         }
         self.big.truncate(12);
+        if self.twins.is_none() {
+            self.loose.clear();
+        } else if self.loose.len() > 400 {
+            let old = self.frame.saturating_sub(120);
+            self.loose.retain(|_, e| e.1 > old);
+        }
         if self.small.len() > 600 {
             let old = self.frame.saturating_sub(120);
             self.small.retain(|_, e| e.2 > old || e.1.is_none());
@@ -707,6 +728,7 @@ impl App {
                 self.pics.filter = f.clone();
             }
         }
+        self.pics.twins = None;
         self.pics.place = p;
         self.photo_reload();
     }
@@ -1034,7 +1056,7 @@ impl App {
     pub fn photo_output(&mut self, list: Vec<PathBuf>, preset: Preset, to: Option<PathBuf>, pattern: Pattern) {
         let total = list.len();
         let (done, stop) = (Arc::new(AtomicUsize::new(0)), Stop::default());
-        self.pics.run = Some(Run { done: done.clone(), total, stop: stop.clone() });
+        self.pics.run = Some(Run { name: t("Ausgabe", "Output"), done: done.clone(), total: Arc::new(total.into()), stop: stop.clone() });
         self.spawn(t("Ausgabe", "Output"), move || {
             let mut bad = vec![];
             let mut good = 0;
@@ -1068,6 +1090,9 @@ impl App {
         if !self.pics.on {
             return false;
         }
+        if self.pics.twins.is_some() && matches!(c, Cmd::Undo | Cmd::Redo | Cmd::SelAll | Cmd::Deselect | Cmd::Copy | Cmd::Paste) {
+            return true;
+        }
         match c {
             Cmd::Undo | Cmd::Redo => self.photo_undo(c == Cmd::Undo),
             Cmd::Close => self.photos_on(false),
@@ -1093,6 +1118,9 @@ impl App {
             return self.photo_back();
         }
         self.photos_on(true);
+        if x != Extra::PicsTwins {
+            self.pics.twins = None;
+        }
         let sel = self.pics.chosen();
         let few = |a: &mut App| a.toast(t("Dafür erst Fotos markieren.", "Select photos first."));
         match x {
@@ -1101,6 +1129,8 @@ impl App {
                     self.photo_folder(d);
                 }
             }
+            Extra::PicsTwins => self.find_twins(),
+            Extra::PicsTake => self.ask_take(),
             Extra::PicsReload => self.photo_reload(),
             Extra::PicsGrid => self.pics.view = View::Grid,
             Extra::PicsSingle => {
@@ -1201,6 +1231,15 @@ impl App {
             if self.pics.show.is_some() {
                 self.show_key(key);
                 continue;
+            }
+            if self.pics.twins.is_some() {
+                // Sterne und Marken gälten hier Fotos, die gerade niemand sieht.
+                if key == Key::Escape {
+                    self.pics.twins = None;
+                }
+                if !m.command {
+                    continue;
+                }
             }
             if self.area_key(key) {
                 continue;

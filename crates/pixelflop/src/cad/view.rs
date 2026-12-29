@@ -111,7 +111,7 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
         let finish = Finish::of(look);
         let mut tint: Vec<(u32, [f32; 3], f32)> = painted.get(&source).map(|v| v.iter().filter(|p| (p.0 as usize) < b.solid.faces.len()).map(|(f, c)| (*f, *c, 1.0)).collect()).unwrap_or_default();
         tint.extend(marked.iter().filter(|m| m.0 == source).map(|m| (m.1, m.2, 0.75)));
-        let tex = look.and_then(|l| l.skin.as_ref()).and_then(|x| d.tex(x, d.color(b.id))).map(|x| (x, if d.flat() { Map::ONE } else { d.map(b.id).back() }));
+        let tex = look.and_then(|l| l.skin.as_ref()).and_then(|x| d.tex(x, d.color(b.id), &b.solid.bounds())).map(|x| (x, if d.flat() { Map::ONE } else { d.map(b.id).back() }));
         let owner = d.design.model.asm.owner(b.id);
         let mut hot = 0.0f32;
         if extras {

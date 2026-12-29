@@ -3,6 +3,7 @@
 use crate::math::*;
 use crate::model::{Blob, Look, Model};
 use crate::refs::FaceRef;
+use crate::timber::{Timber, Trace};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -19,15 +20,26 @@ pub enum Grain {
     Checker,
     /// Schichten eines gedruckten Teils.
     Layers,
+    /// Rillen wie von der Drehbank.
+    Turned,
+    /// Strahlen von der Mitte nach außen.
+    Sunburst,
+    /// Überlappende runde Schliffe.
+    Pearled,
+    Striped,
     /// Eigenes Bild des Modells.
     Image(u32),
 }
 impl Grain {
-    pub const ALL: [Grain; 8] = [Grain::Wood, Grain::Brushed, Grain::Carbon, Grain::Fabric, Grain::Concrete, Grain::Marble, Grain::Checker, Grain::Layers];
+    pub const ALL: [Grain; 12] = [Grain::Wood, Grain::Brushed, Grain::Turned, Grain::Sunburst, Grain::Pearled, Grain::Striped, Grain::Carbon, Grain::Fabric, Grain::Concrete, Grain::Marble, Grain::Checker, Grain::Layers];
     pub fn name(self, de: bool) -> &'static str {
         let (d, e) = match self {
             Grain::Wood => ("Holz", "Wood"),
             Grain::Brushed => ("Gebürstet", "Brushed"),
+            Grain::Turned => ("Gedreht", "Turned"),
+            Grain::Sunburst => ("Sonnenschliff", "Sunburst"),
+            Grain::Pearled => ("Perlschliff", "Pearled"),
+            Grain::Striped => ("Streifenschliff", "Striped"),
             Grain::Carbon => ("Kohlefaser", "Carbon fiber"),
             Grain::Fabric => ("Stoff", "Fabric"),
             Grain::Concrete => ("Beton", "Concrete"),
@@ -38,7 +50,16 @@ impl Grain {
         };
         if de { d } else { e }
     }
+    /// Richtet sich das Muster nach Mitte und Maßen des Körpers?
+    pub fn fitted(self) -> bool {
+        matches!(self, Grain::Wood | Grain::Turned | Grain::Sunburst)
+    }
+    /// Übliche Größe in Millimetern. Holz hat damit Jahresringe in natürlicher Breite.
+    pub fn usual(self) -> f64 {
+        if self == Grain::Wood { REAL } else { 40.0 }
+    }
 }
+const REAL: f64 = 60.0;
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Skin {
     pub grain: Grain,
@@ -61,6 +82,11 @@ pub struct Finish {
     /// 0 deckend, 1 wie Glas.
     pub clear: f32,
 }
+impl Default for Finish {
+    fn default() -> Self {
+        Finish::of(None)
+    }
+}
 impl Finish {
     pub fn of(l: Option<&Look>) -> Finish {
         let m = l.map_or(0, |l| l.material);
@@ -78,6 +104,8 @@ pub struct Tex {
     pub h: usize,
     pub px: Arc<Vec<[u8; 4]>>,
     pub size: f64,
+    /// Holz, Drehrillen und Sonnenschliff kommen ohne Bild aus und werden für jeden Punkt gerechnet.
+    pub wood: Option<Timber>,
 }
 /// Gleitendes Rauschen, das sich nach `n` Feldern wiederholt.
 fn noise(x: f32, y: f32, nx: i32, ny: i32, seed: u32) -> f32 {
@@ -95,25 +123,26 @@ fn noise(x: f32, y: f32, nx: i32, ny: i32, seed: u32) -> f32 {
 }
 const SIDE: usize = 256;
 impl Tex {
-    /// Muster in der Farbe des Körpers oder ein eigenes Bild.
-    pub fn new(skin: &Skin, base: [u8; 3], m: &Model) -> Option<Tex> {
+    /// Muster in der Farbe des Körpers oder ein eigenes Bild. Holz richtet sich nach den Maßen des Körpers.
+    pub fn new(skin: &Skin, base: [u8; 3], m: &Model, b: &Bounds) -> Option<Tex> {
         let size = skin.size.max(0.1);
+        if skin.grain == Grain::Wood {
+            return Some(Tex { w: 0, h: 0, px: Arc::default(), size, wood: Some(Timber::new(b, base, size / REAL)) });
+        }
+        if let Some(trace) = match skin.grain { Grain::Turned => Some(Trace::Turned), Grain::Sunburst => Some(Trace::Sunburst), _ => None } {
+            return Some(Tex { w: 0, h: 0, px: Arc::default(), size, wood: Some(Timber::metal(b, base, size / 40.0, trace)) });
+        }
         if let Grain::Image(b) = skin.grain {
             let Some(Blob::Image(w, h, px)) = m.blobs.get(&b) else { return None };
             // Durchsichtige Stellen zeigen die Farbe des Körpers.
             let px = px.chunks_exact(4).map(|p| { let a = p[3] as u32; let c: [u8; 3] = std::array::from_fn(|i| ((p[i] as u32 * a + base[i] as u32 * (255 - a)) / 255) as u8); [c[0], c[1], c[2], 255] }).collect();
-            return Some(Tex { w: *w, h: *h, px: Arc::new(px), size });
+            return Some(Tex { w: *w, h: *h, px: Arc::new(px), size, wood: None });
         }
         let n = SIDE as f32;
         let layered = |x: f32, y: f32, f: i32, seed: u32| (0..4).map(|o| { let k = f << o; noise(x / n * k as f32, y / n * k as f32, k, k, seed + o as u32) / (1 << o) as f32 }).sum::<f32>() / 1.875;
         let tone = |x: usize, y: usize| -> f32 {
             let (xf, yf) = (x as f32, y as f32);
             match skin.grain {
-                Grain::Wood => {
-                    let warp = noise(xf / n * 3.0, yf / n * 2.0, 3, 2, 1) * 5.0 + noise(xf / n * 8.0, yf / n * 2.0, 8, 2, 2);
-                    let ring = ((yf / n * 9.0 + warp).fract() * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-                    0.68 + 0.26 * ring + 0.12 * (noise(xf / n * 6.0, yf / n * 128.0, 6, 128, 3) - 0.5)
-                }
                 Grain::Brushed => 0.86 + 0.2 * (noise(xf / n * 4.0, yf, 4, SIDE as i32, 4) - 0.5) + 0.1 * (noise(xf / n * 16.0, yf, 16, SIDE as i32, 5) - 0.5),
                 Grain::Carbon => {
                     // Köper 2/2: Jede Faser läuft über zwei und unter zwei.
@@ -137,11 +166,30 @@ impl Tex {
                 }
                 Grain::Checker => if (x / 128 + y / 128).is_multiple_of(2) { 1.0 } else { 0.45 },
                 Grain::Layers => 0.8 + 0.2 * ((yf / 32.0).fract() * std::f32::consts::PI).sin(),
-                Grain::Image(_) => 1.0,
+                Grain::Pearled => {
+                    // Vier mal vier Schliffe je Kachel. Der nächste liegt immer auf dem vorigen, deshalb zählt der letzte, der den Punkt bedeckt.
+                    const P: f32 = 64.0;
+                    let (c, r) = ((xf / P).floor() as i32, (yf / P).floor() as i32);
+                    let hit = (-1..=1).rev().flat_map(|j| (-1..=1).rev().map(move |i| (i, j))).find_map(|(i, j)| {
+                        let (dx, dy) = (xf - ((c + i) as f32 + 0.5) * P, yf - ((r + j) as f32 + 0.5) * P);
+                        let d = (dx * dx + dy * dy).sqrt();
+                        (d < 46.0).then_some((dx, dy, d))
+                    });
+                    let (dx, dy, d) = hit.unwrap_or((0.0, 0.0, 0.0));
+                    let beam = if d > 0.0 { (dx * dx - dy * dy) / (d * d) } else { 0.0 } * (d / 12.0).min(1.0);
+                    0.82 + 0.13 * beam + 0.05 * (d * 0.9).sin() - 0.2 * ((d - 41.0) / 5.0).max(0.0)
+                }
+                Grain::Striped => {
+                    // Breite Streifen, jeder läuft von dunkel nach hell, darin feine Bögen.
+                    let u = (xf % 64.0) / 64.0;
+                    let arc = yf + 40.0 * u * (1.0 - u);
+                    0.7 + 0.28 * u + 0.12 * (noise(0.5, arc / 2.0, 1, 128, 21) - 0.5)
+                }
+                Grain::Wood | Grain::Turned | Grain::Sunburst | Grain::Image(_) => 1.0,
             }
         };
         let px = (0..SIDE * SIDE).map(|i| { let k = tone(i % SIDE, i / SIDE); let c = base.map(|c| (c as f32 * k).clamp(0.0, 255.0) as u8); [c[0], c[1], c[2], 255] }).collect();
-        Some(Tex { w: SIDE, h: SIDE, px: Arc::new(px), size })
+        Some(Tex { w: SIDE, h: SIDE, px: Arc::new(px), size, wood: None })
     }
     fn pick(&self, u: f64, v: f64) -> [f32; 3] {
         let (x, y) = ((u.rem_euclid(1.0) * self.w as f64) as f32 - 0.5, ((1.0 - v.rem_euclid(1.0)) * self.h as f64) as f32 - 0.5);
@@ -151,8 +199,11 @@ impl Tex {
         let (p, q, r, s) = (at(i, j), at(i + 1.0, j), at(i, j + 1.0), at(i + 1.0, j + 1.0));
         std::array::from_fn(|k| ((p[k] as f32 * (1.0 - a) + q[k] as f32 * a) * (1.0 - b) + (r[k] as f32 * (1.0 - a) + s[k] as f32 * a) * b) / 255.0)
     }
-    /// Farbe an einem Punkt des Körpers mit seiner Normale, 0 bis 1.
-    pub fn color(&self, p: V3, n: V3) -> [f32; 3] {
+    /// Farbe an einem Punkt des Körpers mit seiner Normale, 0 bis 1. `step`: Millimeter bis zum nächsten Bildpunkt.
+    pub fn color(&self, p: V3, n: V3, step: f32) -> [f32; 3] {
+        if let Some(t) = &self.wood {
+            return t.color(p, n, step);
+        }
         // Die drei Seiten blenden an Kanten ineinander über.
         let w = n.map(|v| v.abs().powi(6));
         let s = w[0] + w[1] + w[2];

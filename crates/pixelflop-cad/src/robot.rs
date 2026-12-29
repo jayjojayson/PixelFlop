@@ -146,7 +146,7 @@ pub fn urdf(m: &Model, st: &State, vars: &Vars, title: &str, skip: &dyn Fn(BodyI
                     match Solid::from_soup(v, t, 0) {
                         Ok(h) => {
                             let file = format!("{}_hull.stl", &file[..file.len() - 4]);
-                            files.push((file.clone(), stl(&[Part { name: label.clone(), solid: Arc::new(h), color }]), true));
+                            files.push((file.clone(), stl(&[Part { name: label.clone(), solid: Arc::new(h), color, finish: Default::default() }]), true));
                             shape(&file)
                         }
                         Err(_) => mesh.clone(),
@@ -156,7 +156,7 @@ pub fn urdf(m: &Model, st: &State, vars: &Vars, title: &str, skip: &dyn Fn(BodyI
             };
             let hit = if hit.is_empty() { hit } else { format!("\n    <collision>{hit}</collision>") };
             _ = writeln!(shapes, "    <visual>{mesh}<material name=\"{}\"><color rgba=\"{rgb} 1\"/></material></visual>{hit}", file[7..file.len() - 4].to_string() + "_color");
-            files.push((file, stl(&[Part { name: label, solid: Arc::new(s), color }]), true));
+            files.push((file, stl(&[Part { name: label, solid: Arc::new(s), color, finish: Default::default() }]), true));
         }
         if kg > 0.0 {
             let mid = mul(c, 1.0 / kg);

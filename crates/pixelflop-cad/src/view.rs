@@ -433,11 +433,17 @@ pub fn render(scene: &Scene, cam: &Camera, w: usize, h: usize, fine: usize) -> P
             };
             let mut c = item.color;
             if let Some((tex, back)) = &item.tex {
-                let (o, d) = cam.ray([x as f64 + 0.5, y as f64 + 0.5], fw as f64, fh as f64);
                 let q = s.tri(t);
                 let m = s.tri_normal(t);
-                let k = dot(sub(q[0], o), m) / dot(d, m);
-                c = tex.color(back.at(if k.is_finite() { mad(o, d, k) } else { q[0] }), back.dir(n));
+                let spot = |x: f64, y: f64| {
+                    let (o, d) = cam.ray([x, y], fw as f64, fh as f64);
+                    let k = dot(sub(q[0], o), m) / dot(d, m);
+                    if k.is_finite() { mad(o, d, k) } else { q[0] }
+                };
+                let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+                let p = spot(px, py);
+                let step = if tex.wood.is_some() { dist(p, spot(px + 1.0, py)).max(dist(p, spot(px, py + 1.0))) as f32 } else { 0.0 };
+                c = tex.color(back.at(p), back.dir(n), step);
             }
             if let Some(p) = item.paint.as_ref().and_then(|p| p.get(t)).filter(|p| p[3] > 0) {
                 c = [p[0], p[1], p[2]].map(|v| v as f32 / 255.0);

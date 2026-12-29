@@ -3,6 +3,29 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.6] – 2026-12-29
+
+### Neu
+- **Ansicht neben dem Bild verschieben:** Auf die Arbeitsfläche neben dem Bild drücken, halten und ziehen, ohne das Werkzeug zu wechseln. Auswahlen, Formen und Pinselstriche dürfen weiter knapp neben dem Bild beginnen. Verlauf, Zeichenstift, Freistellen, Slice und Zeichenfläche arbeiten auch dort wie bisher. Ein einfacher Klick neben das Bild hebt weiterhin die Auswahl auf.
+- **Knopf „Vorlage für 3D“** rechts in der Optionsleiste: legt das Bild als Zeichenvorlage in den 3D-Bereich. In schmalen Fenstern bleibt das Symbol. Der Eintrag im Menü „Datei“ ist geblieben und steht jetzt auch in der einfachen Anzeige.
+- **3D-Modelle als GLB und USD:** GLB für Webseiten und Spiele, USDZ und USDA für Render-Programme und die Vorschau auf Telefonen. Namen, Farben, Glanz und Durchsicht kommen mit, Texturen wie die Holzmaserung nicht. GLB lässt sich auch öffnen, außer wenn es mit Draco oder Meshopt gepackt ist.
+- **Doppelte Fotos finden:** durchsucht alle Ordner der linken Spalte samt Unterordnern, wahlweise nach genau gleichen Dateien, dem gleichen Bild in anderer Größe oder anderem Format oder auch ähnlichen Aufnahmen. Was weg soll, wird vorgemerkt und wandert erst nach Rückfrage in den Papierkorb. Von jeder Gruppe bleibt mindestens ein Foto.
+- **„Kamera/Karte übernehmen“ in „Fotos“** holt Fotos von Kamera oder Speicherkarte, mit Ordnern nach Aufnahmedatum, auf Wunsch mit neuen Namen, Videos und einer zweiten Sicherung an einem anderen Ort. Jede Kopie wird geprüft, vorhandene Dateien werden nie überschrieben, schon übernommene ausgelassen. Auf der Karte bleibt alles, wie es ist.
+- **Bearbeitungsspuren auf Metall:** Gedreht, Sonnenschliff, Perlschliff und Streifenschliff als Texturen im 3D-Bereich, in der Ansicht und beim Rendern. Drehrillen und Strahlen laufen von selbst um die Achse des Körpers, die Kachelgröße bestimmt, wie fein sie sind.
+- **FITS-Bilder aus der Astronomie öffnen,** in Graustufen oder Farbe, auch mit Kommazahlen. Schwache Nebel sind dank einer automatischen Streckung gleich zu sehen. Das Bild hat 32 Bit und lässt sich mit Tonwertkorrektur und Kurven weiter anpassen. Verkleinert gespeicherte FITS-Dateien (Kachelkompression) gehen nicht.
+- **Startseite:** unten rechts Links zu GitHub und zu „Issues“ sowie ein kleiner Hinweis, wie sich das Projekt unterstützen lässt. „Fehler melden und Ideen“ steht auch im Menü „Hilfe“.
+
+### Geändert
+- **Lange Menüs rollen,** wenn das Fenster zu niedrig für sie ist. Das gilt für die Menüleiste im Fenster, alle Untermenüs und die langen Rechtsklick-Menüs.
+- **Menü „Datei“** ist aufgeräumt: „Weitere Exporte“, „Bilder einfügen“ und „Automatisieren“ fassen zusammen, was vorher einzeln untereinander stand.
+- **Werkzeugleiste im Bildbereich** mit farbigen, 2 px größeren Symbolen, passend zum 3D-Bereich. Unter Einstellungen › Werkzeugleiste lassen sie sich wieder grau stellen.
+- **Holz im 3D-Bereich** sieht natürlich aus: Längsseiten mit Fladern, Fasern und Poren, Stirnseiten mit Jahresringen. Die Maserung folgt der längsten Seite des Körpers und läuft ohne Naht um Kanten und Rundungen, in der Ansicht und beim Rendern. Die Kachelgröße bestimmt, wie grob die Maserung ist.
+- Die Einstellungsseite „KI“ heißt jetzt „KI Assistent“.
+- **Zuletzt verwendet** auf der Startseite zeigt eine Liste mit Vorschaubild, Ordner und Alter. Wie viele Dateien dort stehen, von keiner bis zehn, bestimmen die Einstellungen.
+
+### Behoben
+- KI-Apps bekommen über MCP beim Speichern jetzt die kurze Endung `.pfp` genannt statt der alten.
+
 ## [0.3.5] – 2026-12-29
 
 ### Neu: Volles Rechtsklick-Menü für Körper

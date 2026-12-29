@@ -1,8 +1,10 @@
-//! Was nur das Betriebssystem weiß: Farbprofil des Monitors, Dateien aus dem Finder, Menüleiste und Trackpad auf dem Mac,
+//! Was nur das Betriebssystem weiß: Papierkorb, Farbprofil des Monitors, Dateien aus dem Finder, Menüleiste und Trackpad auf dem Mac,
 //! Druck und Lage des Stifts auf Mac und Windows, Farben von irgendwo auf dem Bildschirm.
 //!
 //! Auf Systemen ohne die jeweilige Funktion tun die Aufrufe nichts.
 
+pub mod bin;
+pub mod clock;
 pub mod heif;
 pub mod pick;
 pub mod sound;

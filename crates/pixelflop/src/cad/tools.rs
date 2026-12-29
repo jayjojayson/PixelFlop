@@ -739,7 +739,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                 l.metal = a.metal.or(l.metal);
                 l.clear = a.transparency.map(|v| v.clamp(0.0, 1.0)).or(l.clear);
                 if let Some(g) = a.texture {
-                    l.skin = g.map(|grain| Skin { grain, size: 40.0 });
+                    l.skin = g.map(|grain| Skin { grain, size: grain.usual() });
                 }
                 if let (Some(s), Some(v)) = (&mut l.skin, a.texture_size) {
                     s.size = v.clamp(0.5, 2000.0);

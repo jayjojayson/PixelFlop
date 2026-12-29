@@ -431,7 +431,7 @@ impl CadDoc {
     /// Sichtbare oder angegebene Körper an ihrem Platz, ohne Explosionsansicht.
     pub fn parts(&self, only: &[BodyId]) -> Vec<cad_io::Part> {
         let st = if self.flat() { self.design.state() } else { self.world.state.clone() };
-        st.bodies.iter().filter(|b| if only.is_empty() { !self.hidden(b.id) } else { only.contains(&b.id) }).map(|b| cad_io::Part { name: self.body_name(b.id), solid: b.solid.clone(), color: self.color(b.id) }).collect()
+        st.bodies.iter().filter(|b| if only.is_empty() { !self.hidden(b.id) } else { only.contains(&b.id) }).map(|b| cad_io::Part { name: self.body_name(b.id), solid: b.solid.clone(), color: self.color(b.id), finish: pixelflop_cad::skin::Finish::of(self.design.model.look(b.id)) }).collect()
     }
     /// Bauteile und Gelenke für Roboter-Simulationen.
     pub fn robot(&self) -> Result<pixelflop_cad::robot::Robot, Error> {
@@ -924,6 +924,8 @@ impl App {
             CadCmd::ExportObj => self.cad_export("obj", "OBJ"),
             CadCmd::ExportStep => self.cad_export("step", "STEP"),
             CadCmd::ExportPly => self.cad_export("ply", "PLY"),
+            CadCmd::ExportGlb => self.cad_export("glb", "GLB"),
+            CadCmd::ExportUsd => self.cad_export_as(&[("usdz", "USDZ"), ("usda", "USD")]),
             CadCmd::ExportSketch => self.cad_export_sketch(),
             CadCmd::ExportRobot => self.cad_export_robot(),
             CadCmd::ToImage => {
@@ -1070,7 +1072,7 @@ impl App {
     }
     /// Ein Fenster für alle Formate; die Endung entscheidet.
     pub fn cad_export_any(&mut self) {
-        self.cad_export_as(&[("step", "STEP"), ("stl", "STL"), ("3mf", "3MF"), ("obj", "OBJ"), ("ply", "PLY")]);
+        self.cad_export_as(&[("step", "STEP"), ("stl", "STL"), ("3mf", "3MF"), ("obj", "OBJ"), ("ply", "PLY"), ("glb", "GLB"), ("usdz", "USDZ"), ("usda", "USD")]);
     }
     fn cad_export_as(&mut self, kinds: &[(&'static str, &str)]) {
         let Some(d) = self.m() else { return };

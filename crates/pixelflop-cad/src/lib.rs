@@ -52,10 +52,12 @@ pub mod skin;
 pub mod solid;
 pub mod solve;
 pub mod step;
+pub mod timber;
 pub mod surface;
 pub mod sweep;
 pub mod trace;
 pub mod view;
+pub mod web;
 pub mod works;
 
 pub use error::Error;

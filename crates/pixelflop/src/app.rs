@@ -58,6 +58,8 @@ pub struct UiState {
     pub cursor: Option<[f32; 2]>,
     /// Kachel der Mustervorschau, in der gerade gearbeitet wird.
     pub fold: [f32; 2],
+    /// Neben dem Bild gedrückt und noch nicht gezogen.
+    pub aside: Option<Pos2>,
     /// Lage des Stifts.
     pub pen: pixelflop_core::paint::Pen,
     /// Laufende Geste mit mehreren Fingern.
@@ -81,6 +83,7 @@ pub struct App {
     pub cad: crate::cad::Cad,
     /// Fotos verwalten
     pub pics: crate::photos::Photos,
+    pub start: crate::start::Start,
     pub sys: crate::system::System,
     pub xf: Option<Transform>,
     pub crop: Option<Crop>,
@@ -181,6 +184,7 @@ impl App {
             act: Act::None,
             cad: crate::cad::Cad { air: 0.5, ..Default::default() },
             pics: Default::default(),
+            start: Default::default(),
             sys: Default::default(),
             xf: None,
             crop: None,

@@ -69,6 +69,10 @@ impl<'a> Archive<'a> {
 
 /// Baut ein Archiv; bei `true` wird der Eintrag gepackt.
 pub fn write(files: &[(String, Vec<u8>, bool)]) -> Result<Vec<u8>> {
+    aligned(files, 1)
+}
+/// Wie `write`, der Inhalt jedes Eintrags beginnt aber an einem Vielfachen von `step`.
+pub fn aligned(files: &[(String, Vec<u8>, bool)], step: usize) -> Result<Vec<u8>> {
     let (mut out, mut dir) = (vec![], vec![]);
     for (name, data, pack) in files {
         let mut crc = Crc::new();
@@ -92,10 +96,22 @@ pub fn write(files: &[(String, Vec<u8>, bool)]) -> Result<Vec<u8>> {
         head.extend(size(body.len())?.to_le_bytes());
         head.extend(size(data.len())?.to_le_bytes());
         head.extend((name.len() as u16).to_le_bytes());
-        head.extend([0, 0]);
+        // Ein Zusatzfeld ohne Bedeutung füllt auf; schon sein Kopf braucht vier Byte.
+        let from = out.len() + 30 + name.len();
+        let mut fill = from.next_multiple_of(step) - from;
+        if fill > 0 && fill < 4 {
+            fill += step.max(4);
+        }
         out.extend(b"PK\x03\x04");
         out.extend(&head);
+        out.extend((fill as u16).to_le_bytes());
         out.extend(name.as_bytes());
+        if fill > 0 {
+            out.extend([0x86, 0x19]);
+            out.extend((fill as u16 - 4).to_le_bytes());
+            out.resize(out.len() + fill - 4, 0);
+        }
+        head.extend([0, 0]);
         out.extend(body);
         dir.extend(b"PK\x01\x02");
         dir.extend(20u16.to_le_bytes());

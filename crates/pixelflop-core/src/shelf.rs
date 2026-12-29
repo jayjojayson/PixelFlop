@@ -47,6 +47,10 @@ pub fn clear_side(p: &Path) {
         }
     }
 }
+/// Begleitdateien und Ebenen, die nur zu diesem Foto gehören.
+pub fn belongings(p: &Path) -> Vec<PathBuf> {
+    followers(p, p).into_iter().map(|f| f.0).collect()
+}
 /// Unsere und fremde Begleitdateien, die genau zu diesem Foto gehören, und ihr Name neben `to`.
 fn followers(p: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> {
     let [a, b, _] = places(p);

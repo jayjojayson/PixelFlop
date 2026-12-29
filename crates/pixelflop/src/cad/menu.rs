@@ -58,7 +58,7 @@ impl Coat {
             Coat::Gloss => set(0.95, false, 0.0),
             Coat::Metal => set(0.8, true, 0.0),
             Coat::Glass => set(0.95, false, 0.7),
-            Coat::Grain(grain) => l.skin = Some(Skin { grain, size: l.skin.as_ref().map_or(40.0, |s| s.size) }),
+            Coat::Grain(grain) => l.skin = Some(Skin { grain, size: l.skin.as_ref().map_or(grain.usual(), |s| s.size) }),
             Coat::Color(c) => l.color = Some(c),
         }
     }
@@ -201,7 +201,7 @@ pub fn list(d: &CadDoc, p: Option<&Pick>, clip: bool) -> Vec<Entry> {
         Some(p @ Pick::Comp(c)) => {
             v.extend(cmds(&[CompCopy, Joint, Contact, Bolts]));
             v.push(Entry::Line);
-            v.push(Item::more(Icon::Export, BLUE, t("Exportieren", "Export"), cmds(&[ExportStl, Export3mf, ExportStep, ExportObj, ExportPly])).put());
+            v.push(Item::more(Icon::Export, BLUE, t("Exportieren", "Export"), cmds(&[ExportStl, Export3mf, ExportStep, ExportObj, ExportPly, ExportGlb, ExportUsd])).put());
             v.push(cmd(Send));
             v.push(Entry::Line);
             v.push(rename(p));
@@ -314,7 +314,7 @@ fn body(d: &CadDoc, clip: bool) -> Vec<Entry> {
         Item::more(Icon::Tag, ORANGE, t("Kennfarbe", "Color Label"), tags).pro().put(),
         Item::job(Icon::Info, BLUE, t("Eigenschaften", "Properties"), Job::Props).put(),
         Entry::Line,
-        Item::more(Icon::CadMesh, BLUE, t("Als Netz speichern", "Save as Mesh"), cmds(&[ExportStl, Export3mf, ExportObj, ExportPly])).put(),
+        Item::more(Icon::CadMesh, BLUE, t("Als Netz speichern", "Save as Mesh"), cmds(&[ExportStl, Export3mf, ExportObj, ExportPly, ExportGlb, ExportUsd])).put(),
         Item::job(Icon::CadSend, tone, Send.name(), Job::Cmd(Send)).put(),
         Item::job(Icon::Export, BLUE, t("Exportieren …", "Export…"), Job::Export).put(),
         Entry::Line,
