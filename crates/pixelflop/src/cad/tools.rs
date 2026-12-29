@@ -1137,7 +1137,7 @@ pub fn target(p: PathBuf, over: bool) -> Res<PathBuf> {
 }
 /// Ist das der Name einer 3D-Datei, die sich öffnen lässt?
 pub fn is_model(p: &Path) -> bool {
-    let e = pixelflop_core::io::extension(p);
+    let e = pixelflop_core::io::kind(p);
     e == cad_io::EXT || cad_io::IN.contains(&e.as_str())
 }
 /// Endungen, die sich schreiben lassen.
@@ -1150,7 +1150,7 @@ pub fn open(app: &mut App, p: &Path) -> Res<bool> {
     if !is_model(&p) {
         return Err(format!("This is not a 3D file. Known: {}, {}.", cad_io::EXT, cad_io::IN.join(", ")));
     }
-    let ext = pixelflop_core::io::extension(&p);
+    let ext = pixelflop_core::io::kind(&p);
     let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     let (m, fixed) = if ext == cad_io::EXT { cad_io::load(&b).map(|m| (m, false)) } else { super::mesh_file(&b, &ext, &p) }.map_err(|e| format!("{}: {}", p.display(), say(e)))?;
     // Wie bei Bildern merkt sich das Programm keinen Pfad: Gespeichert wird nur auf Ansage.
@@ -1159,7 +1159,7 @@ pub fn open(app: &mut App, p: &Path) -> Res<bool> {
 }
 /// Inhalt einer Datei nach ihrer Endung: eigenes Format, Netz oder Skizze.
 pub fn encode(d: &super::CadDoc, ext: &str, only: &[BodyId], drawing: Option<u32>) -> Res<Vec<u8>> {
-    if ext == cad_io::EXT {
+    if pixelflop_core::io::current(ext) == cad_io::EXT {
         return cad_io::save(&d.to_save(), d.thumb()).map_err(say);
     }
     let sheets: Vec<u32> = d.design.model.sheets.iter().map(|s| s.id).filter(|i| drawing.is_none_or(|x| x == *i)).collect();

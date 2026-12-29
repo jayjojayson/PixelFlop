@@ -75,6 +75,7 @@ errors! {
     Pick = "Diese Auswahl passt nicht dazu.", "This selection does not fit.";
     Count = "Diese Anzahl ist nicht möglich.", "This count is not possible.";
     Damaged = "Die Datei ist beschädigt oder unvollständig.", "The file is damaged or incomplete.";
+    Foreign = "Das ist keine Datei von PixelFlop. Andere Programme nutzen dieselbe Endung, vermutlich gehört sie zu einem davon.", "This is not a PixelFlop file. Other programs use the same extension, so it probably belongs to one of them.";
     Newer = "Die Datei stammt aus einer neueren Version von PixelFlop.", "This file was made with a newer version of PixelFlop.";
     NoWall = "Dort steht keine senkrechte Wand.", "There is no upright wall there.";
     NoCloud = "Aus diesen Punkten ergibt sich keine Oberfläche. Eine gröbere Feinheit wählen.", "These points do not form a surface. Choose a coarser detail.";

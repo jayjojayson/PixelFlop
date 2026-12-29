@@ -19,8 +19,8 @@ Diese Seite sagt offen, was PixelFlop kann und was noch fehlt.
 | Farbe | RGB und CMYK mit 8 oder 16 Bit je Kanal, ICC-Profile lesen, zuweisen, umwandeln und einbetten, Farbproof mit Farbumfang-Warnung, Druckauszüge |
 | Aktionen | Befehle, Filter, Korrekturen, Auswahlen, Ebenen- und Größenänderungen aufzeichnen und abspielen, als Datei sichern, Stapelverarbeitung für Ordner |
 | Protokoll | Alle Schritte anwählbar, Zahl einstellbar |
-| Öffnen | `.pixelflop`, PSD/PSB (RGB, CMYK, 8 und 16 Bit), PNG, JPEG, WebP, TIFF, BMP, GIF, ICO, TGA, QOI, PNM, HDR, EXR, DDS, Farbfeld, SVG, Rohdaten von Kameras (DNG, CR2, CR3, NEF, ARW, RAF und weitere) |
-| Speichern | `.pixelflop` verlustfrei, PSD-Kopie mit Ebenen |
+| Öffnen | `.pfp` und das ältere `.pixelflop`, PSD/PSB (RGB, CMYK, 8 und 16 Bit), PNG, JPEG, WebP, TIFF, BMP, GIF, ICO, TGA, QOI, PNM, HDR, EXR, DDS, Farbfeld, SVG, Rohdaten von Kameras (DNG, CR2, CR3, NEF, ARW, RAF und weitere) |
+| Speichern | `.pfp` verlustfrei, PSD-Kopie mit Ebenen |
 | Exportieren | PNG, JPEG, WebP, TIFF, BMP, GIF, TGA, QOI, ICO; 16 Bit in PNG und TIFF, CMYK in JPEG und TIFF |
 | Oberfläche | Fünf Themes, Deutsch, Englisch, Französisch und Spanisch, Befehlssuche, Hilfslinien, Raster, Lineale, Einrasten |
 | Sicherheit | Automatische Sicherung, Wiederherstellung nach Absturz, Rückfrage vor dem Schließen |
@@ -99,7 +99,7 @@ Die Rechtschreibprüfung nutzt Hunspell-Wörterbücher, die auf dem Rechner lieg
 | Ändern | Bohrung mit Senkung oder Gewinde, Gewinde, Verrunden, Fase, Aushöhlen, Formschräge, Drücken/Ziehen, Kombinieren, Teilen, Verschieben, Skalieren, Spiegeln, Muster |
 | Ablauf | Zeitleiste zum Bearbeiten, Umsortieren, Ausschalten und Abspielen des Aufbaus, Parameter mit Formeln und Einheiten, Rückgängig |
 | Prüfen | Messen, Schnitt, Überschneidungen, Druckprüfung mit Bauraum, Überhang, Wandstärke und Gewicht |
-| Dateien | Eigenes Format `.pixelflop3d`; STL, 3MF und OBJ lesen und schreiben, PLY schreiben, SVG und DXF als Skizze lesen und schreiben |
+| Dateien | Eigenes Format `.pf3d` (ältere `.pixelflop3d` öffnen weiter); STL, 3MF und OBJ lesen und schreiben, PLY schreiben, SVG und DXF als Skizze lesen und schreiben |
 | Verbindung zum Bild | Bild als Relief oder Vorlage, Ansicht als Bild |
 | Automatisierung | 15 Werkzeuge für Assistent, MCP und Skripte, Umwandeln und Auskunft auf der Kommandozeile |
 
@@ -320,6 +320,22 @@ Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohn
 | Einstellungsebenen | dazu Klarheit, Dunst entfernen, Lichter und Tiefen, Körnung |
 | Kurvenstift | Punkte setzen, die Linie rundet sich von selbst; Ecken mit Alt oder Doppelklick |
 | Pipette | mit Lupe; „Vom Bildschirm“ nimmt Farben außerhalb des Fensters auf |
+
+### Seit 0.3.5: Rechtsklick-Menü, gegliederte Einstellungen und kurze Endungen
+
+| Bereich | Umfang |
+|---|---|
+| Rechtsklick auf Körper | gleiches Menü im Modell und im Browser: Werkstoff, Erscheinungsbild, Kennfarbe, Deckkraft, Ausschneiden, Kopieren, Einfügen, Sperren, Isolieren, Kantenlinien, Verlauf suchen und entfernen, Ausgabe |
+| Kollisionsgeometrie | je Körper für das Roboter-Modell: Netz, umhüllende Form, Quader, Zylinder, Kugel oder keine |
+| Ursprungsebenen | 50 mm groß, bei winzigen Modellen kleiner und bei sehr großen größer |
+| Einstellungen | Menüs gegliedert wie im Programm, Werkzeugleiste mit farbigen Symbolen und benannten Gruppen |
+| Dateiendungen | `.pfp` für Bilder und `.pf3d` für Modelle, die bisherigen bleiben lesbar |
+| KI-App verbinden | Anleitung mit fertigem Befehl oder Eintrag unter Einstellungen › KI |
+
+### KI-App auf diesem Rechner verbinden
+
+Unter Einstellungen › KI oder Hilfe › „KI-App verbinden (MCP)“ die App auswählen, den Befehl oder Eintrag kopieren und den Schritten folgen.
+Geschrieben wird in der KI-App, das eigene Abo genügt. Mit „MCP-Clients dürfen im offenen Fenster mitarbeiten“ siehst du jede Änderung im Fenster.
 
 ### Seit 0.2.4: MCP über das Netzwerk
 

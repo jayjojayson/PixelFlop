@@ -127,7 +127,7 @@ fn package(mut doc: Document, home: Option<&Path>, title: &str, into: &Path) -> 
         let list = fonts.into_iter().collect::<Vec<_>>().join("\n");
         write_atomic(&dir.join(t("Schriften.txt", "Fonts.txt")), format!("{list}\n").as_bytes())?;
     }
-    write_atomic(&dir.join(format!("{name}.pixelflop")), &project::encode(&doc)?)?;
+    write_atomic(&dir.join(format!("{name}.{}", io::OWN)), &project::encode(&doc)?)?;
     Ok((dir, missing))
 }
 
@@ -299,14 +299,14 @@ impl App {
         let Some(id) = self.need_smart() else { return };
         let Some(d) = self.d() else { return };
         let Some((doc, name)) = d.doc.smart_content(id).zip(d.doc.layer(id).map(|l| crate::extras::clean_name(&l.name))) else { return };
-        let first = if doc.layers.len() > 1 { "pixelflop" } else { "png" };
+        let first = if doc.layers.len() > 1 { io::OWN } else { "png" };
         let mut f = self.picker().set_title(title).set_file_name(format!("{name}.{first}"));
-        let list: [(&str, &[&str]); 6] = [("PixelFlop", &["pixelflop"]), ("PNG", &["png"]), ("PSD", &["psd"]), ("TIFF", &["tif", "tiff"]), ("JPEG", &["jpg", "jpeg"]), ("PDF", &["pdf"])];
+        let list: [(&str, &[&str]); 6] = [("PixelFlop", &[io::OWN, io::OWN_OLD]), ("PNG", &["png"]), ("PSD", &["psd"]), ("TIFF", &["tif", "tiff"]), ("JPEG", &["jpg", "jpeg"]), ("PDF", &["pdf"])];
         for (n, e) in list.iter().filter(|l| l.1[0] == first).chain(list.iter().filter(|l| l.1[0] != first)) {
             f = f.add_filter(*n, e);
         }
         if let Some(p) = f.save_file() {
-            let p = if crate::files::encodes().contains(&io::extension(&p).as_str()) { p } else { with_ext(p, first) };
+            let p = if crate::files::encodes().contains(&io::current(&io::extension(&p))) { p } else { with_ext(p, first) };
             self.smart_export_to(doc, p);
         }
     }
@@ -590,7 +590,7 @@ mod tests {
         std::fs::create_dir_all(d.join("Dateien")).unwrap();
         std::fs::write(d.join("Dateien/a.png"), b"x").unwrap();
         std::fs::write(d.join("b.png"), b"x").unwrap();
-        let doc = d.join("bild.pixelflop");
+        let doc = d.join("bild.pfp");
         assert_eq!(resolve(Some(&doc), "Dateien/a.png"), Some(d.join("Dateien/a.png")));
         assert_eq!(resolve(Some(&doc), "/gibt/es/nicht/b.png"), Some(d.join("b.png")));
         assert_eq!(resolve(Some(&doc), "C:\\Bilder\\b.png"), Some(d.join("b.png")));

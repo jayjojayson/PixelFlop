@@ -39,7 +39,7 @@ impl Net<'_> {
 /// Alles im Rahmen, passend zu dem, was gerade gefragt ist.
 pub fn found(d: &CadDoc, st: &State, eye: &Eye, r: Rect, whole: bool) -> Vec<(Pick, V3)> {
     let want = active_want(d);
-    let nets: Vec<Net> = st.bodies.iter().filter(|b| !d.hidden(b.id)).map(|b| Net { b, at: b.solid.verts.par_iter().map(|v| eye.to(*v)).collect() }).collect();
+    let nets: Vec<Net> = st.bodies.iter().filter(|b| !d.hidden(b.id) && !d.locked(b.id)).map(|b| Net { b, at: b.solid.verts.par_iter().map(|v| eye.to(*v)).collect() }).collect();
     let mut out = vec![];
     if matches!(want, None | Some(Want::Body | Want::Item)) {
         for n in &nets {

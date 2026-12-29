@@ -15,7 +15,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 /// Endung der Modelle.
-pub const EXT: &str = "pixelflop3d";
+pub const EXT: &str = pixelflop_core::io::OWN_3D[0];
 /// Formate, die Körper aufnehmen.
 pub const OUT: [&str; 5] = ["stl", "3mf", "obj", "ply", "step"];
 pub const IN: [&str; 18] = ["stl", "3mf", "obj", "ply", "off", "step", "stp", "iges", "igs", "brep", "brp", "fcstd", "pcd", "xyz", "pts", "asc", "emn", "kicad_pcb"];
@@ -713,8 +713,11 @@ pub fn load(data: &[u8]) -> Result<Model, Error> {
 }
 /// Liest ein Modell mit seinen früheren Ständen.
 pub fn load_all(data: &[u8]) -> Result<(Model, Vec<Version>), Error> {
+    if !data.starts_with(b"PK") {
+        return Err(Error::Foreign);
+    }
     let z = zip::Archive::open(data).map_err(|_| Error::Damaged)?;
-    let json = z.get("model.json").ok_or(Error::Damaged)?;
+    let json = z.get("model.json").ok_or(Error::Foreign)?;
     let v: serde_json::Value = serde_json::from_slice(&json).map_err(|_| Error::Damaged)?;
     if v["version"].as_u64().is_some_and(|v| v > VERSION as u64) {
         return Err(Error::Newer);
@@ -837,7 +840,8 @@ mod tests {
         let e = Design::new(m);
         assert!(e.errors.iter().all(Option::is_none));
         assert!((e.state().bodies[1].solid.mass().volume - d.state().bodies[0].solid.mass().volume).abs() < 0.01);
-        assert_eq!(load(b"x").unwrap_err(), Error::Damaged);
+        assert_eq!(load(b"x").unwrap_err(), Error::Foreign);
+        assert_eq!(load(b"PK\x03\x04").unwrap_err(), Error::Damaged);
         for (text, ext) in [(dxf(&s), "dxf"), (svg(&s), "svg")] {
             let r = read_sketch(text.as_bytes(), ext, PlaneRef::Xy).unwrap().regions();
             assert_eq!(r.len(), 2, "{ext}");

@@ -236,7 +236,7 @@ pub fn pictures(dir: &Path, deep: bool) -> Vec<PathBuf> {
         }
     }
     // Die Ebenen einer geänderten Fassung sind kein eigenes Foto.
-    let flat: HashSet<PathBuf> = v.iter().filter(|p| shelf::is_copy(p) && io::extension(p) != "pixelflop").map(|p| shelf::layers(p)).collect();
+    let flat: HashSet<PathBuf> = v.iter().filter(|p| shelf::is_copy(p) && !io::is_own(p)).flat_map(|p| [io::OWN, io::OWN_OLD].map(|e| p.with_extension(e))).collect();
     v.retain(|p| !flat.contains(p));
     v
 }
@@ -517,7 +517,7 @@ impl Photos {
             return Some(self.hand.swap_remove(i).1);
         }
         // Auch ohne Umweg über „Fotos“ geöffnete Ebenen finden zurück.
-        let layers = shelf::is_copy(p) && io::extension(p) == "pixelflop";
+        let layers = shelf::is_copy(p) && io::is_own(p);
         let copy = layers.then(|| shelf::flat_of(p)).flatten()?;
         Some(Origin { orig: shelf::origin(&copy)?, copy: Some(copy) })
     }
@@ -827,7 +827,7 @@ impl App {
             }
         }
         for d in &mut self.docs {
-            d.path = d.path.as_ref().map(|p| v.iter().find(|l| shelf::is_copy(&l.0) && shelf::layers(&l.0) == *p).map_or_else(|| new(p), |l| shelf::layers(&l.1)));
+            d.path = d.path.as_ref().map(|p| v.iter().find(|l| io::is_own(p) && shelf::is_copy(&l.0) && l.0.with_extension("") == p.with_extension("")).map_or_else(|| new(p), |l| l.1.with_extension(p.extension().unwrap_or_default())));
             if let Some(o) = &mut d.photo {
                 (o.orig, o.copy) = (new(&o.orig), o.copy.as_ref().map(new));
             }
@@ -965,7 +965,7 @@ impl App {
         }
         let o = flat::ExportOptions { quality: 95, dpi: doc.dpi, ..Default::default() };
         let r = crate::files::encode_file(&doc, &d.comp, &ext, &o).and_then(|(b, _)| {
-            if ext != "pixelflop" {
+            if io::current(&ext) != io::OWN {
                 write_atomic(&layers, &io::project::encode(&doc)?)?;
             }
             write_atomic(&copy, &b)

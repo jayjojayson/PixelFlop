@@ -396,7 +396,7 @@ impl App {
                     }
                 });
                 field(ui, t("Name", "Name"), |ui| _ = ui.add(TextEdit::singleline(&mut d.name).desired_width(180.0)));
-                let list = [("jpg", "JPEG"), ("png", "PNG"), ("webp", "WebP"), ("tif", "TIFF"), ("psd", "PSD"), ("pixelflop", "PixelFlop")];
+                let list = [("jpg", "JPEG"), ("png", "PNG"), ("webp", "WebP"), ("tif", "TIFF"), ("psd", "PSD"), (io::OWN, "PixelFlop")];
                 field(ui, "Format", |ui| _ = choice(ui, "drop-ext", &mut d.ext, &list, 120.0));
                 if d.ext == "jpg" {
                     slider(ui, t("Qualität", "Quality"), &mut d.quality, 1.0..=100.0, "");

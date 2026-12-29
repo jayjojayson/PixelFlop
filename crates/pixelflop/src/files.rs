@@ -26,7 +26,7 @@ pub fn stem(title: &str) -> String {
 }
 /// Ergänzt die Endung, wenn der Dialog keine geliefert hat.
 pub fn with_ext(p: PathBuf, ext: &str) -> PathBuf {
-    if io::extension(&p) == ext {
+    if io::current(&io::extension(&p)) == ext {
         return p;
     }
     let mut s = p.into_os_string();
@@ -71,7 +71,7 @@ impl Session {
     }
     fn files(&self, uid: u64) -> Option<[PathBuf; 2]> {
         let d = self.dir.as_ref()?;
-        Some([d.join(format!("{uid}.pixelflop")), d.join(format!("{uid}.json"))])
+        Some([d.join(format!("{uid}.{}", io::OWN)), d.join(format!("{uid}.json"))])
     }
     pub fn forget(&self, uid: u64) {
         for f in self.files(uid).into_iter().chain(self.files3d(uid)).flatten() {
@@ -96,7 +96,7 @@ fn orphans() -> (Vec<Backup>, Vec<PathBuf>) {
             continue;
         }
         for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
-            if ["pixelflop", pixelflop_cad::io::EXT].contains(&io::extension(&f).as_str()) {
+            if [io::OWN, pixelflop_cad::io::EXT].contains(&io::current(&io::extension(&f))) {
                 let info = std::fs::read(f.with_extension("json")).ok().and_then(|b| serde_json::from_slice::<Backup>(&b).ok());
                 let mut b = info.unwrap_or(Backup { title: file_name(&f), path: None, photo: None, file: PathBuf::new() });
                 b.file = f;
@@ -166,7 +166,7 @@ impl Layered {
 
 /// Endungen, die `encode_file` schreibt.
 pub fn encodes() -> Vec<&'static str> {
-    let mut v = vec!["pixelflop", "pdf"];
+    let mut v = vec![io::OWN, "pdf"];
     v.extend(Layered::ALL.iter().flat_map(|l| l.ext()));
     v.extend(io::flat::Format::here().map(|f| f.ext()));
     v.push("jpeg");
@@ -176,7 +176,7 @@ pub fn encodes() -> Vec<&'static str> {
 }
 /// Schreibt ein Dokument in dem Format, das zur Endung gehört; mit Ebenen, wo es geht.
 pub fn encode_file(doc: &Document, comp: &Compositor, ext: &str, o: &io::flat::ExportOptions) -> io::Result<(Vec<u8>, Vec<io::Note>)> {
-    if ext == "pixelflop" {
+    if io::current(ext) == io::OWN {
         return project::encode(doc).map(|b| (b, vec![]));
     }
     // Ein TIFF mit nur einer Ebene braucht keinen Ebenenteil.
@@ -203,7 +203,7 @@ impl App {
     }
 
     pub fn open_dialog(&mut self) {
-        let models = [&[pixelflop_cad::io::EXT][..], &pixelflop_cad::io::IN[..]].concat();
+        let models = [&io::OWN_3D[..], &pixelflop_cad::io::IN[..]].concat();
         let all = [io::OPEN_EXT, crate::film::EXT, &models[..], &[crate::ext::EXT]].concat();
         let files = self
             .picker()
@@ -211,7 +211,7 @@ impl App {
             .add_filter(t("Bilder und 3D-Modelle", "Images and 3D models"), &all)
             .add_filter(t("Alle Bildformate", "All image formats"), io::OPEN_EXT)
             .add_filter(t("3D-Modelle", "3D models"), &models)
-            .add_filter("PixelFlop", &["pixelflop"])
+            .add_filter("PixelFlop", &[&[io::OWN, io::OWN_OLD][..], &io::OWN_3D].concat())
             .add_filter("PSD, PSB", &["psd", "psb"])
             .add_filter(t("Rohdaten von Kameras", "Camera raw files"), io::raw::EXT)
             .add_filter("PDF", &["pdf"])
@@ -259,7 +259,7 @@ impl App {
                 return done;
             }
             let r = io::open(&p);
-            let kept = keep.filter(|_| r.is_ok() && io::extension(&p) == "pixelflop").and_then(|d| crate::memory::recall(&p, &d));
+            let kept = keep.filter(|_| r.is_ok() && io::is_own(&p)).and_then(|d| crate::memory::recall(&p, &d));
             Box::new(move |a: &mut App| match r {
                 Ok(o) => {
                     // Nur das eigene Format lässt sich verlustfrei an Ort und Stelle speichern.
@@ -298,7 +298,7 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    /// Speichert als `.pixelflop`. Andere Formate entstehen über Export. Gibt zurück, ob gespeichert wurde.
+    /// Speichert im eigenen Format. Andere Formate entstehen über Export. Gibt zurück, ob gespeichert wurde.
     pub fn save(&mut self, i: usize, save_as: bool) -> bool {
         self.finish_modes();
         if !save_as {
@@ -310,17 +310,17 @@ impl App {
             }
         }
         let Some(d) = self.docs.get(i) else { return false };
-        let own = d.path.clone().filter(|p| !save_as && io::extension(p) == "pixelflop");
+        let own = d.path.clone().filter(|p| !save_as && io::is_own(p));
         let path = match own {
             Some(p) => p,
             None => {
                 let f = self
                     .picker()
                     .set_title(t("Projekt speichern", "Save Project"))
-                    .add_filter("PixelFlop", &["pixelflop"])
-                    .set_file_name(format!("{}.pixelflop", stem(&d.title)));
+                    .add_filter("PixelFlop", &[io::OWN, io::OWN_OLD])
+                    .set_file_name(format!("{}.{}", stem(&d.title), io::OWN));
                 match f.save_file() {
-                    Some(p) => with_ext(p, "pixelflop"),
+                    Some(p) => with_ext(p, io::OWN),
                     None => return false,
                 }
             }
@@ -578,7 +578,7 @@ impl App {
     pub fn recover(&mut self, v: Vec<Backup>, dirs: Vec<PathBuf>) {
         let mut failed = 0;
         for b in v {
-            if io::extension(&b.file) == pixelflop_cad::io::EXT {
+            if io::current(&io::extension(&b.file)) == pixelflop_cad::io::EXT {
                 match std::fs::read(&b.file).ok().and_then(|x| pixelflop_cad::io::load(&x).ok()) {
                     Some(m) => {
                         self.cad_add(m, b.title, b.path);

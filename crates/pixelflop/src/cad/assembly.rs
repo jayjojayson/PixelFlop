@@ -416,7 +416,7 @@ impl App {
             }
             CadCmd::PartList => self.dialog = Some(Dialog::Ask(Ask::Cad(super::looks::CadAsk::Parts))),
             CadCmd::Link => {
-                let mut kinds = vec![cad_io::EXT];
+                let mut kinds = io::OWN_3D.to_vec();
                 kinds.extend(cad_io::IN);
                 let title = c.name();
                 let Some(p) = self.picker().set_title(title).add_filter(title, &kinds).pick_file() else { return };
@@ -441,7 +441,7 @@ impl App {
             return;
         }
         let mut m = d.design.model.clone();
-        let r = std::fs::read(p).map_err(|e| Error::File(e.to_string())).and_then(|b| m.link(p.to_string_lossy().into_owned(), &b, &io::extension(p)));
+        let r = std::fs::read(p).map_err(|e| Error::File(e.to_string())).and_then(|b| m.link(p.to_string_lossy().into_owned(), &b, &io::kind(p)));
         match r {
             Ok(id) => {
                 d.design.edit(t("Verknüpfte Datei", "Linked File"), |x| *x = m);

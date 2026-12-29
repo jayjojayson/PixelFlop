@@ -52,7 +52,9 @@ fn followers(p: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> {
     let [a, b, _] = places(p);
     let mut v = vec![(a, beside(to, ".pixelflop.xmp")), (b, beside(to, ".xmp"))];
     if is_copy(p) && layers(p) != p {
-        v.push((layers(p), layers(to)));
+        let from = layers(p);
+        let to = to.with_extension(from.extension().unwrap_or_default());
+        v.push((from, to));
     }
     v.retain(|f| f.0.exists());
     v
@@ -77,7 +79,11 @@ pub fn is_copy(p: &Path) -> bool {
 }
 /// Datei mit den Ebenen einer geänderten Fassung. Sie liegt daneben und heißt genauso.
 pub fn layers(copy: &Path) -> PathBuf {
-    copy.with_extension("pixelflop")
+    if io::is_own(copy) {
+        return copy.into();
+    }
+    let (new, old) = (copy.with_extension(io::OWN), copy.with_extension(io::OWN_OLD));
+    if !new.exists() && old.exists() { old } else { new }
 }
 /// Das passende Original unter mehreren Dateien gleichen Namens: erst dieselbe Endung, dann Kameradateien.
 fn best<'a>(copy: &Path, list: impl Iterator<Item = &'a PathBuf>) -> Option<&'a PathBuf> {
@@ -98,13 +104,14 @@ pub fn origin(copy: &Path) -> Option<PathBuf> {
 /// Fertiges Bild zu einer Datei mit Ebenen.
 pub fn flat_of(layers: &Path) -> Option<PathBuf> {
     let s = stem(layers);
-    siblings(layers).into_iter().find(|f| f != layers && stem(f) == s)
+    siblings(layers).into_iter().find(|f| f != layers && !io::is_own(f) && stem(f) == s)
 }
 /// Freier Name für eine neue geänderte Fassung. Formate, die sich nicht gut schreiben lassen, werden zu JPEG oder PNG.
 pub fn copy_name(orig: &Path) -> PathBuf {
     let own = io::extension(orig);
     let ext = match own.as_str() {
-        "png" | "webp" | "tif" | "tiff" | "bmp" | "tga" | "qoi" | "jpg" | "jpeg" | "psd" | "psb" | "pixelflop" => own.as_str(),
+        "png" | "webp" | "tif" | "tiff" | "bmp" | "tga" | "qoi" | "jpg" | "jpeg" | "psd" | "psb" => own.as_str(),
+        io::OWN | io::OWN_OLD => io::OWN,
         "heic" if flat::Format::here().any(|f| f == flat::Format::Heic) => "heic",
         "gif" | "svg" | "ico" | "ora" | "kra" | "xcf" | "pdn" => "png",
         "exr" | "hdr" => "exr",
@@ -629,7 +636,7 @@ pub fn plan(list: &[&Photo], p: &Pattern) -> Vec<(PathBuf, PathBuf)> {
     for q in list.iter().filter(|q| dirs.insert(q.path.parent())) {
         for f in siblings(&q.path).into_iter().filter(|f| is_copy(f) && !from.contains(f)) {
             // Die Datei mit den Ebenen geht beim Umbenennen von selbst mit.
-            if io::extension(&f) == "pixelflop" && flat_of(&f).is_some() {
+            if io::is_own(&f) && flat_of(&f).is_some() {
                 continue;
             }
             later.extend(origin(&f).filter(|o| from.contains(o)).map(|o| (f, o)));
@@ -784,7 +791,10 @@ mod tests {
         let c = copy_name(&a);
         assert_eq!(c, d.join("IMG_1_changed_copy.jpg"));
         make("IMG_1_changed_copy.jpg");
+        assert_eq!(layers(&c), d.join("IMG_1_changed_copy.pfp"));
+        // Ebenen aus früheren Versionen behalten ihre lange Endung.
         make("IMG_1_changed_copy.pixelflop");
+        assert_eq!(layers(&c), d.join("IMG_1_changed_copy.pixelflop"));
         assert_eq!(copy_name(&a), d.join("IMG_1_changed_copy-2.jpg"));
         assert_eq!(copy_name(&d.join("X.NEF")), d.join("X_changed_copy.jpg"));
         assert!(origin(&c).as_ref() == Some(&a) && origin(&a).is_none() && flat_of(&layers(&c)) == Some(c.clone()));

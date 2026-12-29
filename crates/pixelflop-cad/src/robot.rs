@@ -15,6 +15,43 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
+/// Form, mit der ein Körper in Simulationen anstößt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Crash {
+    /// Das Netz selbst.
+    #[default]
+    Mesh,
+    Hull,
+    Box,
+    Cylinder,
+    Sphere,
+    None,
+}
+impl Crash {
+    pub const ALL: [Crash; 6] = [Crash::Mesh, Crash::Hull, Crash::Box, Crash::Cylinder, Crash::Sphere, Crash::None];
+}
+/// Umschließende Grundform als URDF-Geometrie; ohne Wert braucht es ein Netz.
+fn simple(s: &Solid, c: Crash) -> Option<String> {
+    let b = s.bounds();
+    let (mid, size) = (b.center(), b.size());
+    let place = |rpy: &str| format!("<origin xyz=\"{}\" rpy=\"{rpy}\"/>", three(mul(mid, 1e-3)));
+    Some(match c {
+        Crash::Box => format!("{}<geometry><box size=\"{}\"/></geometry>", place("0 0 0"), three(mul(size, 1e-3))),
+        Crash::Sphere => {
+            let r = s.verts.iter().map(|v| dist(*v, mid)).fold(0.0, f64::max);
+            format!("{}<geometry><sphere radius=\"{}\"/></geometry>", place("0 0 0"), num(r * 1e-3))
+        }
+        Crash::Cylinder => {
+            // Die Achse, um die der Zylinder am wenigsten Platz braucht.
+            let round = |k: usize| s.verts.iter().map(|v| { let d = sub(*v, mid); (dot(d, d) - d[k] * d[k]).max(0.0).sqrt() }).fold(0.0, f64::max);
+            let (k, r) = (0..3).map(|k| (k, round(k))).min_by(|a, b| (a.1 * a.1 * size[a.0]).total_cmp(&(b.1 * b.1 * size[b.0])))?;
+            let turn = ["0 1.570796327 0", "1.570796327 0 0", "0 0 0"][k];
+            format!("{}<geometry><cylinder radius=\"{}\" length=\"{}\"/></geometry>", place(turn), num(r * 1e-3), num(size[k] * 1e-3))
+        }
+        Crash::Mesh | Crash::Hull | Crash::None => return None,
+    })
+}
 pub struct Robot {
     /// ZIP-Datei mit URDF und Netzen.
     pub data: Vec<u8>,
@@ -98,9 +135,27 @@ pub fn urdf(m: &Model, st: &State, vars: &Vars, title: &str, skip: &dyn Fn(BodyI
             c = mad(c, d, rho);
             (0..3).for_each(|i| t[i] = mad(t[i], q[i], rho));
             let file = format!("meshes/{}.stl", names.take(&format!("{name}_{label}"), "body"));
-            let mesh = format!("{}<geometry><mesh filename=\"{file}\" scale=\"0.001 0.001 0.001\"/></geometry>", origin(&Map::ONE));
+            let shape = |file: &str| format!("{}<geometry><mesh filename=\"{file}\" scale=\"0.001 0.001 0.001\"/></geometry>", origin(&Map::ONE));
+            let mesh = shape(&file);
             let rgb = color.map(|c| num((f64::from(c) / 255.0 * 1e3).round() / 1e3)).join(" ");
-            _ = writeln!(shapes, "    <visual>{mesh}<material name=\"{}\"><color rgba=\"{rgb} 1\"/></material></visual>\n    <collision>{mesh}</collision>", file[7..file.len() - 4].to_string() + "_color");
+            let crash = m.look(m.asm.source(*b)).map_or(Crash::Mesh, |l| l.crash);
+            let hit = match crash {
+                Crash::None => String::new(),
+                Crash::Hull => {
+                    let (v, t) = crate::solid::hull_mesh(&s.verts);
+                    match Solid::from_soup(v, t, 0) {
+                        Ok(h) => {
+                            let file = format!("{}_hull.stl", &file[..file.len() - 4]);
+                            files.push((file.clone(), stl(&[Part { name: label.clone(), solid: Arc::new(h), color }]), true));
+                            shape(&file)
+                        }
+                        Err(_) => mesh.clone(),
+                    }
+                }
+                c => simple(&s, c).unwrap_or_else(|| mesh.clone()),
+            };
+            let hit = if hit.is_empty() { hit } else { format!("\n    <collision>{hit}</collision>") };
+            _ = writeln!(shapes, "    <visual>{mesh}<material name=\"{}\"><color rgba=\"{rgb} 1\"/></material></visual>{hit}", file[7..file.len() - 4].to_string() + "_color");
             files.push((file, stl(&[Part { name: label, solid: Arc::new(s), color }]), true));
         }
         if kg > 0.0 {
@@ -272,6 +327,21 @@ mod tests {
             let n = attr(&x[x.find(&format!("<link name=\"{}\"", ["", "Arm_1", "Groesse"][c])).unwrap()..], "mesh", "filename").to_string();
             let (s, _) = crate::io::read(&z.get(&format!("Mein_Roboter/{n}")).unwrap(), "stl", 1).unwrap();
             assert!(dist(at.at(s.mass().center), want) < 1e-3, "{c}: {:?} {want:?}", at.at(s.mass().center));
+        }
+        // Gewählte Kollisionsgeometrie statt des genauen Netzes.
+        for (c, want) in [(Crash::Mesh, ""), (Crash::Hull, "_hull.stl"), (Crash::Box, "<box size=\"0.04 0.04 0.02\"/>"), (Crash::Cylinder, "<cylinder"), (Crash::Sphere, "<sphere"), (Crash::None, "")] {
+            d.model.look_mut(ids[0]).crash = c;
+            let r = urdf(&d.model, &st, &vars, "R", &|_| false, &|b| (format!("k{}", b.0), [200, 100, 50], 8)).unwrap();
+            let z = zip::Archive::open(&r.data).unwrap();
+            let x = String::from_utf8(z.get("R/R.urdf").unwrap()).unwrap();
+            let link = &x[x.find("<link name=\"Sockel\"").unwrap()..];
+            let hit = link[..link.find("</link>").unwrap()].split("<collision>").nth(1);
+            assert_eq!(hit.is_some(), c != Crash::None, "{link}");
+            if c == Crash::Mesh {
+                assert!(hit.unwrap().contains("<mesh") && !hit.unwrap().contains("_hull"));
+            } else if let Some(h) = hit {
+                assert!(h.contains(want), "{h}");
+            }
         }
     }
 }

@@ -3,12 +3,14 @@
   <mime-type type="application/x-pixelflop">
     <comment>PixelFlop project</comment>
     <comment xml:lang="de">PixelFlop-Projekt</comment>
+    <glob pattern="*.pfp"/>
     <glob pattern="*.pixelflop"/>
     <icon name="pixelflop"/>
   </mime-type>
   <mime-type type="application/x-pixelflop3d">
     <comment>PixelFlop 3D model</comment>
     <comment xml:lang="de">PixelFlop-3D-Modell</comment>
+    <glob pattern="*.pf3d"/>
     <glob pattern="*.pixelflop3d"/>
     <icon name="pixelflop"/>
   </mime-type>

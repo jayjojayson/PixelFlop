@@ -40,10 +40,10 @@ Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
-de.Associate=PixelFlop-Dateien (.pixelflop, .pixelflop3d, .pfext) mit PixelFlop öffnen
-en.Associate=Open PixelFlop files (.pixelflop, .pixelflop3d, .pfext) with PixelFlop
-fr.Associate=Ouvrir les fichiers PixelFlop (.pixelflop, .pixelflop3d, .pfext) avec PixelFlop
-es.Associate=Abrir los archivos de PixelFlop (.pixelflop, .pixelflop3d, .pfext) con PixelFlop
+de.Associate=PixelFlop-Dateien (.pfp, .pf3d, .pfext) mit PixelFlop öffnen
+en.Associate=Open PixelFlop files (.pfp, .pf3d, .pfext) with PixelFlop
+fr.Associate=Ouvrir les fichiers PixelFlop (.pfp, .pf3d, .pfext) avec PixelFlop
+es.Associate=Abrir los archivos de PixelFlop (.pfp, .pf3d, .pfext) con PixelFlop
 de.Project=PixelFlop-Projekt
 en.Project=PixelFlop Project
 fr.Project=Projet PixelFlop
@@ -68,6 +68,9 @@ Name: "{autoprograms}\PixelFlop"; Filename: "{app}\pixelflop.exe"
 Name: "{autodesktop}\PixelFlop"; Filename: "{app}\pixelflop.exe"; Tasks: desktopicon
 
 [Registry]
+Root: HKA; Subkey: "Software\Classes\.pfp"; ValueType: string; ValueData: "PixelFlop.Project"; Flags: uninsdeletevalue; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\.pf3d"; ValueType: string; ValueData: "PixelFlop.Project"; Flags: uninsdeletevalue; Tasks: associate
+; Endungen bis 0.3.4
 Root: HKA; Subkey: "Software\Classes\.pixelflop"; ValueType: string; ValueData: "PixelFlop.Project"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\.pixelflop3d"; ValueType: string; ValueData: "PixelFlop.Project"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\.pfext"; ValueType: string; ValueData: "PixelFlop.Project"; Flags: uninsdeletevalue; Tasks: associate

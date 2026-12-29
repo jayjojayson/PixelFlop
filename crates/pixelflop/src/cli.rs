@@ -99,8 +99,8 @@ Angaben für output
 
 Ordner als Quelle meinen alle Bilder darin.
 
-3D-Modelle (pixelflop3d, step, stl, 3mf, obj) lassen sich ebenso umwandeln:
-  pixelflop convert teil.pixelflop3d --to teil.stl
+3D-Modelle (pf3d, step, stl, 3mf, obj) lassen sich ebenso umwandeln:
+  pixelflop convert teil.pf3d --to teil.stl
 
 Formate zum Schreiben: ";
     let en = "\
@@ -143,8 +143,8 @@ Options for output
 
 Folders as a source mean all images in them.
 
-3D models (pixelflop3d, step, stl, 3mf, obj) can be converted as well:
-  pixelflop convert part.pixelflop3d --to part.stl
+3D models (pf3d, step, stl, 3mf, obj) can be converted as well:
+  pixelflop convert part.pf3d --to part.stl
 
 Formats for writing: ";
     format!("{}{}", t(de, en), encodes().join(", "))
@@ -354,13 +354,13 @@ fn convert(args: &[OsString]) -> Res<i32> {
         return models(&files, &to, format, o.overwrite);
     }
     // Ein Ziel mit bekannter Endung, das kein Ordner ist, meint eine Datei.
-    let single = files.len() == 1 && !to.is_dir() && encodes().contains(&io::extension(&to).as_str());
+    let single = files.len() == 1 && !to.is_dir() && encodes().contains(&io::current(&io::extension(&to)));
     let ext = match (&format, single) {
         (Some(f), _) => f.clone(),
         (None, true) => io::extension(&to),
         _ => return Err(t("Bitte mit --format ein Zielformat angeben.", "Please give a target format with --format.").into()),
     };
-    if !encodes().contains(&ext.as_str()) {
+    if !encodes().contains(&io::current(&ext)) {
         return Err(format!("{} {ext}", t("Dieses Format kann PixelFlop nicht schreiben:", "PixelFlop cannot write this format:")));
     }
     if !single && !beside {
@@ -420,7 +420,7 @@ fn convert(args: &[OsString]) -> Res<i32> {
 fn models(files: &[PathBuf], to: &Path, format: Option<String>, overwrite: bool) -> Res<i32> {
     use crate::cad::tools;
     let known = tools::writes();
-    let single = files.len() == 1 && !to.is_dir() && known.contains(&io::extension(to).as_str());
+    let single = files.len() == 1 && !to.is_dir() && known.contains(&io::current(&io::extension(to)));
     let ext = match (format, single) {
         (Some(f), _) => f,
         (None, true) => io::extension(to),

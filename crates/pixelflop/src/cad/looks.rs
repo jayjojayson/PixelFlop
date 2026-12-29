@@ -223,7 +223,7 @@ fn legend(ui: &mut Ui, c: [u8; 4], name: &str, v: &str) {
 /// Liest ein Modell oder Netz zum Vergleichen.
 fn read_model(p: &Path) -> Result<Model, Error> {
     let b = std::fs::read(p).map_err(|e| Error::File(e.to_string()))?;
-    let ext = io::extension(p);
+    let ext = io::kind(p);
     if ext == cad_io::EXT { cad_io::load(&b) } else { super::mesh_file(&b, &ext, p).map(|m| m.0) }
 }
 
@@ -614,7 +614,7 @@ impl App {
                     c.with = With::File(PathBuf::new());
                 }
                 if ui.button(t("Wählen …", "Choose…")).clicked() {
-                    let mut e = vec![cad_io::EXT];
+                    let mut e = io::OWN_3D.to_vec();
                     e.extend(cad_io::IN);
                     if let Some(p) = self.picker().add_filter(t("3D-Modelle", "3D models"), &e).pick_file() {
                         c.with = With::File(p);

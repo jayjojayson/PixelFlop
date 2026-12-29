@@ -1,4 +1,4 @@
-//! Das eigene Format `.pixelflop`.
+//! Das eigene Format `.pfp`, bis 0.3.4 `.pixelflop`.
 //!
 //! Aufbau: `PIXELFLOP` | Version (1 Byte) | Länge des Kopfes (4 Byte, little endian) | Kopf als JSON | Datenblöcke.
 //! Version 1 stammt aus dem HTML-Entwurf und enthält je Ebene ein PNG. Version 2 legt Pixel und Masken als

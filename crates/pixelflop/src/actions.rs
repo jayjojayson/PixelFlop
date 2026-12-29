@@ -270,7 +270,7 @@ impl BatchFormat {
         match self {
             BatchFormat::Flat(f) => f.ext(),
             BatchFormat::Psd => "psd",
-            BatchFormat::Project => "pixelflop",
+            BatchFormat::Project => io::OWN,
         }
     }
 }

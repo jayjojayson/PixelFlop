@@ -17,7 +17,7 @@ pub enum Pick {
     Model(CadCmd),
 }
 #[derive(Default)]
-struct Rec {
+pub struct Rec {
     stack: Vec<Vec<Item>>,
     picks: Vec<Pick>,
 }
@@ -26,6 +26,11 @@ thread_local!(static REC: RefCell<Option<Rec>> = const { RefCell::new(None) });
 /// Werden die Menüs gerade für die Menüleiste des Systems mitgeschrieben statt gezeichnet?
 pub fn recording() -> bool {
     REC.with_borrow(|r| r.is_some())
+}
+thread_local!(static ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+/// Sollen beim Mitschreiben auch ausgeblendete Punkte und alle Menüs der Bilder dabei sein? So liest sie die Seite „Menüs“.
+pub fn complete() -> bool {
+    ALL.get()
 }
 fn push(i: Item) {
     REC.with_borrow_mut(|r| {
@@ -37,9 +42,20 @@ fn push(i: Item) {
         }
     });
 }
+/// Legt eine laufende Mitschrift beiseite, damit eine zweite dazwischen passt.
+pub struct Paused(Option<Rec>);
+pub fn pause() -> Paused {
+    Paused(REC.take())
+}
+pub fn resume(p: Paused) {
+    REC.set(p.0);
+}
 /// Untermenü, gezeichnet oder mitgeschrieben.
 pub fn sub(ui: &mut Ui, name: impl Into<String>, f: impl FnOnce(&mut Ui)) {
     let name = name.into();
+    if crate::custom::gone(&name) {
+        return;
+    }
     if !recording() {
         ui.menu_button(name, f);
         return;
@@ -121,7 +137,34 @@ pub struct System {
     monitor: Option<Arc<Profile>>,
 }
 
+/// Eintrag der Menüs, wie ihn die Einstellungen zeigen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Node {
+    Line,
+    Item(Cmd),
+    Menu(String, Vec<Node>),
+}
 impl App {
+    /// Aufbau der Menüs für Bilder in der vollen Anzeige, mit allen ausgeblendeten Punkten.
+    pub fn menu_tree(&mut self, ui: &mut Ui) -> Vec<Node> {
+        ALL.set(true);
+        let (items, picks) = self.record_menus(ui);
+        ALL.set(false);
+        let known = Cmd::all();
+        fn tree(v: Vec<Item>, picks: &[Pick], known: &[Cmd]) -> Vec<Node> {
+            v.into_iter()
+                .filter_map(|i| match i {
+                    Item::Line => Some(Node::Line),
+                    Item::Entry { id, .. } => match picks.get(id as usize)? {
+                        Pick::Main(c) if known.contains(c) => Some(Node::Item(*c)),
+                        _ => None,
+                    },
+                    Item::Menu { name, items, .. } => Some(Node::Menu(name, tree(items, picks, known))).filter(|n| !matches!(n, Node::Menu(_, l) if l.iter().all(|x| *x == Node::Line))),
+                })
+                .collect()
+        }
+        tree(items, &picks, &known)
+    }
     /// Schreibt alle Menüs mit, so wie sie gerade im Fenster stünden.
     pub fn record_menus(&mut self, ui: &mut Ui) -> (Vec<Item>, Vec<Pick>) {
         let picks = [Cmd::About, Cmd::Prefs, Cmd::Quit].map(Pick::Main).to_vec();

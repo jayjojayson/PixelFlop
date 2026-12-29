@@ -1,9 +1,9 @@
 //! Ansicht des Modells: Kamera, Auswahl mit der Maus, Griffe, Blickwürfel und Einblendungen.
 
-use super::cmd::{CadCmd, Group};
+use super::cmd::CadCmd;
 use super::form::{self, Part, Want, adapt};
 use super::looks::{GONE, NEW};
-use super::{CadDoc, Mode, Pick, num};
+use super::{CadDoc, Mode, Pick, menu, num};
 use crate::app::App;
 use crate::commands::Cmd;
 use crate::icons::Icon;
@@ -143,7 +143,7 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
         // Gewählte Körper zeigt vor allem ihr Umriss, damit der Werkstoff zu erkennen bleibt.
         if hot > 0.0 && !sketching {
             s.lines.extend(edge_lines(&b.solid, rgba(k.accent2, if hot > 0.12 { 1.0 } else { 0.7 }), if hot > 0.12 { 2.2 } else { 1.6 }, false));
-        } else if d.edges || d.wire || !extras {
+        } else if (d.edges || d.wire || !extras) && look.is_none_or(|l| !l.bare) {
             let c = if s.wire || sketching { rgba(k.muted, 0.8) } else { rgba(ink, 0.85) };
             s.lines.extend(edge_lines(&b.solid, c, if sketching { 1.0 } else { 1.25 }, true));
         }
@@ -237,23 +237,51 @@ fn ground(d: &CadDoc, k: &Tokens) -> Vec<Line> {
 const BRAND_CAP: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
 pub const AXES: [Color32; 3] = [Color32::from_rgb(0xe5, 0x53, 0x4b), Color32::from_rgb(0x3e, 0xb8, 0x6a), Color32::from_rgb(0x4f, 0x8c, 0xff)];
 
-/// Größe der gezeigten Ebenen.
+/// Größe eigener Ebenen und der Achsen.
 fn plane_size(b: &Bounds) -> f64 {
     (math::len(b.size()) * 0.3).clamp(5.0, 1e5)
+}
+/// Halbe Kantenlänge der Grundebenen: 50 mm im Ganzen, bei kleinen Modellen weniger, bei sehr großen gerade noch gut zu treffen.
+pub fn base_size(b: &Bounds) -> f64 {
+    let far = math::len(b.size());
+    (far * 0.3).clamp(5.0, 25.0).max(far * 0.04)
 }
 fn quad(f: &Frame, r: f64) -> [V3; 4] {
     [[-r, -r], [r, -r], [r, r], [-r, r]].map(|p| f.at(p))
 }
+/// Plätze der Namen im Fenster. An den kleinen Grundebenen stehen sie außen an einer freien Ecke, damit sie sich nicht verdecken.
+fn plane_names(eye: &Eye, l: &[(PlaneRef, Frame, f64)]) -> Vec<Option<Rect>> {
+    let mut used: Vec<Rect> = vec![];
+    l.iter()
+        .map(|(r, f, s)| {
+            let size = vec2(form::plane_name(r).chars().count() as f32 * 6.2 + 4.0, 15.0);
+            let v = quad(f, *s).map(|v| eye.to(v));
+            let r = if matches!(r, PlaneRef::Xy | PlaneRef::Xz | PlaneRef::Yz) {
+                let mid = eye.to(f.at([0.0; 2]))?;
+                let spots: Vec<Rect> = [3, 2, 0, 1].iter().filter_map(|i| v[*i]).map(|q| {
+                    let side = |d: f32| if d < 0.0 { -1.0 } else { 1.0 };
+                    let (x, y) = (side(q.x - mid.x), side(q.y - mid.y));
+                    Rect::from_center_size(q + vec2(x * (size.x / 2.0 + 3.0), y * 9.0), size)
+                }).collect();
+                *spots.iter().find(|s| !used.iter().any(|u| u.expand(2.0).intersects(**s))).or(spots.first())?
+            } else {
+                Rect::from_min_size(v[3]? + vec2(6.0, 4.0), size)
+            };
+            used.push(r);
+            Some(r)
+        })
+        .collect()
+}
 /// Ebenen und Achsen, die gerade zu sehen und zu treffen sind.
 fn planes(d: &CadDoc, st: &State, b: &Bounds) -> Vec<(PlaneRef, Frame, f64)> {
     let want = matches!(d.mode, Mode::Place) || active_want(d) == Some(Want::Plane);
-    let r = plane_size(b);
+    let (r, own) = (base_size(b), plane_size(b) * 0.8);
     let mut v = vec![];
     if want || (d.origin && !matches!(&d.mode, Mode::Sketch(_)) && !matches!(&d.mode, Mode::Form(f) if matches!(f.kind, Kind::Cage { .. } | Kind::Clay { .. }))) {
         v.extend([(PlaneRef::Xy, Frame::XY, r), (PlaneRef::Xz, Frame::XZ, r), (PlaneRef::Yz, Frame::YZ, r)]);
     }
     if !matches!(d.mode, Mode::Sketch(_)) {
-        v.extend(st.planes.iter().filter(|(i, _)| d.seen(**i) && d.design.model.step(**i).is_some_and(|s| !matches!(s.kind, Kind::Canvas { .. }))).map(|(i, f)| (PlaneRef::Made(*i), *f, r * 0.8)));
+        v.extend(st.planes.iter().filter(|(i, _)| d.seen(**i) && d.design.model.step(**i).is_some_and(|s| !matches!(s.kind, Kind::Canvas { .. }))).map(|(i, f)| (PlaneRef::Made(*i), *f, own)));
     }
     v
 }
@@ -304,7 +332,8 @@ pub fn hits(d: &CadDoc, st: &State, eye: &Eye, at: Pos2) -> Vec<(Pick, V3)> {
     let (o, dir) = eye.ray(at);
     let clip = slab(d);
     let seen = |p: V3| clip.is_none_or(|(n, h)| dot(n, p) <= h + 1e-6);
-    let bodies: Vec<_> = st.bodies.iter().filter(|b| !d.hidden(b.id)).collect();
+    let free = matches!(d.mode, Mode::Measure(_));
+    let bodies: Vec<_> = st.bodies.iter().filter(|b| !d.hidden(b.id) && (free || !d.locked(b.id))).collect();
     let face = bodies
         .iter()
         .filter_map(|b| {
@@ -372,23 +401,45 @@ pub fn hits(d: &CadDoc, st: &State, eye: &Eye, at: Pos2) -> Vec<(Pick, V3)> {
     for x in [pt, a, c, e].into_iter().flatten() {
         out.push((x.2, x.1));
     }
+    // Ebenen liegen im Bild über den Körpern. An Rand und Namen sind sie deshalb vor jeder Fläche zu treffen, die kleinen
+    // Grundebenen eines größeren Modells überall. Erscheinen sie nur für einen Befehl von selbst, geht die Fläche vor.
+    let grip = if d.origin { 6.0 } else { 2.5 };
+    let (mut top, mut pl) = (vec![], vec![]);
+    let all = planes(d, st, &bounds);
+    let names = plane_names(eye, &all);
+    for ((r, f, s), name) in all.into_iter().zip(names) {
+        let edge = quad(&f, s).map(|v| eye.to(v));
+        let rim = (0..4).any(|i| matches!((edge[i], edge[(i + 1) % 4]), (Some(a), Some(b)) if reach(at, a, b) <= grip));
+        let name = name.is_some_and(|r| r.contains(at));
+        let small = d.origin && matches!(r, PlaneRef::Xy | PlaneRef::Xz | PlaneRef::Yz) && math::len(bounds.size()) > s * 5.0;
+        let q = eye.on(at, &f);
+        let w = q.map_or(f.o, |q| f.at(q));
+        let inside = q.is_some_and(|q| q[0].abs() <= s && q[1].abs() <= s);
+        let far = dot(sub(w, o), dir);
+        if rim || name || inside && small {
+            top.push((far, Pick::Plane(r), w));
+        } else if inside {
+            pl.push((far, Pick::Plane(r), w));
+        }
+    }
+    for l in [&mut top, &mut pl] {
+        l.sort_by(|a: &(f64, Pick, V3), b| a.0.total_cmp(&b.0));
+    }
+    out.extend(top.into_iter().map(|p| (p.1, p.2)));
     if let Some((_, p, w)) = reg {
         out.push((p, w));
     }
     if let Some((t, b, f)) = face {
         out.push((Pick::Face(b, f), mad(o, dir, t)));
     }
-    let mut pl: Vec<(f64, Pick, V3)> = planes(d, st, &bounds)
-        .into_iter()
-        .filter_map(|(r, f, s)| {
-            let q = eye.on(at, &f)?;
-            let w = f.at(q);
-            (q[0].abs() <= s && q[1].abs() <= s).then(|| (dot(sub(w, o), dir), Pick::Plane(r), w))
-        })
-        .collect();
-    pl.sort_by(|a, b| a.0.total_cmp(&b.0));
     out.extend(pl.into_iter().map(|p| (p.1, p.2)));
     out
+}
+/// Abstand eines Punkts von einer Strecke im Fenster.
+fn reach(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let v = b - a;
+    let k = if v.length_sq() > 0.0 { ((p - a).dot(v) / v.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    (a + v * k).distance(p)
 }
 fn thing<'a>(p: &Pick, st: &'a State) -> Option<Thing<'a>> {
     Some(match p {
@@ -465,11 +516,11 @@ fn blend(a: &Camera, b: &Camera, k: f64) -> Camera {
 
 enum Do {
     Run(CadCmd),
-    Cmd(Cmd),
     Sketch(PlaneRef),
     Edit(u32),
     Toast(&'static str),
     Join(Pick, V3),
+    Menu(menu::Job),
 }
 
 impl App {
@@ -480,6 +531,7 @@ impl App {
         let blocked = self.dialog.is_some();
         let resp = ui.interact(whole, Id::unique("cad-view"), if blocked { Sense::hover() } else { Sense::click_and_drag() });
         let simple = self.set.simple;
+        let clip = self.cad.clip.is_some();
         let mut todo = vec![];
         self.form_apply();
         let still = k.still;
@@ -670,25 +722,17 @@ impl App {
             }
             _ => {}
         }
-        // Rechtsklick öffnet die passenden Befehle.
+        // Rechtsklick wählt, was darunter liegt, und öffnet die passenden Befehle.
         if !sketching {
-            let any = !d.sel.is_empty();
-            let list: Vec<CadCmd> = context_list(d);
+            if resp.secondary_clicked() && !on_cube && !playing && matches!(d.mode, Mode::Idle) {
+                d.aim(d.hover.clone());
+                d.rev += 1;
+            }
+            let d = &*d;
             resp.context_menu(|ui| {
-                ui.set_min_width(200.0);
-                for c in list.iter().filter(|c| !simple || c.simple()) {
-                    if ui.button(c.name()).clicked() {
-                        todo.push(Do::Run(*c));
-                        ui.close();
-                    }
-                }
-                if any {
-                    ui.separator();
-                    if ui.button(t("Löschen", "Delete")).clicked() {
-                        todo.push(Do::Cmd(Cmd::Clear));
-                        ui.close();
-                    }
-                }
+                let mut jobs = vec![];
+                menu::show(ui, &menu::list(d, d.sel.first().map(|p| &p.0).filter(|_| matches!(d.mode, Mode::Idle)), clip), simple, &mut jobs);
+                todo.extend(jobs.into_iter().map(Do::Menu));
             });
         }
 
@@ -782,11 +826,11 @@ impl App {
         for x in todo {
             match x {
                 Do::Run(c) => self.cad_run(c),
-                Do::Cmd(c) => self.run(c),
                 Do::Sketch(p) => self.sketch_new(p),
                 Do::Edit(i) => self.form_edit(i),
                 Do::Toast(s) => self.toast(s),
                 Do::Join(p, w) => self.join_pick(&(p, w)),
+                Do::Menu(j) => self.cad_job(j),
             }
         }
     }
@@ -864,6 +908,15 @@ impl App {
                 }
             }
         });
+        if !d.solo.is_empty() && matches!(d.mode, Mode::Idle) {
+            let name = t("Isolieren beenden", "End Isolation");
+            let wide = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.5), k.text).size().x + 28.0;
+            show(ui, Rect::from_center_size(pos2(r.center().x, r.min.y + 26.0), vec2(wide, 32.0)), &mut |ui| {
+                if ui.button(name).clicked() {
+                    todo.push(Do::Menu(menu::Job::Solo));
+                }
+            });
+        }
         if let Some(mut s) = d.section {
             let bounds = d.bounds();
             let b = Rect::from_center_size(pos2(r.center().x, r.max.y - 70.0), vec2(if simple { 360.0 } else { 540.0 }, 36.0));
@@ -935,6 +988,9 @@ impl App {
             if !typing && self.sketch_typed(&e) {
                 continue;
             }
+            if !typing && matches!(self.m().map(|d| &d.mode), Some(Mode::Idle)) && self.body_key(&e) {
+                continue;
+            }
             let Event::Key { key, pressed: true, modifiers: m, repeat, .. } = e else { continue };
             let form = matches!(self.m().map(|d| &d.mode), Some(Mode::Form(_)));
             // Beim Umbenennen gehören Eingabe und Escape dem Textfeld.
@@ -1003,18 +1059,6 @@ impl App {
                 d.rev += 1;
             }
         }
-    }
-}
-fn context_list(d: &CadDoc) -> Vec<CadCmd> {
-    use CadCmd::*;
-    match d.sel.first().or(d.hover.as_ref()).map(|p| &p.0) {
-        Some(Pick::Face(..)) => vec![Sketch, PushPull, Hole, Shell, Fillet, Chamfer, DeleteFace, SplitFace, Emboss, PlaneOffset, Alike, Joint, LayFlat, SkinCopy, LookAt],
-        Some(Pick::Edge(..)) => vec![Fillet, Chamfer, Chain, Alike, SkinFill, SkinExtend, Joint, CadCmd::Axis, Measure],
-        Some(Pick::Body(_)) => vec![Move, Combine, Shell, Sculpt, Mirror, PatRect, PatCirc, Scale, Component, CompCopy, ExportStl, ExportStep, Remove],
-        Some(Pick::Comp(_)) => vec![CompCopy, Contact, Joint, Bolts, ExportStl, ExportStep],
-        Some(Pick::Sketch(_) | Pick::Region(..) | Pick::Curve(..)) => vec![Extrude, Revolve, SkinPull, EditSketch, Hole, ExportSketch],
-        Some(Pick::Plane(_)) => vec![Sketch, PlaneOffset, LookAt],
-        _ => CadCmd::ALL.iter().copied().filter(|c| c.group() == Group::Sketch).chain([Box, Cylinder, Fit, Home]).collect(),
     }
 }
 /// Vier gleich große Felder mit schmaler Fuge.
@@ -1124,7 +1168,9 @@ fn overlays(d: &CadDoc, st: &State, eye: &Eye, p: &Painter, sel: &[Pick]) {
     let k = tk();
     let b = d.bounds();
     let hot = |x: &Pick| sel.contains(x) || d.hover.as_ref().is_some_and(|h| h.0 == *x);
-    for (r, f, s) in planes(d, st, &b) {
+    let all = planes(d, st, &b);
+    let names = plane_names(eye, &all);
+    for ((r, f, s), name) in all.into_iter().zip(names) {
         let c = match r {
             PlaneRef::Xy => AXES[2],
             PlaneRef::Xz => AXES[1],
@@ -1133,8 +1179,8 @@ fn overlays(d: &CadDoc, st: &State, eye: &Eye, p: &Painter, sel: &[Pick]) {
         };
         let on = hot(&Pick::Plane(r.clone()));
         poly(p, eye, &quad(&f, s), c.gamma_multiply(if on { 0.32 } else { 0.10 }), Stroke::new(if on { 2.0 } else { 1.0 }, c.gamma_multiply(if on { 0.95 } else { 0.5 })));
-        if let Some(q) = eye.to(f.at([-s, s])) {
-            p.text(q + vec2(6.0, 4.0), Align2::LEFT_TOP, form::plane_name(&r), FontId::proportional(11.0), c.gamma_multiply(0.95));
+        if let Some(q) = name {
+            p.text(q.center(), Align2::CENTER_CENTER, form::plane_name(&r), FontId::proportional(11.0), c.gamma_multiply(0.95));
         }
     }
     for (r, a, b) in axes(d, st, &b) {

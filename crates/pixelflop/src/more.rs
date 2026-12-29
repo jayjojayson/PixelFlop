@@ -101,6 +101,7 @@ extras! {
     Simple, false, "Einfache Anzeige", "Simple View";
     Expert, false, "Expertenanzeige", "Expert View";
     Assistant, false, "Assistent und Befehlszeile", "Assistant and Command Line";
+    Connect, false, "KI-App verbinden (MCP) …", "Connect an AI App (MCP)…";
     Scripts, false, "Skripte", "Scripts";
     Extensions, false, "Erweiterungen verwalten …", "Manage Extensions…";
     Develop, false, "Foto entwickeln …", "Develop Photo…";
@@ -258,11 +259,11 @@ impl Extra {
     }
     /// Lässt laufende Modi in Ruhe.
     pub fn quiet(self) -> bool {
-        matches!(self, Extra::Timeline | Extra::Onion | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Timeline | Extra::Onion | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Connect | Extra::Scripts | Extra::Extensions | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Connect | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -433,9 +434,9 @@ impl App {
             }
             Extra::SaveCopy => {
                 let Some(d) = self.d() else { return };
-                let n = format!("{} {}.pixelflop", stem(&d.title), t("Kopie", "copy"));
-                let Some(p) = self.picker().set_title(name).add_filter("PixelFlop", &["pixelflop"]).set_file_name(n).save_file() else { return };
-                let p = with_ext(p, "pixelflop");
+                let n = format!("{} {}.{}", stem(&d.title), t("Kopie", "copy"), io::OWN);
+                let Some(p) = self.picker().set_title(name).add_filter("PixelFlop", &[io::OWN, io::OWN_OLD]).set_file_name(n).save_file() else { return };
+                let p = with_ext(p, io::OWN);
                 match project::encode(&d.doc).and_then(|b| write_atomic(&p, &b)) {
                     Ok(()) => self.toast(format!("{} {}", t("Gespeichert:", "Saved:"), file_name(&p))),
                     Err(e) => self.error(format!("{} {}", t("Speichern fehlgeschlagen.", "Saving failed."), msg(e.message(de())))),
@@ -758,6 +759,7 @@ impl App {
             Extra::Simple => self.set_simple(true),
             Extra::Expert => self.set_simple(false),
             Extra::Assistant => self.open_assist(0),
+            Extra::Connect => self.open_connect(),
             Extra::Scripts => self.open_assist(1),
             Extra::Extensions => self.ext_manage(),
             Extra::Ext(i) => self.ext_start(i),

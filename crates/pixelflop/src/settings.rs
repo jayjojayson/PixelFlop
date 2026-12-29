@@ -68,6 +68,8 @@ pub struct Settings {
     pub hidden: std::collections::BTreeSet<String>,
     /// Eigene Gruppen der Werkzeugleiste.
     pub toolbar: Option<Vec<Vec<crate::tools::Tool>>>,
+    /// Farbige Symbole auch in der Leiste selbst.
+    pub tool_colors: bool,
     /// Eigene Anordnung der Werkzeugleiste im 3D-Bereich nach Gruppe.
     pub ribbon: std::collections::BTreeMap<String, crate::cad::ribbon::Strip>,
     pub fg: [u8; 4],
@@ -150,6 +152,7 @@ impl Default for Settings {
             keys: Default::default(),
             hidden: Default::default(),
             toolbar: None,
+            tool_colors: false,
             ribbon: Default::default(),
             fg: [0, 0, 0, 255],
             bg: [255, 255, 255, 255],

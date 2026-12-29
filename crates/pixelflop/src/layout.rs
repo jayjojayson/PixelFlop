@@ -346,6 +346,11 @@ impl App {
                     if on && k.gradient {
                         crate::widgets::brand_rect(ui.painter(), r, k.rad(0.75), 0.95);
                         icons::paint(ui.painter(), r.shrink(size * 0.2), shown.icon(), Color32::WHITE);
+                    } else if self.set.tool_colors {
+                        if on || resp.hovered() {
+                            ui.painter().rect_filled(r, k.rad(0.9), if on { k.soft } else { k.panel3 });
+                        }
+                        icons::paint_color(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(size * 0.62)), shown.icon(), icons::BLUE, 1.0);
                     } else {
                         paint_icon_button(ui, r, &resp, shown.icon(), on);
                     }
@@ -378,7 +383,12 @@ impl App {
                             if on || s.hovered() {
                                 ui.painter().rect_filled(r, k.rad(0.6), if on { k.soft } else { k.panel3 });
                             }
-                            icons::paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(18.0)), x.icon(), if on { k.accent2 } else { k.text });
+                            let at = Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(18.0));
+                            if self.set.tool_colors {
+                                icons::paint_color(ui.painter(), at, x.icon(), icons::BLUE, 1.0);
+                            } else {
+                                icons::paint(ui.painter(), at, x.icon(), if on { k.accent2 } else { k.text });
+                            }
                             ui.painter().text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, x.name(), FontId::proportional(12.5), k.text);
                             ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, x.key(), FontId::proportional(11.5), k.muted);
                             if s.clicked() {

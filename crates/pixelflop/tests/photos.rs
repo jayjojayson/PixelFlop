@@ -561,7 +561,7 @@ fn photos_go_to_the_editor_and_come_back() {
     let plan = shelf::plan(&photos.iter().collect::<Vec<_>>(), &shelf::Pattern { text: "Bucht".into(), ..Default::default() });
     h.state_mut().photo_rename(plan);
     settle(&mut h);
-    assert!(to.is_file() && d.join("Bucht_changed_copy.jpg").is_file() && d.join("Bucht_changed_copy-2.pixelflop").is_file());
+    assert!(to.is_file() && d.join("Bucht_changed_copy.jpg").is_file() && d.join("Bucht_changed_copy-2.pfp").is_file());
     assert_eq!(h.state().pics.stack(&to).len(), 3);
 }
 

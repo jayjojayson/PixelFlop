@@ -336,6 +336,9 @@ impl Group {
     }
 }
 impl CadCmd {
+    pub fn tone(self) -> Color32 {
+        self.group().tone()
+    }
     /// Zeichnet das farbige Symbol.
     pub fn paint(self, p: &Painter, r: Rect, fade: f32) {
         icons::paint_color(p, r, self.icon(), self.group().tone(), fade);
@@ -775,9 +778,14 @@ impl App {
             });
             sub(ui, t("Bearbeiten", "Edit"), |ui| {
                 ui.set_min_width(230.0);
-                for c in [Undo, Redo, Clear] {
+                for c in [Undo, Redo] {
+                    menu_item(ui, c, c.name(), has, None, &mut go);
+                }
+                crate::custom::line(ui);
+                for c in [Cut, Copy, Paste, Clear] {
                     menu_item(ui, c, if c == Clear { t("Löschen", "Delete").into() } else { c.name() }, has, None, &mut go);
                 }
+                crate::custom::line(ui);
                 sub(ui, Group::Pick.name(), |ui| self.cad_items(ui, Group::Pick, &mut act));
                 crate::custom::line(ui);
                 sub(ui, t("Erweiterungen", "Extensions"), |ui| self.ext_menu(ui, &mut go));
@@ -787,7 +795,7 @@ impl App {
             });
             sub(ui, t("Hilfe", "Help"), |ui| {
                 ui.set_min_width(200.0);
-                for c in [Palette, CheckUpdate, Website, About] {
+                for c in [Palette, X(Extra::Connect), CheckUpdate, Website, About] {
                     menu_item(ui, c, c.name(), true, None, &mut go);
                 }
                 crate::custom::line(ui);

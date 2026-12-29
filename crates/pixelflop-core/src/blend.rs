@@ -53,7 +53,7 @@ impl BlendMode {
     pub fn from_psd(k: &[u8]) -> BlendMode {
         Self::ALL.iter().copied().find(|m| m.psd_key() == k).unwrap_or_default()
     }
-    /// Namen aus dem Canvas-Entwurf (`.pixelflop` Version 1).
+    /// Namen aus dem Canvas-Entwurf (eigenes Format, Version 1).
     pub fn from_canvas(name: &str) -> BlendMode {
         use BlendMode::*;
         match name {

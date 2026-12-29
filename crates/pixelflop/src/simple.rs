@@ -35,7 +35,7 @@ fn menus() -> Vec<(&'static str, Vec<Option<Cmd>>)> {
         (t("Auswahl", "Select"), join(vec![s(&[SelAll, Deselect, Inverse]), s(&[X(Extra::Subject)])])),
         (t("Filter", "Filter"), FILTERS.iter().filter(|f| pixelflop_core::filters::find(f).is_some()).map(|f| Some(Filter(f))).collect()),
         (t("Ansicht", "View"), join(vec![s(&[ZoomIn, ZoomOut, Fit, Zoom100]), s(&[Rulers, Grid, Fullscreen]), s(&[X(Extra::Simple), X(Extra::Expert)])])),
-        (t("Hilfe", "Help"), join(vec![s(&[Shortcuts, CheckUpdate, Website, About])])),
+        (t("Hilfe", "Help"), join(vec![s(&[Shortcuts, X(Extra::Connect), CheckUpdate, Website, About])])),
     ]
 }
 

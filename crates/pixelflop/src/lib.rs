@@ -9,6 +9,7 @@ pub mod cad;
 pub mod canvas;
 pub mod cli;
 pub mod commands;
+pub mod connect;
 pub mod custom;
 pub mod design;
 pub mod dialogs;

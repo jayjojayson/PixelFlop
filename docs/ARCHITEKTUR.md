@@ -53,7 +53,7 @@ Die Kerne kennen weder Fenster noch Oberfläche. Deshalb sind sie ohne Bildschir
 | `history` / `pack` | Protokoll mit Rückgängig und Wiederholen; ältere Schritte als gepackte Kacheln, gleiche Kacheln nur einmal |
 | `swap` | Pixelspeicher, der bei vollem Arbeitsspeicher auf die Festplatte ausweicht |
 | `kernel` | Aufwendige Rechenkerne mit fester Schnittstelle, auf dem Prozessor oder über eine angemeldete Grafikkarte |
-| `io` | `.pixelflop`, PSD (lesen und schreiben) sowie PNG, JPEG, WebP, TIFF, BMP, GIF und weitere |
+| `io` | `.pfp` (bis 0.3.4 `.pixelflop`), PSD (lesen und schreiben) sowie PNG, JPEG, WebP, TIFF, BMP, GIF und weitere |
 
 Pixeldaten liegen hinter `Arc`. Ein Protokollschritt kopiert deshalb nur die Ebenen, die sich wirklich geändert haben.
 
@@ -84,6 +84,9 @@ die anderen nicht können.
 | `work` | Filter und Pinsel als Rechenprogramme der Grafikkarte |
 | `memory` / `words` | Speichergrenzen und aufgehobene Protokolle; Wörterbücher aus dem Netz |
 | `photos` | Der Fotobereich: Übersicht, Einzelbild, Vergleich, Diaschau und Ausgabe |
+| `cad::menu` | Rechtsklick-Menüs im Modell, Browser und in der Zeitleiste aus einer gemeinsamen Liste, dazu Zwischenablage für Körper |
+| `custom` | Einstellungen für Menüs und Werkzeugleiste; der Baum der Menüs wird beim Zeichnen der Menüleiste mitgelesen |
+| `connect` | Anleitung zum Verbinden einer KI-App per MCP |
 | `cad::free` | Griffe für freie Formen und Pinsel zum Modellieren |
 | `cad::shop` / `cad::laser` | Zuschnittliste, Abwicklung und Plattenbelegung; Laser und Schneidplotter |
 | `cad::bench` / `cad::make` | Fräsen, Schichten und Berechnungen mit Anzeige am Modell; dieselben Aufgaben als Werkzeuge |
@@ -130,6 +133,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `light` / `ride` | Objektiv, eigene Leuchten und Rundumbild beim Rendern; Drehteller, Kreis um das Modell und Kamerafahrt |
 | `scene` | Kulissen zum Rendern: gerechnete Böden, Grashalme und unscharfe Ferne, dazu eigene Fotos |
 | `bolts` / `sweep` | Löcher übereinander finden und verschrauben; Gelenke durchfahren und Berührungen melden |
+| `body` | Körper kopieren und einfügen, die Schritte eines Körpers finden, entfernen oder zu einer festen Form machen |
 | `extra` | Auswahlhilfen, verknüpfte Dateien, Verlauf und Vergleich |
 | `brick` | Eigene Bausteine als Skript, mit festen Grenzen für Zeit und Größe |
 | `sheet` | Technische Zeichnungen: sichtbare und verdeckte Linien, Schnitte, Maße und Zeichen, Schriftfeld, Ausgabe als PDF, DXF und SVG |
@@ -138,7 +142,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `cloud` | Aus Punktwolken geschlossene Körper bauen |
 | `house` | Türen und Fenster mit Rahmen, Räume für den Grundriss |
 | `ecad` / `robot` | Leiterplatten aus KiCad und IDF; Roboter-Modell als URDF |
-| `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pixelflop3d`; Zeichnen der Ansicht |
+| `io` / `view` | STL, 3MF, OBJ, PLY, SVG, DXF und das eigene Format `.pf3d` (bis 0.3.4 `.pixelflop3d`); Zeichnen der Ansicht |
 
 - Körper sind Netze, jedes Dreieck kennt aber die Form seiner Fläche: Zylinder, Kugel oder eine exakte freie Fläche. STEP bekommt daraus wieder echte Flächen. Rundungen sind so fein geteilt, dass sie glatt gedruckt werden.
 - Körper verrechnet die Bibliothek `manifold-rust`. Ihr Ergebnis ist immer ein geschlossenes Netz.

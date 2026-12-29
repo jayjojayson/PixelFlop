@@ -190,7 +190,7 @@ fn builds_a_model_over_mcp() {
     ok(&mut s, "set_body", json!({"model": m, "body": [2, 0], "color": "#ff8800", "material": "PETG"}));
     let r = call(&mut s, "view_model", json!({"model": m, "view": "iso", "max_size": 400}));
     assert_eq!(r["content"][0]["type"], "image");
-    for n in ["halter.stl", "halter.pixelflop3d"] {
+    for n in ["halter.stl", "halter.pf3d"] {
         ok(&mut s, "save_model", json!({"model": m, "path": d.join(n)}));
     }
     assert_eq!(call(&mut s, "save_model", json!({"model": m, "path": d.join("halter.stl")}))["isError"], true);
@@ -203,9 +203,9 @@ fn builds_a_model_over_mcp() {
     assert_eq!(ok(&mut s, "list_images", json!({}))["images"].as_array().unwrap().len(), 1);
 
     let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_pixelflop")).args(args).current_dir(&d).env("PIXELFLOP_HOME", d.join("home")).output().unwrap();
-    let o = run(&["convert", "halter.pixelflop3d", "--to", "halter.3mf"]);
+    let o = run(&["convert", "halter.pf3d", "--to", "halter.3mf"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let o = run(&["info", "halter.pixelflop3d", "halter.stl", "halter.3mf", "--json"]);
+    let o = run(&["info", "halter.pf3d", "halter.stl", "halter.3mf", "--json"]);
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!((0..3).all(|i| v[i]["size"] == json!([80.0, 30.0, 23.0])), "{v}");
 }
@@ -264,7 +264,7 @@ fn builds_an_assembly_over_mcp() {
     ok(&mut s, "render_model", json!({"model": m, "pixels": [64, 64], "quality": 2, "lights": [{"direction": 20, "height": 60}], "sunlight": 0, "sun": [10, 40]}));
     ok(&mut s, "render_model", json!({"model": m, "pixels": [64, 48], "quality": 2, "background": "table", "background_blur": 0.2, "background_turn": 40}));
     // Erst nach dem Sichern und Laden zeigt sich, ob alles in der Datei steht.
-    let p = d.join("hebel.pixelflop3d");
+    let p = d.join("hebel.pf3d");
     ok(&mut s, "save_model", json!({"model": m, "path": p}));
     let v = ok(&mut s, "open_model", json!({"path": p}));
     assert_eq!((v["components"].as_array().unwrap().len(), v["joints"].as_array().unwrap().len(), v["variants"].as_array().unwrap().len()), (3, 1, 1));
@@ -307,13 +307,13 @@ fn draws_a_sheet_over_mcp() {
     if let Some(p) = std::env::var_os("PIXELFLOP_SHOTS") {
         std::fs::write(std::path::Path::new(&p).join("sheet-mcp.png"), pixelflop::mcp::unbase64(r["content"][0]["data"].as_str().unwrap()).unwrap()).unwrap();
     }
-    for n in ["platte.pdf", "platte.dxf", "platte.svg", "platte.pixelflop3d"] {
+    for n in ["platte.pdf", "platte.dxf", "platte.svg", "platte.pf3d"] {
         ok(&mut s, "save_model", json!({"model": m, "path": d.join(n)}));
     }
     assert!(std::fs::read(d.join("platte.pdf")).unwrap().starts_with(b"%PDF"));
     // Das gesicherte Modell bringt sein Blatt mit; auf der Kommandozeile entsteht für andere Dateien ein neues.
     ok(&mut s, "save_model", json!({"model": m, "path": d.join("netz.stl")}));
-    for f in ["platte.pixelflop3d", "netz.stl"] {
+    for f in ["platte.pf3d", "netz.stl"] {
         let o = Command::new(env!("CARGO_BIN_EXE_pixelflop")).args(["convert", f, "--to", &format!("{f}.pdf")]).current_dir(&d).env("PIXELFLOP_HOME", d.join("home")).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         assert!(std::fs::read(d.join(format!("{f}.pdf"))).unwrap().starts_with(b"%PDF"));

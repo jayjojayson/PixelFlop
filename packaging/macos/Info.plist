@@ -58,13 +58,13 @@
       <key>UTTypeIdentifier</key><string>io.github.jayjojayson.pixelflop.image</string>
       <key>UTTypeDescription</key><string>PixelFlop-Bild</string>
       <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
-      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>pixelflop</string></array></dict>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>pfp</string><string>pixelflop</string></array></dict>
     </dict>
     <dict>
       <key>UTTypeIdentifier</key><string>io.github.jayjojayson.pixelflop.model</string>
       <key>UTTypeDescription</key><string>PixelFlop-3D-Modell</string>
       <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
-      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>pixelflop3d</string></array></dict>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>pf3d</string><string>pixelflop3d</string></array></dict>
     </dict>
     <dict>
       <key>UTTypeIdentifier</key><string>io.github.jayjojayson.pixelflop.extension</string>

@@ -174,7 +174,7 @@ fn screenshots_in_all_themes() {
     for th in Theme::ALL {
         let mut h = app(th);
         shot(&mut h, &format!("start-{}", th.name()));
-        h.state_mut().add_doc(scene(), "Blaue Stunde.pixelflop".into(), None, "Öffnen");
+        h.state_mut().add_doc(scene(), "Blaue Stunde.pfp".into(), None, "Öffnen");
         settle(&mut h);
         shot(&mut h, &format!("theme-{}", th.name()));
         assert_eq!(h.state().set.theme, th);
@@ -433,7 +433,7 @@ fn save_reopen_and_export_paths() {
     let mut h = app(Theme::Dark);
     let dir = std::env::temp_dir().join(format!("pixelflop-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join("Szene.pixelflop");
+    let p = dir.join("Szene.pfp");
     std::fs::write(&p, pixelflop_core::io::project::encode(&scene()).unwrap()).unwrap();
     h.state_mut().open_path(p.clone());
     settle(&mut h);
@@ -622,7 +622,7 @@ fn cmyk_copy_paste_and_shapes() {
 fn color_dialogs_and_proof() {
     use pixelflop::dialogs::{Dialog, ProfileUse};
     let mut h = app(Theme::LiteDark);
-    h.state_mut().add_doc(scene(), "Bergsee.pixelflop".into(), None, "Öffnen");
+    h.state_mut().add_doc(scene(), "Bergsee.pfp".into(), None, "Öffnen");
     settle(&mut h);
     for (what, n) in [(ProfileUse::Assign, "profil-zuweisen"), (ProfileUse::Convert, "profil-umwandeln"), (ProfileUse::Proof, "proof-einrichten")] {
         h.state_mut().open_profile(what);
@@ -876,7 +876,7 @@ fn tool(h: &mut H, t: Tool) {
     h.run_steps(2);
 }
 fn photo(h: &mut H) {
-    h.state_mut().add_doc(scene(), "Abend.pixelflop".into(), None, "Öffnen");
+    h.state_mut().add_doc(scene(), "Abend.pfp".into(), None, "Öffnen");
     h.run_steps(4);
 }
 fn on_background(h: &mut H) {
@@ -1424,7 +1424,7 @@ fn own_designs_change_colors_font_and_shape() {
 fn simple_view_shows_only_the_essentials() {
     use pixelflop::more::Extra;
     let mut h = app(Theme::Dark);
-    h.state_mut().add_doc(scene(), "Blaue Stunde.pixelflop".into(), None, "Öffnen");
+    h.state_mut().add_doc(scene(), "Blaue Stunde.pfp".into(), None, "Öffnen");
     settle(&mut h);
     h.state_mut().set_tool(Tool::Pen);
     h.run_steps(2);
@@ -1459,7 +1459,7 @@ fn simple_view_shows_only_the_essentials() {
 fn assistant_window_and_its_settings() {
     use pixelflop::more::Extra;
     let mut h = app(Theme::Dark);
-    h.state_mut().add_doc(scene(), "Blaue Stunde.pixelflop".into(), None, "Öffnen");
+    h.state_mut().add_doc(scene(), "Blaue Stunde.pfp".into(), None, "Öffnen");
     settle(&mut h);
     h.state_mut().run(Cmd::X(Extra::Assistant));
     h.run_steps(3);
@@ -1502,9 +1502,13 @@ fn assistant_window_and_its_settings() {
     h.run_steps(3);
     shot(&mut h, "einstellungen-ki");
     h.state_mut().set.ai.net_port = 20_000 + (std::process::id() % 20_000) as u16;
+    h.get_by_label("Zugang über das Netzwerk (MCP über HTTP)").scroll_to_me();
+    h.run_steps(4);
     h.get_by_label("Zugang über das Netzwerk (MCP über HTTP)").click();
     h.run_steps(4);
     assert!(h.state().net.is_some(), "{:?}", h.state().net_error);
+    h.get_by_label("Eintrag mit Schlüssel kopieren").scroll_to_me();
+    h.run_steps(4);
     h.get_by_label("Eintrag mit Schlüssel kopieren").click();
     h.run_steps(3);
     shot(&mut h, "einstellungen-netz");
@@ -1710,7 +1714,7 @@ fn layers_are_aligned_and_blended() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut files = vec![];
     for (i, x) in [100, 500].iter().enumerate() {
-        let f = dir.join(format!("p{i}.pixelflop"));
+        let f = dir.join(format!("p{i}.pfp"));
         let d = Document::from_layers(900, 800, 72.0, vec![Layer::raster("B", cut(*x, 100), 0, 0)]);
         std::fs::write(&f, pixelflop_core::io::project::encode(&d).unwrap()).unwrap();
         files.push(f);
@@ -2026,7 +2030,7 @@ fn own_shapes_and_missing_fonts() {
     }
     shot(&mut h, "formen");
     // Datei mit fremder Schrift
-    let p = std::env::temp_dir().join(format!("pixelflop-schrift-{}.pixelflop", std::process::id()));
+    let p = std::env::temp_dir().join(format!("pixelflop-schrift-{}.pfp", std::process::id()));
     let mut d = Document::new(300, 200, 72.0, Some([255; 4]), "H");
     d.insert_above_active(Layer::text("T", TextSpec { text: "Fremd".into(), family: "Gibt es nicht".into(), matrix: [1.0, 0.0, 0.0, 1.0, 20.0, 90.0], ..Default::default() }));
     std::fs::write(&p, pixelflop_core::io::project::encode(&d).unwrap()).unwrap();
@@ -2118,7 +2122,7 @@ fn smart_objects_open_follow_files_and_are_packaged() {
             if e.path().is_dir() { todo.push(e.path()) } else { found.push(e.file_name().into_string().unwrap()) }
         }
     }
-    assert!(found.contains(&"rot.png".to_string()) && found.iter().any(|f| f.ends_with(".pixelflop")), "{found:?}");
+    assert!(found.contains(&"rot.png".to_string()) && found.iter().any(|f| f.ends_with(".pfp")), "{found:?}");
     // Eingebettet lässt sich der Inhalt als eigenes Bild bearbeiten.
     x(&mut h, Extra::SmartEmbed);
     let n = h.state().docs.len();
@@ -2763,7 +2767,7 @@ fn history_survives_closing() {
     let mut h = app(Theme::Dark);
     let dir = std::env::temp_dir().join(format!("pixelflop-kept-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join("Verlauf.pixelflop");
+    let p = dir.join("Verlauf.pfp");
     std::fs::write(&p, pixelflop_core::io::project::encode(&scene()).unwrap()).unwrap();
     h.state_mut().open_path(p.clone());
     settle(&mut h);
@@ -3243,4 +3247,128 @@ fn preferences_have_pages_and_a_search() {
     assert!(h.get_by_label("Fertig").rect().max.y < 400.0);
     key(&mut h, Key::Escape, Modifiers::NONE);
     assert!(h.state().dialog.is_none());
+}
+
+// ---- 0.3.5 ----
+
+#[test]
+fn menu_settings_follow_the_real_menus() {
+    use pixelflop::prefs::Page;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 300, 200);
+    h.state_mut().open_prefs(Page::Menus);
+    h.run_steps(4);
+    shot(&mut h, "einstellungen-menues");
+    for n in ["Datei", "Bearbeiten", "Bild", "Ebene", "Auswahl", "Filter", "Ansicht", "Fenster", "Hilfe", "Weitere Befehle"] {
+        assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, n).next().is_some(), "{n} fehlt");
+    }
+    // Filter aufklappen und als Ganzes abschalten.
+    let press = |h: &mut H, n: &str| {
+        h.query_all_by_role_and_label(egui::accesskit::Role::Button, n).last().unwrap().click();
+        h.run_steps(4);
+    };
+    press(&mut h, "Filter");
+    shot(&mut h, "einstellungen-menues-filter");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Filter ganz zeigen").click();
+    h.run_steps(4);
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+    // Ein leeres Menü verschwindet aus der Leiste, die übrigen bleiben.
+    assert!(h.query_by_label("Filter").is_none() && h.query_by_label("Ebene").is_some());
+    h.state_mut().open_prefs(Page::Menus);
+    h.run_steps(4);
+    shot(&mut h, "einstellungen-menues-ohne-filter");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Filter ganz zeigen").click();
+    h.run_steps(4);
+    assert!(h.state().set.hidden.is_empty(), "{:?}", h.state().set.hidden);
+    // Die Suche zeigt Treffer samt Überschrift.
+    h.state_mut().cust.q = "duplizieren".into();
+    h.run_steps(4);
+    shot(&mut h, "einstellungen-menues-suche");
+    assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Ebene").count() >= 1);
+    for (th, n) in [(Theme::Dark, "dunkel"), (Theme::Light, "hell")] {
+        h.state_mut().set_theme(th);
+        h.state_mut().open_prefs(Page::Toolbar);
+        h.run_steps(4);
+        shot(&mut h, &format!("einstellungen-leiste-{n}"));
+    }
+    h.state_mut().set.tool_colors = true;
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+    shot(&mut h, "leiste-farbig");
+}
+#[test]
+fn short_extensions_and_older_files() {
+    use pixelflop::files::{encode_file, with_ext};
+    use pixelflop_core::io;
+    let dir = std::env::temp_dir().join(format!("pixelflop-endung-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 40, 30);
+    let doc = h.state().d().unwrap().doc.clone();
+    let bytes = encode_file(&doc, &Default::default(), io::OWN, &Default::default()).unwrap().0;
+    let old = dir.join("Alt.pixelflop");
+    std::fs::write(&old, &bytes).unwrap();
+    let open = |h: &mut H, p: &std::path::Path| {
+        h.state_mut().open_path(p.into());
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+            if h.state().d().is_some_and(|d| d.path.as_deref() == Some(p)) || h.state().m().is_some_and(|d| d.path.as_deref() == Some(p)) {
+                break;
+            }
+        }
+    };
+    // Eine Datei mit der alten Endung behält beim Speichern ihren Namen.
+    open(&mut h, &old);
+    let i = h.state().cur;
+    assert_eq!(h.state().d().unwrap().path.as_deref(), Some(&*old));
+    std::fs::write(&old, b"").unwrap();
+    assert!(h.state_mut().save(i, false));
+    assert_eq!(std::fs::read(&old).unwrap()[..9], *io::project::MAGIC);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    // Neue Namen bekommen die kurze Endung, eine alte wird nicht verdoppelt.
+    assert_eq!(with_ext("a".into(), io::OWN), std::path::Path::new("a.pfp"));
+    assert_eq!(with_ext("a.pixelflop".into(), io::OWN), std::path::Path::new("a.pixelflop"));
+    assert_eq!((pixelflop::files::stem("a.pfp"), pixelflop::cad::cad_stem("b.pf3d"), pixelflop::cad::cad_stem("b.pixelflop3d")), ("a".into(), "b".into(), "b".into()));
+    // Der Inhalt entscheidet, wenn Bild und Modell vertauscht sind.
+    let swapped = dir.join("Bild.pf3d");
+    std::fs::write(&swapped, &bytes).unwrap();
+    open(&mut h, &swapped);
+    assert!(h.state().m().is_none() && h.state().d().unwrap().path.as_deref() == Some(&*swapped));
+    let model = dir.join("Teil.pfp");
+    std::fs::write(&model, pixelflop_cad::io::save(&Default::default(), None).unwrap()).unwrap();
+    open(&mut h, &model);
+    assert_eq!(h.state().m().unwrap().path.as_deref(), Some(&*model));
+    // Fremde Dateien mit unserer Endung bekommen eine klare Meldung.
+    for n in ["fremd.pfp", "fremd.pf3d"] {
+        std::fs::write(dir.join(n), b"etwas ganz anderes").unwrap();
+        h.state_mut().open_path(dir.join(n));
+        let seen = (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+            h.query_by_label_contains(&format!("{n}: Das ist keine Datei von PixelFlop")).is_some()
+        });
+        assert!(seen, "{n}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+#[test]
+fn connecting_an_ai_app_is_explained() {
+    use pixelflop::connect::Client;
+    let mut h = app(Theme::Dark);
+    x(&mut h, Extra::Connect);
+    h.run_steps(8);
+    h.get_by_label("So verbindest du deine KI-App");
+    assert!(h.query_by_label_contains("claude mcp add --scope user pixelflop -- ").is_some());
+    shot(&mut h, "ki-app-verbinden");
+    for c in Client::ALL {
+        h.state_mut().help.client = c;
+        h.run_steps(3);
+        h.get_by_label("Kopieren");
+    }
+    h.state_mut().help.client = Client::Antigravity;
+    h.state_mut().help.guide = true;
+    h.run_steps(8);
+    shot(&mut h, "ki-app-verbinden-datei");
 }

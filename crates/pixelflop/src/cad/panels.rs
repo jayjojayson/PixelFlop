@@ -2,7 +2,7 @@
 
 use super::cmd::{CadCmd, Group};
 use super::form::{self, Want};
-use super::{COLOR, CadDoc, Mode, Pick, grams, num, view};
+use super::{CadDoc, Mode, Pick, grams, menu, num, view};
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::lang::{de, loc, msg, t};
@@ -150,7 +150,7 @@ fn kind_cmd(k: &Kind) -> CadCmd {
     }
 }
 /// Womit ein Schritt im Browser und in der Ansicht vertreten ist.
-fn step_pick(id: u32, k: &Kind) -> Pick {
+pub fn step_pick(id: u32, k: &Kind) -> Pick {
     match k {
         Kind::Sketch { .. } => Pick::Sketch(id),
         Kind::Plane { .. } => Pick::Plane(PlaneRef::Made(id)),
@@ -167,10 +167,13 @@ struct Row {
     /// Sichtbar oder nicht; ohne Wert gibt es kein Auge.
     seen: Option<bool>,
     dot: Option<Color32>,
+    /// Kennfarbe und Schloss.
+    tag: Option<Color32>,
+    lock: bool,
     bad: bool,
 }
 
-enum Act {
+pub enum Act {
     Pick(Pick, bool),
     Open(Pick),
     Seen(Pick),
@@ -182,6 +185,9 @@ enum Act {
     Cmd(CadCmd),
     Drop(Pick),
     Order(u32, usize),
+    /// Vor einem Menü die Zeile wählen, für die es gilt.
+    Aim(Pick),
+    Menu(Option<Pick>, menu::Job),
 }
 
 impl App {
@@ -232,10 +238,19 @@ impl App {
             }
         }
     }
-    fn cad_do(&mut self, a: Act) {
+    pub fn cad_do(&mut self, a: Act) {
         match a {
             Act::Pick(p, add) => return self.cad_choose(p, add),
             Act::Cmd(c) => return self.cad_run(c),
+            Act::Menu(p, j) => {
+                if let Some(d) = self.mm().filter(|d| matches!(d.mode, Mode::Idle)) {
+                    if p.is_some() {
+                        d.aim(p.as_ref().map(menu::plain));
+                    }
+                    self.cad_job(j);
+                }
+                return;
+            }
             _ => {}
         }
         // Alles Weitere ändert das Modell und braucht einen ruhigen Stand.
@@ -253,6 +268,13 @@ impl App {
                 match p {
                     Pick::Body(b) => {
                         let h = !d.hidden(b);
+                        // Beim Isolieren holt das Auge den Körper nur wieder dazu.
+                        if let Some(i) = d.solo.iter().position(|x| *x == b) {
+                            d.solo.remove(i);
+                            if !d.hidden(b) {
+                                return d.touch();
+                            }
+                        }
                         d.design.edit(t("Sichtbarkeit", "Visibility"), |m| {
                             let b = m.asm.source(b);
                             m.look_mut(b).hidden = h;
@@ -333,7 +355,11 @@ impl App {
                     self.toast(t("Der Schritt braucht einen anderen und kann nicht davor liegen.", "The step needs another one and cannot come before it."));
                 }
             }
-            Act::Pick(..) | Act::Cmd(_) => {}
+            Act::Aim(p) => {
+                d.aim(Some(menu::plain(&p)));
+                d.rev += 1;
+            }
+            Act::Pick(..) | Act::Cmd(_) | Act::Menu(..) => {}
         }
     }
 
@@ -353,23 +379,23 @@ impl App {
         });
         ui.add_space(4.0);
         let st = d.design.state();
-        let plane = |p: PlaneRef| Row { name: form::plane_name(&p).into(), pick: Pick::Plane(p), icon: CadCmd::PlaneOffset, seen: None, dot: None, bad: false };
-        let axis = |a: AxisRef, n: &str| Row { name: format!("{} {n}", t("Achse", "Axis")), pick: Pick::Axis(a), icon: CadCmd::Axis, seen: None, dot: None, bad: false };
+        let plane = |p: PlaneRef| Row { name: form::plane_name(&p).into(), pick: Pick::Plane(p), icon: CadCmd::PlaneOffset, seen: None, dot: None, tag: None, lock: false, bad: false };
+        let axis = |a: AxisRef, n: &str| Row { name: format!("{} {n}", t("Achse", "Axis")), pick: Pick::Axis(a), icon: CadCmd::Axis, seen: None, dot: None, tag: None, lock: false, bad: false };
         let mut root = vec![plane(PlaneRef::Xy), plane(PlaneRef::Xz), plane(PlaneRef::Yz)];
         if !simple {
             root.extend([axis(AxisRef::X, "X"), axis(AxisRef::Y, "Y"), axis(AxisRef::Z, "Z")]);
         }
         let steps = |want: fn(&Kind) -> bool| -> Vec<Row> {
             let end = d.design.model.upto.unwrap_or(usize::MAX);
-            d.design.model.steps.iter().take(end).filter(|s| !s.off && want(&s.kind)).map(|s| Row { pick: step_pick(s.id, &s.kind), icon: kind_cmd(&s.kind), name: d.step_name(s), seen: Some(!s.hidden), dot: None, bad: d.design.error(s.id).is_some() }).collect()
+            d.design.model.steps.iter().take(end).filter(|s| !s.off && want(&s.kind)).map(|s| Row { pick: step_pick(s.id, &s.kind), icon: kind_cmd(&s.kind), name: d.step_name(s), seen: Some(!s.hidden), dot: None, tag: None, lock: false, bad: d.design.error(s.id).is_some() }).collect()
         };
         let asm = &d.design.model.asm;
-        let extra = |pick, icon, name, seen, bad| Row { pick, icon, name, seen, dot: None, bad };
+        let extra = |pick, icon, name, seen, bad| Row { pick, icon, name, seen, dot: None, tag: None, lock: false, bad };
         let comps = asm.comps.iter().map(|c| extra(Pick::Comp(c.id), if c.of.is_some() { CadCmd::CompCopy } else { CadCmd::Component }, d.comp_name(c.id), Some(!c.hidden), d.world.pose.errors.contains_key(&c.id))).collect();
         let joints = asm.joints.iter().map(|j| extra(Pick::Joint(j.id), CadCmd::Joint, d.joint_name(j.id), Some(!j.off), d.world.pose.errors.contains_key(&j.id))).collect();
         let views = d.design.model.views.iter().enumerate().map(|(i, v)| extra(Pick::View(i), CadCmd::SaveView, v.name.clone(), None, false)).collect();
         let sets = d.design.model.sets.iter().enumerate().map(|(i, s)| extra(Pick::Set(i), CadCmd::KeepSet, s.name.clone(), None, false)).collect();
-        let bodies = st.bodies.iter().map(|b| Row { pick: Pick::Body(b.id), icon: CadCmd::Box, name: d.body_name(b.id), seen: Some(!d.hidden(b.id)), dot: Some(crate::widgets::rgb(d.color(b.id))), bad: false }).collect();
+        let bodies = st.bodies.iter().map(|b| Row { pick: Pick::Body(b.id), icon: CadCmd::Box, name: d.body_name(b.id), seen: Some(!d.hidden(b.id)), dot: Some(crate::widgets::rgb(d.color(b.id))), tag: d.look(b.id).and_then(|l| l.tag).map(crate::widgets::rgb), lock: d.locked(b.id), bad: false }).collect();
         let groups = [
             (t("Ursprung", "Origin"), root, true),
             (t("Bauteile", "Components"), comps, false),
@@ -431,6 +457,9 @@ impl App {
         let faint = row.seen == Some(false);
         let col = if row.bad { k.danger } else if faint { k.muted } else { k.text };
         row.icon.paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(32.0, 0.0), Vec2::splat(16.0)), if faint { 0.45 } else { 1.0 });
+        if let Some(c) = row.tag {
+            ui.painter().rect_filled(Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), vec2(4.0, 17.0)), 2.0, c);
+        }
         let at = r.left_center() + vec2(46.0, 0.0);
         if let Some((_, text, fresh)) = rename.as_mut().filter(|n| n.0 == row.pick) {
             let e = ui.put(Rect::from_min_max(pos2(at.x - 4.0, r.min.y + 1.0), pos2(r.max.x - 34.0, r.max.y - 1.0)), TextEdit::singleline(text).margin(Margin::symmetric(4, 3)));
@@ -450,7 +479,11 @@ impl App {
                 x0 += 15.0;
             }
             let g = ui.painter().layout(row.name.clone(), FontId::proportional(12.5), col, f32::INFINITY);
-            ui.painter().with_clip_rect(Rect::from_min_max(r.min, pos2(r.max.x - 32.0, r.max.y))).galley(pos2(x0, at.y - g.size().y / 2.0), g, col);
+            let end = if row.lock { 50.0 } else { 32.0 };
+            if row.lock {
+                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.max.x - 41.0, at.y), Vec2::splat(13.0)), Icon::Lock, k.muted);
+            }
+            ui.painter().with_clip_rect(Rect::from_min_max(r.min, pos2(r.max.x - end, r.max.y))).galley(pos2(x0, at.y - g.size().y / 2.0), g, col);
         }
         if let Some(s) = row.seen {
             if eye(ui, Rect::from_center_size(pos2(r.max.x - 20.0, r.center().y), Vec2::splat(22.0)), s, x.id) {
@@ -464,58 +497,14 @@ impl App {
         if x.clicked() {
             acts.push(Act::Pick(row.pick.clone(), ui.input(|i| i.modifiers.command || i.modifiers.shift)));
         }
+        if x.secondary_clicked() && matches!(d.mode, Mode::Idle) {
+            acts.push(Act::Aim(row.pick.clone()));
+        }
+        let clip = self.cad.clip.is_some();
         Popup::context_menu(&x).show(|ui| {
-            ui.set_min_width(190.0);
-            let mut item = |ui: &mut Ui, n: &str, a: Act| {
-                if ui.button(n).clicked() {
-                    acts.push(a);
-                    ui.close();
-                }
-            };
-            let base = matches!(row.pick, Pick::Plane(PlaneRef::Xy | PlaneRef::Xz | PlaneRef::Yz) | Pick::Axis(AxisRef::X | AxisRef::Y | AxisRef::Z));
-            let p = &row.pick;
-            if matches!(p, Pick::Plane(_)) {
-                if ui.button(CadCmd::Sketch.name()).clicked() {
-                    acts.push(Act::Pick(p.clone(), false));
-                    acts.push(Act::Cmd(CadCmd::Sketch));
-                    ui.close();
-                }
-                return;
-            }
-            if base {
-                return;
-            }
-            let own = matches!(p, Pick::Comp(_) | Pick::Joint(_) | Pick::View(_) | Pick::Set(_));
-            if !own && !matches!(p, Pick::Body(_)) {
-                item(ui, t("Bearbeiten", "Edit"), Act::Open(p.clone()));
-            }
-            item(ui, t("Umbenennen", "Rename"), Act::Rename(p.clone()));
-            if own {
-                if let Pick::Comp(_) = p {
-                    if ui.button(CadCmd::CompCopy.name()).clicked() {
-                        acts.push(Act::Pick(p.clone(), false));
-                        acts.push(Act::Cmd(CadCmd::CompCopy));
-                        ui.close();
-                    }
-                }
-                if ui.button(if matches!(p, Pick::Comp(_)) { t("Bauteil auflösen", "Dissolve Component") } else { t("Löschen", "Delete") }).clicked() {
-                    acts.push(Act::Drop(p.clone()));
-                    ui.close();
-                }
-                return;
-            }
-            item(ui, if row.seen == Some(false) { t("Einblenden", "Show") } else { t("Ausblenden", "Hide") }, Act::Seen(p.clone()));
-            if let Pick::Body(_) = p {
-                for c in [CadCmd::Move, CadCmd::ExportStl, CadCmd::Remove] {
-                    if ui.button(c.name()).clicked() {
-                        acts.push(Act::Pick(p.clone(), false));
-                        acts.push(Act::Cmd(c));
-                        ui.close();
-                    }
-                }
-            } else if let Pick::Sketch(i) | Pick::Step(i) | Pick::Axis(AxisRef::Made(i)) = p {
-                item(ui, t("Löschen", "Delete"), Act::Del(*i));
-            }
+            let mut jobs = vec![];
+            menu::show(ui, &menu::list(d, Some(&row.pick), clip), self.set.simple, &mut jobs);
+            acts.extend(jobs.into_iter().map(|j| Act::Menu(Some(row.pick.clone()), j)));
         });
     }
 
@@ -523,6 +512,7 @@ impl App {
 
     pub fn cad_timeline(&mut self, ui: &mut Ui) {
         let k = tk();
+        let (seek, simple) = (self.cad.seek.take(), self.set.simple);
         let Some(d) = self.m() else { return };
         let mut acts = vec![];
         let n = d.design.model.steps.len();
@@ -597,19 +587,13 @@ impl App {
                                 ui.label(RichText::new(msg(e.message(de()))).size(11.5).color(k.danger));
                             }
                         });
+                        if seek == Some(s.id) {
+                            x.scroll_to_me(Some(Align::Center));
+                        }
                         Popup::context_menu(&x).show(|ui| {
-                            ui.set_min_width(200.0);
-                            for (name, a) in [
-                                (t("Bearbeiten", "Edit"), Act::Open(Pick::Step(s.id))),
-                                (if s.off { t("Wieder einschalten", "Turn on again") } else { t("Aussetzen", "Suppress") }, Act::Off(s.id)),
-                                (t("Zeitmarke hierher", "Move marker here"), Act::To(i + 1)),
-                                (t("Löschen", "Delete"), Act::Del(s.id)),
-                            ] {
-                                if ui.button(name).clicked() {
-                                    acts.push(a);
-                                    ui.close();
-                                }
-                            }
+                            let mut jobs = vec![];
+                            menu::show(ui, &menu::step(d, i), simple, &mut jobs);
+                            acts.extend(jobs.into_iter().map(|j| Act::Menu(None, j)));
                         });
                     }
                     if upto == n && n > 0 {
@@ -785,7 +769,7 @@ impl App {
                     d.design.tweak(t("Farbe", "Color"), |m| l.iter().for_each(|b| m.look_mut(*b).color = Some(col)));
                     d.touch();
                 }
-                for c in [COLOR, [235, 236, 240], [52, 56, 66], [224, 74, 74], [246, 153, 63], [250, 204, 21], [62, 180, 110], [79, 140, 255], [168, 85, 247]] {
+                for c in menu::PALETTE {
                     if crate::widgets::swatch(ui, crate::widgets::rgb(c), Vec2::splat(13.0), &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])).clicked() {
                         d.design.edit(t("Farbe", "Color"), |m| own.iter().for_each(|b| m.look_mut(*b).color = Some(c)));
                         d.touch();

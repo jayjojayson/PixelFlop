@@ -35,7 +35,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Sehr große Bilder bis eine Milliarde Pixel, Filter und Pinsel auf der Grafikkarte
 - Pinsel mit Druck, Neigung und Drehung des Stifts, Stabilisierung, Gesten für Trackpad und Touchbildschirm
 - RAW-Entwicklung, Panorama, HDR, Korrekturpinsel und Auswahl von Motiv, Himmel und Schärfe
-- Öffnet PSD, PNG, JPEG, HEIC, AVIF, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pixelflop`
+- Öffnet PSD, PNG, JPEG, HEIC, AVIF, WebP, TIFF, SVG und mehr, speichert Projekte verlustfrei als `.pfp`
 - RGB, CMYK, Lab und Graustufen, bis 32 Bit je Kanal, Farbprofile und Farbproof
 - Vorgaben für Pinsel, Verläufe, Muster, Stile und Formen in Gruppen, auch aus Dateien anderer Programme
 - Zeitleiste mit Schlüsselbildern, Videoebenen, Tonspuren und Zwiebelhaut, Ausgabe als MP4, AVI, GIF, WebP oder PNG
@@ -94,6 +94,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Assistent mit lokalem oder Online-Modell nach Wahl (Ollama, LM Studio, OpenRouter, ChatGPT, Gemini, Claude)
 - Erweiterungen mit eigenen Befehlen und 3D-Bausteinen, [selbst geschrieben](docs/ERWEITERUNGEN.md) oder von anderen
 - Skripte, Kommandozeile und MCP-Server, auf Wunsch auch für eine KI im eigenen Netzwerk
+- Anleitung zum Verbinden der eigenen KI-App, mit fertigem Eintrag zum Kopieren
 - Anzeige „Einfach“ oder „Experte“
 - Fünf Themes: Dark, Light, Lite, Lite Dark und Modern
 - Eigene Farben, Schrift und Maße für die Oberfläche, frei anordenbare Paneele, Tastenkürzel und Werkzeugleiste

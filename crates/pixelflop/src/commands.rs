@@ -745,7 +745,7 @@ impl App {
             }
             DuplicateDoc => {
                 if let Some(d) = self.d() {
-                    let title = format!("{} {}", d.title.trim_end_matches(".pixelflop"), t("Kopie", "copy"));
+                    let title = format!("{} {}", d.title.trim_end_matches(".pixelflop").trim_end_matches(".pfp"), t("Kopie", "copy"));
                     let mut n = Doc::new(d.doc.clone(), title, None, &name, self.set.history_steps);
                     n.comp = self.compositor();
                     self.docs.push(n);
@@ -1286,12 +1286,14 @@ impl App {
 
     pub fn menu_bar(&mut self, ui: &mut Ui) {
         use Cmd::*;
-        if self.pics.on {
+        let all = crate::system::complete();
+        if self.pics.on && !all {
             return self.photo_bar_menu(ui);
         }
-        if self.m().is_some() {
+        if self.m().is_some() && !all {
             return self.cad_menu(ui);
         }
+        let _guard = (!all && !self.set.simple).then(|| self.without_gone(ui));
         let (mut go, mut from_ext) = (None, None);
         let mut own_go = None;
         let has = self.d().is_some();
@@ -1322,7 +1324,7 @@ impl App {
         };
         let wide = |ui: &mut Ui| ui.set_min_width(220.0);
         MenuBar::new().ui(ui, |ui| {
-            if self.set.simple {
+            if self.set.simple && !all {
                 self.simple_menus(ui, &toggled, &mut go);
                 return;
             }
@@ -1623,7 +1625,7 @@ impl App {
             });
             sub(ui, t("Hilfe", "Help"), |ui| {
                 wide(ui);
-                items!(ui, Palette, Shortcuts);
+                items!(ui, Palette, Shortcuts, X(Extra::Connect));
                 crate::custom::line(ui);
                 items!(ui, CheckUpdate, Website, About);
             });
@@ -1648,7 +1650,7 @@ impl App {
 }
 
 pub fn menu_item(ui: &mut Ui, c: Cmd, name: String, has: bool, mark: Option<bool>, go: &mut Option<Cmd>) {
-    if crate::custom::hidden(c) {
+    if crate::custom::hidden(c) && !crate::system::complete() {
         return;
     }
     let on = has || !c.needs_doc();

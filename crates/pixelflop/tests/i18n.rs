@@ -119,7 +119,7 @@ fn texts() -> Texts {
     paint::presets().iter().for_each(|x| add(x.0, x.1));
     tile::patterns().iter().for_each(|x| add(x.0, x.1));
     io::Note::ALL.iter().for_each(|x| add(x.text(true), x.text(false)));
-    io::NO_HEIF.iter().for_each(|x| add(x.0, x.1));
+    io::NO_HEIF.iter().chain([&io::FOREIGN]).for_each(|x| add(x.0, x.1));
     io::PLACES.iter().for_each(|x| add(x.0, x.1));
     use io::Error as E;
     for e in [E::Io(std::io::Error::other("{}")), E::NewerVersion, E::Damaged("{}"), E::Unsupported("{}".into()), E::TooLarge] {

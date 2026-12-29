@@ -119,6 +119,46 @@ pub const GROUPS: &[&[Tool]] = {
         &[Zoom],
     ]
 };
+/// Name einer Gruppe nach ihrem ersten Werkzeug, für die Einstellungen.
+pub fn group_name(x: Tool) -> &'static str {
+    match GROUPS.iter().position(|g| g.contains(&x)).unwrap_or(0) {
+        0 => t("Verschieben", "Move"),
+        1 => t("Auswahlformen", "Selection Shapes"),
+        2 => t("Lasso", "Lasso"),
+        3 => t("Objekt und Farbe", "Object and Color"),
+        4 => t("Zuschneiden", "Cropping"),
+        5 => t("Aufnehmen und Messen", "Sample and Measure"),
+        6 => t("Reparieren", "Repair"),
+        7 => t("Malen", "Paint"),
+        8 => t("Stempel", "Stamps"),
+        9 => t("Protokoll", "History"),
+        10 => t("Radieren", "Erase"),
+        11 => t("Füllen", "Fill"),
+        12 => t("Schärfe und Form", "Sharpness and Form"),
+        13 => t("Licht und Sättigung", "Light and Saturation"),
+        14 => t("Pfade zeichnen", "Draw Paths"),
+        15 => t("Text", "Type"),
+        16 => t("Pfade bearbeiten", "Edit Paths"),
+        17 => t("Formen", "Shapes"),
+        18 => t("Hand und Drehen", "Hand and Rotate"),
+        _ => t("Zoom", "Zoom"),
+    }
+}
+/// Überschriften, unter denen die Gruppen in den Einstellungen stehen, passend zu den Trennlinien der Leiste.
+pub fn chapter(x: Tool) -> usize {
+    let i = GROUPS.iter().position(|g| g.contains(&x)).unwrap_or(0);
+    BREAKS.iter().filter(|b| **b < i).count()
+}
+pub fn chapter_name(i: usize) -> &'static str {
+    match i {
+        0 => t("Bewegen", "Arrange"),
+        1 => t("Auswahl", "Select"),
+        2 => t("Zuschneiden und Messen", "Crop and Measure"),
+        3 => t("Malen und Retusche", "Paint and Retouch"),
+        4 => t("Pfade, Text und Formen", "Paths, Type and Shapes"),
+        _ => t("Ansicht", "View"),
+    }
+}
 /// Nach diesen Gruppen folgt in der Leiste eine Trennlinie.
 pub const BREAKS: &[usize] = &[0, 3, 5, 13, 17];
 

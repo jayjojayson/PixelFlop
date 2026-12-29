@@ -357,7 +357,7 @@ impl App {
             PlusAsk::Sets { to, ext } => {
                 let n = self.d().map_or(0, |d| d.doc.variables.sets.len());
                 folder(ui, t("Ziel", "Destination"), t("Zielordner", "Destination Folder"), to);
-                let list = [("png", "PNG"), ("jpg", "JPEG"), ("webp", "WebP"), ("tif", "TIFF"), ("pdf", "PDF"), ("psd", "PSD"), ("pixelflop", "PixelFlop")];
+                let list = [("png", "PNG"), ("jpg", "JPEG"), ("webp", "WebP"), ("tif", "TIFF"), ("pdf", "PDF"), ("psd", "PSD"), (pixelflop_core::io::OWN, "PixelFlop")];
                 field(ui, "Format", |ui| _ = choice(ui, "sets-ext", ext, &list, 130.0));
                 hint(ui, &format!("{n} {}", t("Dateien, benannt nach den Datensätzen. Vorhandene werden nicht überschrieben.", "files, named after the data sets. Existing ones are not overwritten.")));
                 footer(ui, t("Exportieren", "Export"), to.is_some() && n > 0)

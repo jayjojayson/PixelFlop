@@ -193,7 +193,7 @@ pub fn stamp(data: &[u8]) -> u64 {
 }
 /// Sichtbare Körper einer Datei in ihrer jetzigen Lage.
 pub fn read_linked(data: &[u8], ext: &str) -> Result<Vec<Linked>, Error> {
-    if ext != io::EXT {
+    if pixelflop_core::io::current(ext) != io::EXT {
         let mut m = Model::default();
         io::import(&mut m, data, ext)?;
         let d = Design::new(m);
@@ -403,7 +403,7 @@ mod tests {
         d.replace("", k, bar(["20", "10", "10"])).unwrap();
         let b = io::save(&d.model, None).unwrap();
         let mut host = Design::default();
-        let id = host.edit("", |m| m.link("klotz.pixelflop3d".into(), &a, io::EXT)).unwrap();
+        let id = host.edit("", |m| m.link("klotz.pf3d".into(), &a, io::EXT)).unwrap();
         let of = |d: &Design| d.state().bodies.iter().map(|b| b.solid.mass().volume).sum::<f64>().round();
         assert_eq!((of(&host), host.model.look(BodyId(id, 0)).unwrap().name.as_str()), (1000.0, "Klotz"));
         let names: Vec<_> = host.state().bodies[0].solid.faces.iter().map(|f| f.name).collect();

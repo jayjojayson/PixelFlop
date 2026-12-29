@@ -112,7 +112,22 @@ impl CadDoc {
     }
     pub fn hidden(&self, b: BodyId) -> bool {
         let a = &self.design.model.asm;
-        self.look(b).is_some_and(|l| l.hidden) || a.owner(b).and_then(|c| a.comp(c)).is_some_and(|c| c.hidden)
+        self.solo.contains(&b) || self.look(b).is_some_and(|l| l.hidden) || a.owner(b).and_then(|c| a.comp(c)).is_some_and(|c| c.hidden)
+    }
+    /// Vor dem Löschen geschützt und in der Ansicht nicht anzuklicken?
+    pub fn locked(&self, b: BodyId) -> bool {
+        self.look(b).is_some_and(|l| l.locked)
+    }
+    /// Wählt, worauf sich ein Menü bezieht. Gehört es schon zur Auswahl, bleibt diese, wie sie ist.
+    pub fn aim(&mut self, p: Option<(Pick, V3)>) {
+        let Some(p) = p else { return self.sel.clear() };
+        let inside = match &p.0 {
+            Pick::Face(b, _) | Pick::Edge(b, _) => self.sel.iter().any(|s| s.0 == Pick::Body(*b)),
+            _ => false,
+        };
+        if !inside && !self.sel.iter().any(|s| s.0 == p.0) {
+            self.sel = vec![p];
+        }
     }
     pub fn color(&self, b: BodyId) -> [u8; 3] {
         self.look(b).and_then(|l| l.color.or(l.wears())).unwrap_or(COLOR)
@@ -262,6 +277,7 @@ impl CadDoc {
     pub fn twin(&self) -> CadDoc {
         let mut d = CadDoc::with(self.design.clone(), self.title.clone(), None);
         (d.cam, d.edges, d.spread, d.set, d.lead) = (self.cam, self.edges, self.spread, self.set.clone(), self.lead);
+        d.solo = self.solo.clone();
         d.pose();
         d
     }

@@ -5,6 +5,7 @@
 pub mod area;
 pub mod asm;
 pub mod blend;
+pub mod body;
 pub mod bolts;
 pub mod brick;
 pub mod cage;

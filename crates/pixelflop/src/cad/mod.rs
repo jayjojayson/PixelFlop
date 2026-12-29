@@ -8,6 +8,7 @@ pub mod fasten;
 pub mod form;
 pub mod free;
 pub mod looks;
+pub mod menu;
 pub mod panels;
 pub mod paper;
 pub mod ribbon;
@@ -145,6 +146,8 @@ pub struct CadDoc {
     pub tex: [Option<TextureHandle>; 4],
     /// Zählt Änderungen, die nur die Ansicht betreffen.
     pub flux: u64,
+    /// Körper, die beim Isolieren nur in der Ansicht weichen. Neue Körper bleiben so immer zu sehen.
+    pub solo: Vec<BodyId>,
     pub world: world::World,
     /// Stellungen, die gerade gezeigt werden statt der gespeicherten, und das Gelenk, das in Schleifen führt.
     pub set: pixelflop_cad::asm::Values,
@@ -206,6 +209,7 @@ impl CadDoc {
             key: Default::default(),
             tex: Default::default(),
             flux: 0,
+            solo: vec![],
             world: Default::default(),
             set: Default::default(),
             lead: None,
@@ -495,6 +499,10 @@ pub struct Cad {
     pub seen: std::collections::HashMap<PathBuf, Option<crate::smart::Stamp>>,
     /// Gefundene Druckprogramme.
     pub slicers: Option<Vec<PathBuf>>,
+    /// Kopierte Körper.
+    pub clip: Option<menu::Clip>,
+    /// Schritt, zu dem die Zeitleiste beim nächsten Zeichnen rollt.
+    pub seek: Option<u32>,
 }
 
 impl App {
@@ -533,7 +541,7 @@ impl App {
     }
     /// Öffnet Modelle und Netze; `false`, wenn die Datei keine 3D-Datei ist.
     pub fn cad_open(&mut self, p: &PathBuf) -> bool {
-        let ext = io::extension(p);
+        let ext = io::kind(p);
         if ext != cad_io::EXT && !cad_io::IN.contains(&ext.as_str()) {
             return false;
         }
@@ -573,7 +581,7 @@ impl App {
         let path = match d.path.clone().filter(|_| !save_as) {
             Some(p) => p,
             None => {
-                let f = self.picker().set_title(t("3D-Modell speichern", "Save 3D Model")).add_filter("PixelFlop 3D", &[cad_io::EXT]).set_file_name(format!("{}.{}", cad_stem(&d.title), cad_io::EXT));
+                let f = self.picker().set_title(t("3D-Modell speichern", "Save 3D Model")).add_filter("PixelFlop 3D", &io::OWN_3D).set_file_name(format!("{}.{}", cad_stem(&d.title), cad_io::EXT));
                 match f.save_file() {
                     Some(p) => with_ext(p, cad_io::EXT),
                     None => return false,
@@ -644,6 +652,9 @@ impl App {
             Cmd::Close if self.m().is_some() => self.cad_close(self.cad.cur),
             Cmd::Undo | Cmd::Redo => self.cad_undo(c == Cmd::Undo),
             Cmd::Clear => self.cad_delete(),
+            Cmd::Copy => self.cad_job(menu::Job::Copy),
+            Cmd::Cut => self.cad_job(menu::Job::Cut),
+            Cmd::Paste => self.cad_job(menu::Job::Paste),
             Cmd::ZoomIn | Cmd::ZoomOut => {
                 if let Some(d) = self.mm() {
                     if let Mode::Sheet(e) = &mut d.mode {
@@ -721,7 +732,13 @@ impl App {
         }
         let Some(d) = self.mm() else { return };
         d.ground();
-        let bodies = d.picked_bodies();
+        let mut bodies = d.picked_bodies();
+        let all = bodies.len();
+        bodies.retain(|b| !d.locked(*b));
+        if bodies.len() < all {
+            self.toast(menu::guarded());
+        }
+        let Some(d) = self.mm() else { return };
         if !bodies.is_empty() {
             match d.design.add(form::kind_name(&Kind::Remove { bodies: vec![] }), Kind::Remove { bodies }) {
                 Ok(_) => d.touch(),
@@ -1049,13 +1066,23 @@ impl App {
         self.cad_run(CadCmd::Fit);
     }
     fn cad_export(&mut self, ext: &'static str, name: &str) {
+        self.cad_export_as(&[(ext, name)]);
+    }
+    /// Ein Fenster für alle Formate; die Endung entscheidet.
+    pub fn cad_export_any(&mut self) {
+        self.cad_export_as(&[("step", "STEP"), ("stl", "STL"), ("3mf", "3MF"), ("obj", "OBJ"), ("ply", "PLY")]);
+    }
+    fn cad_export_as(&mut self, kinds: &[(&'static str, &str)]) {
         let Some(d) = self.m() else { return };
         let parts = d.parts(&d.picked_bodies());
         if parts.is_empty() {
             self.toast(t("Es gibt noch keinen Körper.", "There is no body yet."));
             return;
         }
-        let Some(p) = self.picker().set_title(t("Exportieren", "Export")).add_filter(name, &[ext]).set_file_name(format!("{}.{ext}", cad_stem(&d.title))).save_file() else { return };
+        let first = kinds[0].0;
+        let f = self.picker().set_title(t("Exportieren", "Export")).set_file_name(format!("{}.{first}", cad_stem(&d.title)));
+        let Some(p) = kinds.iter().fold(f, |f, (e, n)| f.add_filter(*n, &[*e])).save_file() else { return };
+        let ext = kinds.iter().map(|k| k.0).find(|e| *e == io::extension(&p)).unwrap_or(first);
         let p = with_ext(p, ext);
         self.spawn(t("Exportiere", "Exporting"), move || {
             let r = cad_io::write(&parts, ext).and_then(|b| write_atomic(&p, &b).map_err(|e| Error::File(e.message(de()))));
@@ -1156,7 +1183,7 @@ fn stem_any(p: &std::path::Path) -> String {
 }
 /// Titel ohne unsere Endung.
 pub fn cad_stem(title: &str) -> String {
-    title.strip_suffix(&format!(".{}", cad_io::EXT)).map_or_else(|| stem(title), Into::into)
+    io::OWN_3D.iter().find_map(|e| title.strip_suffix(&format!(".{e}"))).map_or_else(|| stem(title), Into::into)
 }
 pub fn clashes(d: &CadDoc) -> Vec<(BodyId, BodyId, f64)> {
     let st = d.world.state.clone();

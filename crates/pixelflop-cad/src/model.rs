@@ -1081,6 +1081,18 @@ pub struct Look {
     pub clear: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<crate::skin::Skin>,
+    /// In der Ansicht nicht anzuklicken und vor dem Löschen geschützt.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub locked: bool,
+    /// Ohne Kantenlinien zeigen.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub bare: bool,
+    /// Kennfarbe im Browser; am Körper selbst ändert sie nichts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<[u8; 3]>,
+    /// Vereinfachte Form für Simulationen.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub crash: crate::robot::Crash,
 }
 impl Look {
     /// Gibt dem Körper einen Werkstoff samt dessen Aussehen. Eine gewählte Farbe bleibt, wo es den Werkstoff in jeder Farbe gibt.
@@ -3147,6 +3159,10 @@ impl Design {
             Some(i) if i > 0 => self.states.get(i - 1).cloned().unwrap_or_default(),
             _ => Arc::default(),
         }
+    }
+    /// Stand nach dem Schritt an dieser Stelle.
+    pub fn after(&self, i: usize) -> Arc<State> {
+        self.states.get(i).cloned().unwrap_or_default()
     }
     pub fn error(&self, step: u32) -> Option<&Error> {
         self.errors.get(self.model.steps.iter().position(|s| s.id == step)?)?.as_ref()

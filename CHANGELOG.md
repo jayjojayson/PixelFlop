@@ -3,6 +3,27 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.5] – 2026-12-29
+
+### Neu: Volles Rechtsklick-Menü für Körper
+- **Dasselbe Menü im Modell und im Browser,** mit farbigen Symbolen, Tastenkürzeln und Trennlinien. Auch die Menüs für Skizzen, Flächen, Kanten, Bauteile und die Schritte der Zeitleiste sehen jetzt so aus.
+- **Aussehen:** Werkstoff, Erscheinungsbild von matt bis Glas, Deckkraft und Kennfarbe. Die Kennfarbe steht als farbiger Streifen im Browser.
+- **Zwischenablage:** Körper ausschneiden, kopieren und einfügen, auch in ein anderes Modell. Im selben Modell bleibt die Kopie mit dem Original verbunden, in einem anderen kommt sie als feste Form an.
+- **Ansicht:** Isolieren (Cmd+I oder Strg+I), Ein- und Ausblenden (V), Auf Auswahl zoomen und Kantenlinien ausblenden. Gesperrte Körper lassen sich im Modell nicht mehr versehentlich anklicken oder löschen.
+- **Verlauf:** „Im Verlauf suchen“ markiert die Schritte, aus denen ein Körper entstanden ist. „Verlauf entfernen“ macht daraus eine feste Form, „Samt Schritten entfernen“ löscht beides.
+- **Ausgeben:** Als Netz speichern, An Druckprogramm übergeben und ein gemeinsamer Dialog für STEP, STL, 3MF, OBJ und PLY.
+- **Kollisionsgeometrie** für die Ausgabe als Roboter-Modell: genaues Netz, umhüllende Form, Quader, Zylinder, Kugel oder keine.
+
+### Neu: Hilfe zum Verbinden der eigenen KI-App
+- **Einstellungen › KI und Hilfe › KI-App verbinden (MCP):** App auswählen, Schritte lesen, fertigen Befehl oder Eintrag kopieren. So arbeitet die KI-App mit PixelFlop, auch mit dem eigenen Abo und ohne API-Schlüssel.
+
+### Geändert
+- **Einstellungen › Menüs** ist gegliedert wie die Menüs selbst: Überschriften zum Auf- und Zuklappen, Untermenüs eingerückt. Das Kästchen einer Überschrift schaltet alles darunter, die Suche zeigt Treffer mit ihrer Gruppe.
+- **Einstellungen › Werkzeugleiste** zeigt farbige Symbole und Gruppen mit Namen. Auf Wunsch bekommt auch die Werkzeugleiste selbst farbige Symbole.
+- **Ursprungsebenen im 3D-Bereich** sind 50 mm groß, statt mit dem Modell zu wachsen. Nur bei winzigen Modellen sind sie kleiner und bei sehr großen größer. Sie lassen sich auch vor einem Körper gut anklicken.
+- **Kürzere Dateiendungen:** Bilder heißen jetzt `.pfp`, 3D-Modelle `.pf3d`. Bisherige Dateien öffnen sich weiter und behalten beim Speichern ihren Namen.
+- Gehört eine Datei mit dieser Endung zu einem anderen Programm, sagt PixelFlop das verständlich.
+
 ## [0.3.4] – 2026-12-28
 
 ### Neu: Maussteuerung nach Wunsch

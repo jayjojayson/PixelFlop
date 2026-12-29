@@ -44,6 +44,10 @@ pub struct Assist {
     /// Schlüssel, der gerade eingetippt wird.
     key: Option<(Provider, String)>,
     models: HashMap<(Provider, bool), Option<Res<Vec<String>>>>,
+    /// Gewählte KI-App in der Anleitung zum Verbinden.
+    pub client: crate::connect::Client,
+    /// Beim nächsten Zeichnen zur Anleitung rollen.
+    pub guide: bool,
 }
 impl Assist {
     pub fn busy(&self) -> bool {
@@ -486,12 +490,10 @@ impl App {
                 self.set.ai.live = on;
                 self.sync_live();
             }
+            ui.add_space(4.0);
+            self.connect_ui(ui);
             self.net_ui(ui);
             ui.horizontal(|ui| {
-                if ui.button(t("MCP-Eintrag kopieren", "Copy MCP Entry")).on_hover_text(t("Für die Einstellungen des MCP-Clients, etwa LM Studio", "For the settings of the MCP client, such as LM Studio")).clicked() {
-                    ui.ctx().copy_text(mcp_entry());
-                    self.toast(t("Kopiert. Füge den Eintrag in die Einstellungen des MCP-Clients ein.", "Copied. Paste the entry into the settings of the MCP client."));
-                }
                 if cfg!(unix) && ui.button(t("Kommandozeile einrichten", "Set Up Command Line")).on_hover_text(t("Legt den Befehl „pixelflop“ in ~/.local/bin an", "Adds the command “pixelflop” to ~/.local/bin")).clicked() {
                     match install_cli() {
                         Ok(m) => self.toast(m),

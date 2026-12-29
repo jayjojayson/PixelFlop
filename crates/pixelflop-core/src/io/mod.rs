@@ -32,6 +32,8 @@ pub enum Error {
     Damaged(&'static str),
     Unsupported(String),
     TooLarge,
+    /// Unsere Endung, aber der Inhalt stammt von einem anderen Programm.
+    Foreign,
     /// Dem System fehlt, was HEIC und AVIF liest.
     NoHeif,
 }
@@ -50,11 +52,17 @@ impl Error {
                 let (d, e) = if cfg!(target_os = "windows") { NO_HEIF[0] } else { NO_HEIF[1] };
                 if de { d } else { e }.into()
             }
+            (Error::Foreign, true) => FOREIGN.0.into(),
+            (Error::Foreign, false) => FOREIGN.1.into(),
             (Error::TooLarge, true) => "Das Bild ist zu groß.".into(),
             (Error::TooLarge, false) => "The image is too large.".into(),
         }
     }
 }
+pub const FOREIGN: (&str, &str) = (
+    "Das ist keine Datei von PixelFlop. Andere Programme nutzen dieselbe Endung, vermutlich gehört sie zu einem davon.",
+    "This is not a PixelFlop file. Other programs use the same extension, so it probably belongs to one of them.",
+);
 /// Was für HEIC fehlt, unter Windows und unter Linux (deutsch, englisch).
 pub const NO_HEIF: [(&str, &str); 2] = [
     (
@@ -98,8 +106,46 @@ impl From<std::io::Error> for Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Endung des eigenen Formats für Bilder.
+pub const OWN: &str = "pfp";
+/// So hieß sie bis 0.3.4. Diese Dateien öffnen sich weiter und behalten beim Speichern ihren Namen.
+pub const OWN_OLD: &str = "pixelflop";
+/// Alte und neue Endung der Modelle, für beide Bereiche an einer Stelle.
+pub const OWN_3D: [&str; 2] = ["pf3d", "pixelflop3d"];
+/// Heutige Schreibweise einer Endung.
+pub fn current(ext: &str) -> &str {
+    match ext {
+        OWN_OLD => OWN,
+        e if e == OWN_3D[1] => OWN_3D[0],
+        e => e,
+    }
+}
+pub fn is_own(p: &Path) -> bool {
+    current(&extension(p)) == OWN
+}
+/// Endung, nach der eine Datei zu behandeln ist. Bei unseren eigenen entscheidet der Inhalt: Die kurzen nutzen auch andere
+/// Programme, und ein Bild kann versehentlich die Endung eines Modells tragen.
+pub fn kind(p: &Path) -> String {
+    let ext = extension(p);
+    let now = current(&ext);
+    if now != OWN && now != OWN_3D[0] {
+        return ext;
+    }
+    let mut head = vec![];
+    _ = std::fs::File::open(p).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 80), &mut head));
+    if head.starts_with(project::MAGIC) {
+        OWN.into()
+    } else if head.starts_with(b"PK") && head.windows(MODEL.len()).any(|w| w == MODEL) {
+        OWN_3D[0].into()
+    } else {
+        now.into()
+    }
+}
+/// Kennung am Anfang jedes Modells.
+const MODEL: &[u8] = b"application/x-pixelflop-3d";
+
 pub const OPEN_EXT: &[&str] = &[
-    "pixelflop", "psd", "psb", "ora", "kra", "xcf", "pdn", "png", "jpg", "jpeg", "jfif", "webp", "tif", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "pbm", "pgm",
+    OWN, OWN_OLD, "psd", "psb", "ora", "kra", "xcf", "pdn", "png", "jpg", "jpeg", "jfif", "webp", "tif", "tiff", "bmp", "gif", "ico", "tga", "qoi", "pnm", "pbm", "pgm",
     "ppm", "heic", "heif", "hif", "avif", "hdr", "exr", "dds", "ff", "svg", "pdf", "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef", "srw", "raw", "rwl", "3fr", "fff", "iiq", "erf",
     "mef", "mos", "mrw", "dcr", "dcs", "kdc", "x3f", "ari", "crm",
 ];
@@ -201,7 +247,7 @@ pub fn open_bytes(data: &[u8], ext: &str, name: &str) -> Result<Opened> {
         let p = raw::decode(data)?;
         return Ok(Opened { doc: raw::document(&p, &raw::start_values(&p).into(), name)?, notes: vec![] });
     }
-    flat::open(data, ext, name)
+    flat::open(data, ext, name).map_err(|e| if current(ext) == OWN { Error::Foreign } else { e })
 }
 
 /// Schreibt erst daneben und benennt dann um; ein Abbruch beschädigt keine vorhandene Datei.

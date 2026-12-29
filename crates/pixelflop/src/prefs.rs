@@ -64,14 +64,15 @@ impl Page {
             Page::General => vec![t("Anzeige", "View Mode"), t("Sprache", "Language"), t("Größe", "Scale"), t("Rasterweite", "Grid size"), t("Sicherung", "Backup"), t("Automatisch nach Updates suchen", "Check for updates automatically")],
             Page::Design => vec![t("Theme", "Theme"), t("Hell und dunkel wie im System", "Light and dark like the system"), t("Akzentfarbe", "Accent color"), t("Kontrast", "Contrast"), t("Schriftart", "Font"), t("Schriftgröße", "Font size"), t("Ecken", "Corners"), t("Abstände", "Spacing"), t("Trennlinien", "Dividers"), t("Bewegungen verringern", "Reduce motion"), t("Eigene Designs", "My Designs")],
             Page::Menus if pixelflop_sys::MATCHES_COLORS => vec![t("Menüs auch im Fenster zeigen", "Show menus in the window as well")],
-            Page::Menus | Page::Toolbar | Page::Keys => vec![],
+            Page::Toolbar => vec![t("Farbige Symbole auch in der Werkzeugleiste", "Colored icons in the toolbar as well")],
+            Page::Menus | Page::Keys => vec![],
             Page::Mouse => {
                 let mut v = vec![t("Vorlage", "Preset"), t("Mausrad", "Mouse wheel"), t("Zoomrichtung umkehren", "Reverse zoom direction"), t("Zoomtempo", "Zoom speed"), t("Drehtempo", "Rotation speed"), t("Ansicht mit zwei Fingern drehen", "Rotate the view with two fingers"), t("Einfacher Klick", "Single Click")];
                 v.extend([Job::Turn, Job::Pan, Job::Zoom, Job::Box].map(Job::name));
                 v
             }
             Page::Power => vec![t("Grafikkarte", "Graphics Card"), t("Farbprofil", "Color profile"), t("Speicher", "Memory"), t("Auslagern nach", "Scratch Folder"), t("Protokoll", "History")],
-            Page::Ai => vec![t("Assistent", "Assistant"), t("Bilder erzeugen", "Generate Images"), t("Andere Programme (MCP) und Kommandozeile", "Other Apps (MCP) and Command Line"), t("Zugang über das Netzwerk (MCP über HTTP)", "Network access (MCP over HTTP)")],
+            Page::Ai => vec![t("Assistent", "Assistant"), t("So verbindest du deine KI-App", "How to Connect Your AI App"), t("Bilder erzeugen", "Generate Images"), t("Andere Programme (MCP) und Kommandozeile", "Other Apps (MCP) and Command Line"), t("Zugang über das Netzwerk (MCP über HTTP)", "Network access (MCP over HTTP)")],
         }
     }
 }
@@ -312,7 +313,10 @@ impl App {
                 s.hidden.clear();
                 s.window_menu = d.window_menu;
             }
-            Page::Toolbar => self.set_toolbar(None),
+            Page::Toolbar => {
+                s.tool_colors = d.tool_colors;
+                self.set_toolbar(None);
+            }
             Page::Mouse => (s.mouse, s.turn_gesture) = (d.mouse, d.turn_gesture),
             Page::Keys => s.keys.clear(),
             Page::Power => {

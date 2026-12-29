@@ -620,7 +620,7 @@ fn saves_opens_and_recovers() {
     let v = volume(&h);
     let dir = std::env::temp_dir().join(format!("pixelflop-cad-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join("halter.pixelflop3d");
+    let p = dir.join("halter.pf3d");
     assert!(h.state().m().unwrap().dirty());
     assert!(h.state_mut().cad_save_to(0, p.clone()));
     assert!(!h.state().m().unwrap().dirty());
@@ -2920,4 +2920,143 @@ fn mouse_presets_change_the_3d_view() {
     h.event(Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(30.0, 20.0), phase: TouchPhase::Move, modifiers: Modifiers::NONE, source: MouseWheelSource::Wheel });
     h.run_steps(20);
     assert!(cam(&h).span == was.span && cam(&h).target != was.target);
+}
+/// Rechtsklick an einer Stelle der Ansicht.
+fn right(h: &mut H, p: V3) {
+    let q = at(h, p);
+    h.event(egui::Event::PointerMoved(q));
+    h.run_steps(3);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: q, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+}
+fn entry(h: &mut H, name: &str) {
+    h.get_by_role_and_label(accesskit::Role::Button, name).click();
+    h.run_steps(5);
+}
+#[test]
+fn bodies_have_a_full_context_menu() {
+    use pixelflop::cad::menu::Job;
+    use serde_json::json;
+    let mut h = scene(json!([boxed([0.0; 3], [40.0, 30.0, 20.0]), boxed([60.0, 0.0, 0.0], [20.0, 20.0, 20.0])]));
+    h.run_steps(5);
+    let ids: Vec<_> = model(&h).design.state().bodies.iter().map(|b| b.id).collect();
+    let (a, b) = (ids[0], ids[1]);
+    // In der Ansicht wählt der Rechtsklick, was darunter liegt.
+    right(&mut h, [0.0, 0.0, 20.0]);
+    assert!(matches!(model(&h).sel[..], [(Pick::Face(x, _), _)] if x == a), "{:?}", model(&h).sel);
+    for n in ["Weitere für die Fläche", "Verschieben/Kopieren", "Bauteil aus Körper erstellen", "Werkstoff", "Erscheinungsbild", "Kennfarbe", "Eigenschaften", "Als Netz speichern", "An Druckprogramm übergeben", "Exportieren …", "Ausschneiden", "Kopieren", "Einfügen", "Löschen", "Samt Schritten entfernen", "Umbenennen", "Ausblenden", "Deckkraft", "Sperren", "Kantenlinien ausblenden", "Isolieren", "Auf Auswahl zoomen", "Kollisionsgeometrie", "Im Verlauf suchen", "Verlauf entfernen", "Benannte Auswahl speichern"] {
+        assert!(h.query_all_by_label(n).next().is_some(), "{n} fehlt");
+    }
+    shot(&mut h, "koerper-menue-ansicht");
+    // Untermenü öffnen und daraus wählen.
+    entry(&mut h, "Werkstoff");
+    shot(&mut h, "koerper-menue-werkstoff");
+    entry(&mut h, "Messing");
+    assert_eq!(model(&h).look(a).unwrap().material, 10);
+    // Dasselbe Menü im Browser; die Zeile wird dabei gewählt.
+    let row = model(&h).body_name(b);
+    h.get_by_role_and_label(accesskit::Role::Button, &row).click_secondary();
+    h.run_steps(5);
+    assert!(matches!(model(&h).sel[..], [(Pick::Body(x), _)] if x == b));
+    shot(&mut h, "koerper-menue-browser");
+    entry(&mut h, "Isolieren");
+    assert!(model(&h).hidden(a) && !model(&h).hidden(b) && !model(&h).dirty() || model(&h).solo == [a]);
+    shot(&mut h, "koerper-isoliert");
+    entry(&mut h, "Isolieren beenden");
+    assert!(!model(&h).hidden(a));
+
+    let select = |h: &mut H, l: &[pixelflop_cad::refs::BodyId]| {
+        let l = l.iter().map(|b| (Pick::Body(*b), [0.0; 3])).collect();
+        h.state_mut().mm().unwrap().sel = l;
+        h.run_steps(2);
+    };
+    let job = |h: &mut H, j: Job| {
+        h.state_mut().cad_job(j);
+        h.run_steps(3);
+    };
+    // Tasten
+    select(&mut h, &[b]);
+    key(&mut h, egui::Key::V);
+    assert!(model(&h).hidden(b));
+    key(&mut h, egui::Key::V);
+    assert!(!model(&h).hidden(b));
+    key(&mut h, egui::Key::F2);
+    h.run_steps(3);
+    typed(&mut h, "Klotz");
+    key(&mut h, egui::Key::Enter);
+    h.run_steps(3);
+    assert!(model(&h).body_name(b).contains("Klotz"), "{}", model(&h).body_name(b));
+    // Gesperrt: kein Treffer in der Ansicht und kein Löschen.
+    job(&mut h, Job::Lock);
+    click(&mut h, [60.0, 0.0, 20.0]);
+    assert!(model(&h).sel.is_empty());
+    select(&mut h, &[b]);
+    job(&mut h, Job::Delete);
+    assert_eq!(model(&h).design.state().bodies.len(), 2);
+    select(&mut h, &[b]);
+    job(&mut h, Job::Lock);
+    // Kopieren und Einfügen im selben Modell: ein verbundener Schritt, der das Aussehen mitbringt.
+    job(&mut h, Job::Tag(Some([224, 74, 74])));
+    job(&mut h, Job::Coat(pixelflop::cad::menu::Coat::Color([1, 2, 3])));
+    select(&mut h, &[b]);
+    h.event(egui::Event::Copy);
+    h.run_steps(3);
+    h.event(egui::Event::Paste("Klotz".into()));
+    h.run_steps(5);
+    assert!(matches!(model(&h).mode, pixelflop::cad::Mode::Form(_)));
+    shot(&mut h, "koerper-eingefuegt");
+    h.state_mut().form_end(true);
+    h.run_steps(3);
+    let c = model(&h).design.state().bodies[2].id;
+    assert_eq!((model(&h).color(c), model(&h).body_name(c)), ([1, 2, 3], format!("{} Kopie", model(&h).body_name(b))));
+    // Der Verlauf von b wird noch von der Kopie gebraucht.
+    select(&mut h, &[b]);
+    job(&mut h, Job::Bake);
+    assert_eq!(model(&h).design.model.steps.len(), 3);
+    // Der von a nicht.
+    select(&mut h, &[a]);
+    job(&mut h, Job::Trace);
+    assert_eq!(model(&h).sel.len(), 1);
+    select(&mut h, &[a]);
+    job(&mut h, Job::Bake);
+    let d = model(&h);
+    let Pick::Body(new) = d.sel[0].0 else { panic!() };
+    assert!(d.design.model.steps.len() == 3 && d.look(new).unwrap().material == 10 && new != a);
+    // In ein anderes Modell kommt der Körper als feste Form.
+    select(&mut h, &[new]);
+    job(&mut h, Job::Cut);
+    assert_eq!(model(&h).design.state().bodies.len(), 2);
+    h.state_mut().run(pixelflop::commands::Cmd::X(pixelflop::more::Extra::NewModel));
+    h.run_steps(3);
+    job(&mut h, Job::Paste);
+    let d = model(&h);
+    assert!(d.design.state().bodies.len() == 1 && (d.design.state().bodies[0].solid.mass().volume - 24000.0).abs() < 1.0);
+    job(&mut h, Job::Uproot);
+    assert!(model(&h).design.model.steps.is_empty());
+}
+#[test]
+fn origin_planes_stay_small_and_easy_to_hit() {
+    use pixelflop::cad::view::base_size;
+    let b = |s: [f64; 3]| pixelflop_cad::math::Bounds { min: [0.0; 3], max: s };
+    assert_eq!(base_size(&b([410.0, 125.8, 78.0])), 25.0);
+    assert!(base_size(&b([10.0, 10.0, 10.0])) < 6.0 && base_size(&b([4000.0, 3000.0, 2500.0])) > 200.0);
+    let mut h = scene(serde_json::json!([boxed([0.0; 3], [410.0, 125.0, 78.0])]));
+    h.state_mut().cad_run(CadCmd::Origin);
+    calm(&mut h);
+    shot(&mut h, "ursprung-klein");
+    // Die Ebenen liegen im Bild über dem Körper und sind dort auch zu treffen.
+    click(&mut h, [20.0, 20.0, 0.0]);
+    assert!(matches!(model(&h).sel[..], [(Pick::Plane(_), _)]), "{:?}", model(&h).sel);
+    click(&mut h, [150.0, 0.0, 78.0]);
+    assert!(matches!(model(&h).sel[..], [(Pick::Face(..), _)]), "{:?}", model(&h).sel);
+    // Blendet ein Befehl die Ebenen nur vorübergehend ein, gewinnt die Fläche davor.
+    h.state_mut().cad_run(CadCmd::Origin);
+    h.state_mut().cad_run(CadCmd::Sketch);
+    calm(&mut h);
+    click(&mut h, [10.0, 10.0, 78.0]);
+    let Mode::Sketch(s) = &model(&h).mode else { panic!("Skizze auf Fläche") };
+    assert!((s.frame.o[2] - 78.0).abs() < 1e-9);
 }

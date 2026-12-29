@@ -6,8 +6,9 @@ use crate::icons;
 use crate::lang::t;
 use crate::more::Extra;
 use crate::settings::Settings;
-use crate::theme::tk;
-use crate::tools::{GROUPS, Tool};
+use crate::system::Node;
+use crate::theme::{semibold, tk};
+use crate::tools::{GROUPS, Tool, chapter, chapter_name, group_name};
 use crate::widgets::*;
 use eframe::egui::*;
 use std::cell::RefCell;
@@ -18,6 +19,10 @@ struct Own {
     keys: HashMap<String, Option<(Modifiers, Key)>>,
     tools: HashMap<Tool, Option<Key>>,
     hidden: HashSet<String>,
+    /// Menüs, in denen kein Punkt mehr übrig ist, mit der Sprache ihrer Namen. Ohne Wert noch nicht bestimmt.
+    gone: Option<(crate::lang::Lang, HashSet<String>)>,
+    /// Gelten sie gerade? Nur die Menüs der Bilder sind so aufgebaut wie in den Einstellungen.
+    skip: bool,
 }
 thread_local! {
     /// Gilt für die Oberfläche; sie läuft in genau einem Thread.
@@ -79,6 +84,38 @@ pub fn hidden(c: Cmd) -> bool {
         !o.hidden.is_empty() && o.hidden.contains(&c.key())
     })
 }
+/// Fehlt dieses Menü ganz, weil alle seine Punkte ausgeblendet sind?
+pub fn gone(name: &str) -> bool {
+    OWN.with(|o| {
+        let o = o.borrow();
+        o.skip && o.gone.as_ref().is_some_and(|g| g.1.contains(name))
+    })
+}
+/// Hebt das Weglassen leerer Menüs am Ende wieder auf.
+pub struct Skip;
+impl Drop for Skip {
+    fn drop(&mut self) {
+        OWN.with(|o| o.borrow_mut().skip = false);
+    }
+}
+/// Alle Befehle unter einem Eintrag, die sich ausblenden lassen.
+fn under(l: &[Node], out: &mut Vec<Cmd>) {
+    for n in l {
+        match n {
+            Node::Item(c) if !needed(*c) => out.push(*c),
+            Node::Menu(_, l) => under(l, out),
+            _ => {}
+        }
+    }
+}
+/// Bleibt in diesem Menü etwas stehen?
+fn left(l: &[Node]) -> bool {
+    l.iter().any(|n| match n {
+        Node::Line => false,
+        Node::Item(c) => !hidden(*c),
+        Node::Menu(_, l) => left(l),
+    })
+}
 /// Trennlinie, die weder doppelt noch ganz oben steht, wenn Menüpunkte fehlen.
 pub fn line(ui: &mut Ui) {
     if crate::system::recording() {
@@ -110,6 +147,21 @@ pub struct Custom {
     /// Kennung des Befehls, dessen Kürzel gerade eingegeben wird.
     pub rec: Option<String>,
     pub note: String,
+    /// Aufbau der Menüs, einmal beim Öffnen der Seite gelesen.
+    tree: Option<Vec<Node>>,
+    /// Aufgeklappte Menüs.
+    open: Option<HashSet<String>>,
+}
+/// Platz je Werkzeug auf der Seite „Werkzeugleiste“.
+const CELL: f32 = 36.0;
+/// Zeile der Seite „Menüs“.
+struct Line {
+    depth: usize,
+    name: String,
+    /// Schlüssel zum Auf- und Zuklappen, nur bei Überschriften.
+    head: Option<String>,
+    cmds: Vec<Cmd>,
+    rule: bool,
 }
 
 /// Name in Listen, wo der Zusammenhang des Menüs fehlt.
@@ -161,9 +213,41 @@ impl App {
         Cmd::all().into_iter().find(|c| c.shortcut().is_some_and(|(n, q)| q == k && n.command == m.command && n.alt == m.alt && n.shift == m.shift))
     }
     pub fn hide_command(&mut self, c: Cmd, off: bool) {
-        if off && !needed(c) { self.set.hidden.insert(c.key()) } else { self.set.hidden.remove(&c.key()) };
+        self.hide_commands(&[c], off);
+    }
+    pub fn hide_commands(&mut self, l: &[Cmd], off: bool) {
+        for c in l {
+            if off && !needed(*c) { self.set.hidden.insert(c.key()) } else { self.set.hidden.remove(&c.key()) };
+        }
         apply(&self.set);
         self.set.save();
+    }
+    /// Lässt Menüs ohne Punkte weg, solange der Rückgabewert lebt.
+    pub fn without_gone(&mut self, ui: &mut Ui) -> Skip {
+        let now = crate::lang::lang();
+        if !self.set.hidden.is_empty() && OWN.with(|o| o.borrow().gone.as_ref().is_none_or(|g| g.0 != now)) {
+            fn walk(l: &[Node], stay: &mut HashSet<String>, all: &mut HashSet<String>) {
+                for n in l {
+                    if let Node::Menu(name, l) = n {
+                        all.insert(name.clone());
+                        if left(l) {
+                            stay.insert(name.clone());
+                        }
+                        walk(l, stay, all);
+                    }
+                }
+            }
+            // `menu_bar` schreibt hier den vollen Aufbau mit und ruft diese Stelle dabei nicht noch einmal auf.
+            let busy = crate::system::pause();
+            let tree = self.menu_tree(ui);
+            crate::system::resume(busy);
+            let (mut stay, mut all) = (HashSet::new(), HashSet::new());
+            walk(&tree, &mut stay, &mut all);
+            all.retain(|n| !stay.contains(n));
+            OWN.with(|o| o.borrow_mut().gone = Some((now, all)));
+        }
+        OWN.with(|o| o.borrow_mut().skip = true);
+        Skip
     }
     pub fn set_toolbar(&mut self, v: Option<Vec<Vec<Tool>>>) {
         self.set.toolbar = v.map(|v| v.into_iter().filter(|g| !g.is_empty()).collect());
@@ -243,27 +327,141 @@ impl App {
     }
 
     pub fn custom_menus(&mut self, ui: &mut Ui) {
-        hint(ui, t("Abgewählte Punkte fehlen in den Menüs. Kürzel und Befehlssuche finden sie weiterhin.", "Unchecked items are missing from the menus. Shortcuts and command search still find them."));
+        let k = tk();
+        hint(ui, t("Abgewählte Punkte fehlen in den Menüs. Das Kästchen einer Überschrift schaltet alles darunter. Kürzel und Befehlssuche finden die Punkte weiterhin.", "Unchecked items are missing from the menus. The box of a heading switches everything below it. Shortcuts and command search still find the items."));
         let q = self.custom_search(ui);
-        let rows: Vec<(Cmd, String)> = Cmd::all().into_iter().filter(|c| !needed(*c)).map(|c| (c, full_name(c))).filter(|r| q.is_empty() || r.1.to_lowercase().contains(&q)).collect();
+        let words: Vec<&str> = q.split_whitespace().collect();
+        let mut tree = self.cust.tree.take().unwrap_or_default();
+        if tree.is_empty() {
+            tree = self.menu_tree(ui);
+            // Was in keinem Menü der Bilder steht, etwa Befehle der anderen Bereiche, folgt am Ende.
+            let mut seen = vec![];
+            under(&tree, &mut seen);
+            let rest: Vec<Node> = Cmd::all().into_iter().filter(|c| !seen.contains(c) && !needed(*c)).map(Node::Item).collect();
+            if !rest.is_empty() {
+                tree.push(Node::Menu(t("Weitere Befehle", "More Commands").into(), rest));
+            }
+        }
+        let mut open = self.cust.open.take().unwrap_or_default();
+
+        fn lines(l: &[Node], depth: usize, path: &str, open: &HashSet<String>, words: &[&str], out: &mut Vec<Line>) {
+            let mut rule = false;
+            for n in l {
+                match n {
+                    Node::Line => rule = true,
+                    Node::Item(c) if needed(*c) => {}
+                    Node::Item(c) => {
+                        let name = if path.contains('\u{1}') { c.name() } else { full_name(*c) };
+                        if words.is_empty() || { let s = format!("{path} {name} {}", full_name(*c)).to_lowercase(); words.iter().all(|w| s.contains(w)) } {
+                            out.push(Line { depth, name, head: None, cmds: vec![*c], rule: std::mem::take(&mut rule) && words.is_empty() });
+                        }
+                    }
+                    Node::Menu(name, l) => {
+                        let id = if path.is_empty() { name.clone() } else { format!("{path}\u{1}{name}") };
+                        let mut cmds = vec![];
+                        under(l, &mut cmds);
+                        if cmds.is_empty() {
+                            continue;
+                        }
+                        let at = out.len();
+                        out.push(Line { depth, name: name.clone(), head: Some(id.clone()), cmds, rule: std::mem::take(&mut rule) && words.is_empty() });
+                        if !words.is_empty() || open.contains(&id) {
+                            lines(l, depth + 1, &id, open, words, out);
+                        }
+                        if !words.is_empty() && out.len() == at + 1 {
+                            out.pop();
+                        } else if !words.is_empty() {
+                            // Bei der Suche gilt das Kästchen nur für die Treffer.
+                            let hits = out[at + 1..].iter().filter(|l| l.head.is_none()).flat_map(|l| l.cmds.clone()).collect();
+                            out[at].cmds = hits;
+                        }
+                    }
+                }
+            }
+        }
+        let mut rows = vec![];
+        lines(&tree, 0, "", &open, &words, &mut rows);
+        ui.horizontal(|ui| {
+            let mut heads = HashSet::new();
+            fn all(l: &[Node], path: &str, out: &mut HashSet<String>) {
+                for n in l {
+                    if let Node::Menu(n, l) = n {
+                        let id = if path.is_empty() { n.clone() } else { format!("{path}\u{1}{n}") };
+                        all(l, &id, out);
+                        out.insert(id);
+                    }
+                }
+            }
+            all(&tree, "", &mut heads);
+            if ui.add_enabled(words.is_empty() && open.len() < heads.len(), Button::new(t("Alle aufklappen", "Expand All")).small()).clicked() {
+                open = heads;
+            }
+            if ui.add_enabled(words.is_empty() && !open.is_empty(), Button::new(t("Alle zuklappen", "Collapse All")).small()).clicked() {
+                open.clear();
+            }
+        });
+        if rows.is_empty() {
+            hint(ui, t("Dazu gibt es keinen Befehl.", "No command matches."));
+        }
         let mut flip = None;
         let h = (ui.available_height() - 4.0).max(80.0);
-        ScrollArea::vertical().id_salt("menus").max_height(h).min_scrolled_height(h).auto_shrink(false).show_rows(ui, 22.0, rows.len(), |ui, range| {
-            for (c, n) in &rows[range] {
-                let mut on = !hidden(*c);
-                if ui.checkbox(&mut on, n).changed() {
-                    flip = Some((*c, !on));
+        let mut list = ScrollArea::vertical().id_salt(("menus", words.is_empty())).max_height(h).min_scrolled_height(h).auto_shrink(false);
+        if !words.is_empty() && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_)))) {
+            list = list.vertical_scroll_offset(0.0);
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        list.show_rows(ui, 26.0, rows.len(), |ui, range| {
+            for l in &rows[range] {
+                let (r, zone) = ui.allocate_exact_size(vec2(ui.available_width() - 10.0, 26.0), if l.head.is_some() { Sense::click() } else { Sense::hover() });
+                let x = r.min.x + 8.0 + l.depth as f32 * 22.0;
+                let shown = l.cmds.iter().filter(|c| !hidden(**c)).count();
+                let mut on = shown > 0;
+                if let Some(id) = &l.head {
+                    let is = !words.is_empty() || open.contains(id);
+                    zone.widget_info(|| WidgetInfo::selected(Role::Button, true, is, &l.name));
+                    let box_r = r.with_min_x(x - 6.0).shrink2(vec2(0.0, 1.0));
+                    if l.depth == 0 || zone.hovered() {
+                        ui.painter().rect_filled(box_r, k.rad(0.6), if zone.hovered() { k.panel3 } else { k.panel2 });
+                    }
+                    let tone = if zone.hovered() { k.accent2 } else { k.muted };
+                    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 6.0, r.center().y), Vec2::splat(12.0)), if is { icons::Icon::Down } else { icons::Icon::Right }, tone);
+                    ui.painter().text(pos2(x + 42.0, r.center().y), Align2::LEFT_CENTER, &l.name, if l.depth == 0 { semibold(12.5) } else { FontId::proportional(12.5) }, if on { k.text } else { k.muted });
+                    let n = if shown == l.cmds.len() { shown.to_string() } else { format!("{shown}/{}", l.cmds.len()) };
+                    ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, n, FontId::proportional(11.5), if shown == l.cmds.len() { k.muted } else { k.accent2 });
+                    if zone.clicked() && words.is_empty() && !open.remove(id) {
+                        open.insert(id.clone());
+                    }
+                }
+                if l.rule {
+                    ui.painter().hline(x..=r.max.x - 10.0, r.min.y, Stroke::new(1.0, k.border));
+                }
+                let some = l.head.is_some() && on && shown < l.cmds.len();
+                let label = if l.head.is_some() { "" } else { &l.name };
+                let at = Rect::from_min_max(pos2(x + 18.0, r.min.y), if l.head.is_some() { pos2(x + 40.0, r.max.y) } else { r.max });
+                let mut u = ui.new_child(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)));
+                let c = u.add(Checkbox::new(&mut on, label).indeterminate(some));
+                if l.head.is_some() {
+                    c.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, format!("{} {}", l.name, t("ganz zeigen", "show all"))));
+                } else {
+                    let key = l.cmds[0].shortcut_text();
+                    ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, key, FontId::proportional(11.5), k.muted);
+                }
+                if c.changed() {
+                    // Ein halb gesetztes Kästchen zeigt zuerst wieder alles.
+                    flip = Some((l.cmds.clone(), !on && !some));
                 }
             }
         });
         if let Some((c, off)) = flip {
-            self.hide_command(c, off);
+            self.hide_commands(&c, off);
         }
+        (self.cust.tree, self.cust.open) = (Some(tree), Some(open));
     }
 
     pub fn custom_toolbar(&mut self, ui: &mut Ui) {
         let k = tk();
         hint(ui, t("Werkzeuge in andere Gruppen ziehen. Jede Zeile ist ein Knopf der Leiste, das erste Werkzeug liegt oben.", "Drag tools into other groups. Each row is one button of the toolbar, the first tool is on top."));
+        ui.checkbox(&mut self.set.tool_colors, t("Farbige Symbole auch in der Werkzeugleiste", "Colored icons in the toolbar as well"));
         let bar = self.toolbar();
         let rest: Vec<Tool> = Tool::ALL.iter().copied().filter(|x| !bar.iter().any(|g| g.contains(x))).collect();
         let n = bar.len();
@@ -273,26 +471,41 @@ impl App {
         ScrollArea::vertical().id_salt("bar").max_height(h).min_scrolled_height(h).auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             let empty = vec![];
+            let mut head = None;
             for row in 0..n + 2 {
                 let g = if row < n { &bar[row] } else if row == n { &empty } else { &rest };
                 if row == n + 1 {
                     section(ui, t("Nicht in der Leiste", "Not in the Toolbar"));
                 }
-                let w = ui.available_width();
-                let per = ((w - 8.0) / 32.0).floor().max(1.0) as usize;
+                let c = g.first().filter(|_| row < n).map(|x| chapter(*x));
+                if c.is_some() && c != head {
+                    section(ui, chapter_name(c.unwrap_or(0)));
+                    head = c;
+                }
+                let w = ui.available_width() - 8.0;
+                // Links der Name der Gruppe, daneben ihre Werkzeuge.
+                let start = if row >= n { 6.0 } else if w > 420.0 { 168.0 } else { 118.0 };
+                let per = ((w - start - 4.0) / CELL).floor().max(1.0) as usize;
                 let lines = g.len().div_ceil(per).max(1);
-                let (r, zone) = ui.allocate_exact_size(vec2(w, 32.0 * lines as f32), Sense::hover());
+                let (r, zone) = ui.allocate_exact_size(vec2(w, if row == n { 32.0 } else { CELL * lines as f32 }), Sense::hover());
                 let over = zone.dnd_hover_payload::<Tool>().is_some();
                 ui.painter().rect(r, 5.0, if over { k.soft } else { k.panel2 }, Stroke::new(1.0, if over { k.accent } else { k.border }), StrokeKind::Inside);
                 if row == n {
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, t("Neue Gruppe", "New group"), FontId::proportional(11.5), k.muted);
                 }
+                if let Some(x) = g.first().filter(|_| row < n) {
+                    let clip = r.with_max_x(r.min.x + start - 6.0).intersect(ui.clip_rect());
+                    ui.painter().with_clip_rect(clip).text(pos2(r.min.x + 12.0, r.min.y + CELL / 2.0), Align2::LEFT_CENTER, group_name(*x), FontId::proportional(12.5), k.text);
+                }
                 for (i, x) in g.iter().enumerate() {
-                    let c = Rect::from_min_size(r.min + vec2(4.0 + (i % per) as f32 * 32.0, 2.0 + (i / per) as f32 * 32.0), Vec2::splat(28.0));
+                    let c = Rect::from_min_size(r.min + vec2(start + (i % per) as f32 * CELL, 2.0 + (i / per) as f32 * CELL), Vec2::splat(CELL - 4.0));
                     let s = ui.interact(c, Id::unique(("bar", *x)), Sense::click_and_drag());
                     s.widget_info(|| WidgetInfo::labeled(Role::Button, true, x.name()));
                     s.dnd_set_drag_payload(*x);
-                    paint_icon_button(ui, c, &s, x.icon(), s.dragged());
+                    if s.dragged() || s.hovered() {
+                        ui.painter().rect_filled(c, k.rad(0.8), if s.dragged() { k.soft } else { k.panel3 });
+                    }
+                    icons::paint_color(ui.painter(), c.shrink(6.0), x.icon(), icons::BLUE, 1.0);
                     s.context_menu(|ui| {
                         let mut item = |ui: &mut Ui, n: &str, to: usize, at: usize| {
                             if ui.add(Button::new(n).wrap_mode(TextWrapMode::Extend)).clicked() {
@@ -314,8 +527,8 @@ impl App {
                     s.on_hover_text(x.name());
                 }
                 if let (Some(x), Some(p)) = (zone.dnd_release_payload::<Tool>(), ui.input(|i| i.pointer.latest_pos())) {
-                    let line = ((p.y - r.min.y) / 32.0).floor().max(0.0) as usize;
-                    drop = Some((row, line * per + ((p.x - r.min.x - 4.0) / 32.0).round().max(0.0) as usize, *x));
+                    let line = ((p.y - r.min.y) / CELL).floor().max(0.0) as usize;
+                    drop = Some((row, line * per + ((p.x - r.min.x - start) / CELL).round().max(0.0) as usize, *x));
                 }
             }
         });
