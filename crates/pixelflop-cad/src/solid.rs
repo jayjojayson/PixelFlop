@@ -789,6 +789,32 @@ pub fn boolean(a: &Solid, b: &Solid, op: Op) -> Result<Solid, Error> {
     let r = m.boolean(&b.manifold_from(a.faces.len() as u64)?, op);
     Solid::back(&r, &a.faces, &b.faces)
 }
+/// Vereinigt sehr viele kleine Körper: erst Nachbarn, dann immer größere Gruppen. Nacheinander würde jeder neue
+/// Körper mit dem ganzen Rest verrechnet.
+pub fn unite_many(list: &[Arc<Solid>]) -> Result<Solid, Error> {
+    fn join(l: &mut [(V3, Option<Manifold>)]) -> Manifold {
+        if let [one] = l {
+            return one.1.take().unwrap_or_else(Manifold::empty);
+        }
+        let b = Bounds::of(l.iter().map(|p| p.0)).size();
+        let k = (0..3).max_by(|a, c| b[*a].total_cmp(&b[*c])).unwrap_or(0);
+        l.sort_by(|p, q| p.0[k].total_cmp(&q.0[k]));
+        let n = l.len();
+        let (a, c) = l.split_at_mut(n / 2);
+        let (a, c) = if n > 16 { rayon::join(|| join(a), || join(c)) } else { (join(a), join(c)) };
+        a.boolean(&c, OpType::Add)
+    }
+    let (mut faces, mut l) = (vec![], vec![]);
+    for s in list {
+        let b = s.bounds();
+        l.push((lerp(b.min, b.max, 0.5), Some(s.manifold_from(faces.len() as u64)?)));
+        faces.extend(s.faces.iter().cloned());
+    }
+    if l.is_empty() {
+        return Ok(Solid::default());
+    }
+    Solid::back(&join(&mut l), &faces, &[])
+}
 /// Vereinigt viele Körper in einem Zug.
 pub fn unite(list: &[Arc<Solid>]) -> Result<Solid, Error> {
     let mut faces = vec![];

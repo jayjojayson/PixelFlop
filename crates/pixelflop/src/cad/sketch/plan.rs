@@ -24,6 +24,17 @@ impl Default for Plan {
         Plan { d: [n("0"), n("0")], turn: n("0"), k: n("1"), copy: false, n: [n("3"), n("1")], gap: [n("20"), n("20")], tilt: n("0"), count: n("6"), sweep: n("360"), o: None }
     }
 }
+impl Plan {
+    /// Steht ein Weg, eine Drehung oder ein Faktor an, der noch nicht übernommen ist?
+    pub fn moved(&self) -> bool {
+        let off = |n: &Num, v: f64| n.plain() != Some(v);
+        off(&self.d[0], 0.0) || off(&self.d[1], 0.0) || off(&self.turn, 0.0) || off(&self.k, 1.0)
+    }
+    /// Angaben der Muster bleiben für das nächste Mal, Weg und Drehung nicht.
+    pub fn rest(&self) -> Plan {
+        Plan { n: self.n.clone(), gap: self.gap.clone(), tilt: self.tilt.clone(), count: self.count.clone(), sweep: self.sweep.clone(), ..Default::default() }
+    }
+}
 /// Werkzeuge, die erst eine Auswahl und dann Angaben brauchen.
 pub fn plans(c: CadCmd) -> bool {
     matches!(c, CadCmd::Shift | CadCmd::GridCopy | CadCmd::RingCopy)
@@ -59,50 +70,6 @@ impl SketchEdit {
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, p, j)| Snap { p, to: To::Cross(i, j), ..Default::default() })
     }
-    /// Richtet eine freie Stelle an vorhandenen Punkten und an der letzten Linie aus.
-    pub(super) fn guide(&self, px: f64, raw: V2, mut s: Snap, skip: &[Id], from: Option<V2>) -> Snap {
-        if !self.opt.guides {
-            return s;
-        }
-        let near = px * 6.0;
-        // Rechtwinklig oder in Verlängerung zur Linie, an der es weitergeht.
-        if let (Some(f), CadCmd::DrawLine, None, false) = (from, self.tool, s.flat, self.bend) {
-            let q = self.pts.last().and_then(|p| if let To::Point(i) = p.to { Some(i) } else { None });
-            if let Some((i, dir)) = q.and_then(|q| self.sk.ending(q).and_then(|i| Some((i, self.sk.heading(i, q)?)))) {
-                let d = sub2(raw, f);
-                let (along, off) = (dot2(d, dir), cross2(dir, d));
-                let g = if self.opt.grid { nice(px * 5.0) } else { 0.0 };
-                let r = |v: f64| if g > 0.0 { (v / g).round() * g } else { v };
-                if along.abs() < near && off.abs() > near * 2.0 && self.sk.line(i).is_some() {
-                    return Snap { p: add2(f, mul2(perp(dir), r(off))), dir: Some((i, false)), ..s };
-                }
-                if off.abs() < near && along > near * 2.0 {
-                    return Snap { p: add2(f, mul2(dir, r(along))), dir: Some((i, true)), ..s };
-                }
-            }
-        }
-        let mut best = [(near, None), (near, None)];
-        for (i, p) in &self.sk.points {
-            if skip.contains(i) || from.is_some_and(|f| dist2(f, *p) < 1e-9) {
-                continue;
-            }
-            for k in 0..2 {
-                let d = (p[k] - raw[k]).abs();
-                if d < best[k].0 - 1e-9 {
-                    best[k] = (d, Some(*p));
-                }
-            }
-        }
-        for k in 0..2 {
-            // Waagerecht und senkrecht zum letzten Punkt geht vor.
-            let held = s.flat.is_some_and(|h| h == (k == 1));
-            if let (Some(p), false) = (best[k].1, held) {
-                s.p[k] = p[k];
-                s.guide[k] = Some(p);
-            }
-        }
-        s
-    }
     pub(super) fn guide_lines(&self, p: &Painter, eye: &Eye, s: &Snap) {
         let to = |q: V2| eye.to(self.frame.at(q));
         let line = |a: V2, b: V2| {
@@ -115,6 +82,13 @@ impl SketchEdit {
             line(*g, s.p);
             if let Some(q) = to(*g) {
                 p.circle_stroke(q, 4.5, Stroke::new(1.2, WARM));
+            }
+        }
+        if let Some(o) = s.ray {
+            line(o, s.p);
+            if let (Some(a), Some(b)) = (to(o), to(s.p)) {
+                p.circle_stroke(a, 4.5, Stroke::new(1.2, WARM));
+                icons::paint(p, Rect::from_center_size(a.lerp(b, 0.5) + vec2(12.0, 12.0), Vec2::splat(13.0)), Icon::CadCollinear, WARM);
             }
         }
         if let (Some((_, on)), Some(a)) = (s.dir, self.pts.last()) {
@@ -176,6 +150,7 @@ impl SketchEdit {
             if shift {
                 self.plan = keep;
             }
+            self.typed = Default::default();
             self.tool = CadCmd::DrawSelect;
         }
     }
@@ -196,6 +171,7 @@ impl SketchEdit {
         ui.label(t("{} gewählt", "{} selected").replace("{}", &self.sel.len().to_string()));
         let (v, mm) = (self.vars.clone(), "mm");
         let mid = self.sk.middle(&self.sel);
+        let was = self.plan.d.clone();
         let p = &mut self.plan;
         let mut f = |ui: &mut Ui, n: &str, x: &mut Num, u: &str| _ = super::super::form::num_field(ui, n, x, &v, u, &mut none);
         match self.tool {
@@ -218,6 +194,12 @@ impl SketchEdit {
                 ui.checkbox(&mut p.copy, t("Als Kopie", "As a copy"));
             }
         }
+        for i in 0..2 {
+            if self.plan.d[i] != was[i] {
+                self.typed[i].clear();
+            }
+        }
+        let p = &self.plan;
         if self.tool != CadCmd::GridCopy {
             let o = p.o.unwrap_or(if self.tool == CadCmd::RingCopy { [0.0; 2] } else { mid });
             hint(ui, &t("Drehmitte: {} – ein Klick auf eine freie Stelle oder einen Punkt verlegt sie.", "Center of rotation: {} – click an empty spot or a point to move it.").replace("{}", &format!("{}, {} mm", num(o[0]), num(o[1]))));

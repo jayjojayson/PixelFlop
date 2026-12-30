@@ -3,6 +3,7 @@
 use super::cmd::CadCmd;
 use super::form::{Form, Part};
 use super::panels::{Act, step_pick};
+use super::sketch::{Pen, SketchEdit};
 use super::{CadDoc, Mode, Pick, view};
 use crate::app::App;
 use crate::commands::{Cmd, keys_text};
@@ -98,6 +99,8 @@ pub enum Job {
     Drop(Pick),
     Off(u32),
     To(usize),
+    /// In der offenen Skizze.
+    Pen(Pen),
 }
 
 #[derive(Clone)]
@@ -253,6 +256,64 @@ pub fn list(d: &CadDoc, p: Option<&Pick>, clip: bool) -> Vec<Entry> {
     }
     v
 }
+/// Einträge beim Skizzieren: oben, was gerade ansteht, dann alles zur Auswahl, sonst die Werkzeuge.
+pub fn drawn(s: &SketchEdit) -> Vec<Entry> {
+    use CadCmd::*;
+    let pen = |icon, tone, name: &str, p| Item::job(icon, tone, name, Job::Pen(p));
+    // Alles, was man per Rechtsklick sucht, steht auch in der einfachen Anzeige.
+    let plain = |c: CadCmd| Item::job(c.icon(), c.tone(), c.name(), Job::Cmd(c)).key(c.key()).put();
+    let mut v = vec![];
+    if s.busy() {
+        v.push(pen(Icon::Check, GREEN, t("Form übernehmen", "Finish shape"), Pen::Shape(true)).key(t("Eingabe", "Enter")).put());
+        v.push(pen(Icon::Close, ORANGE, t("Form verwerfen", "Discard shape"), Pen::Shape(false)).key("Esc").put());
+        v.push(Entry::Line);
+    }
+    if let Some(c) = s.last.or(Some(s.tool)).filter(|c| !matches!(c, DrawSelect | Shift)) {
+        v.push(Item::job(c.icon(), c.tone(), &t("Noch einmal: {}", "Repeat: {}").replace("{}", c.name()), Job::Cmd(c)).put());
+        v.push(Entry::Line);
+    }
+    if s.sel.is_empty() || s.busy() {
+        v.extend([DrawSelect, DrawLine, DrawRect, DrawCircle].map(plain));
+        v.push(Item::more(Icon::Polygon, BLUE, t("Weitere Formen", "More shapes"), cmds(&[DrawRectMid, DrawRect3, DrawCircle2, DrawCircle3, DrawArc, DrawArcMid, DrawArcOn, DrawPolygon, DrawSlot, DrawEllipse, DrawSpline, DrawPoint, DrawText])).put());
+        v.push(Entry::Line);
+        v.extend([Dim, Trim, Round, Bevel, Project].map(plain));
+        v.push(Entry::Line);
+        v.push(pen(Icon::PathSelect, BLUE, t("Alles auswählen", "Select all"), Pen::All).able(!s.sk.curves.is_empty()).put());
+    } else {
+        if s.movable() {
+            v.push(pen(Icon::Move, BLUE, t("Verschieben", "Move"), Pen::Move(false)).put());
+            v.push(pen(Icon::Duplicate, BLUE, t("Kopieren und verschieben", "Copy and move"), Pen::Move(true)).put());
+            v.push(Item::more(Icon::CadPatRect, BLUE, t("Vervielfältigen", "Repeat in a pattern"), vec![plain(GridCopy), plain(RingCopy)]).put());
+            v.push(Entry::Line);
+        }
+        if s.dimmable() {
+            v.push(plain(Dim));
+        }
+        if s.picked_curves() {
+            v.push(plain(Offset));
+            v.push(Item::job(Aux.icon(), Aux.tone(), Aux.name(), Job::Cmd(Aux)).on(s.sel.iter().filter_map(|i| s.sk.curves.get(i)).all(|c| c.aux)).put());
+        }
+        let l = s.fitting();
+        if !l.is_empty() {
+            v.push(Item::more(Icon::CadSame, ORANGE, t("Bedingungen", "Constraints"), l.into_iter().map(plain).collect()).put());
+        }
+        if s.tied() {
+            v.push(pen(Icon::CadEqual, ORANGE, t("Aus Gruppe lösen", "Detach from group"), Pen::Leave).put());
+        }
+        v.push(Entry::Line);
+        v.push(pen(Icon::PathSelect, BLUE, t("Alles auswählen", "Select all"), Pen::All).put());
+        v.push(pen(Icon::Trash, BLUE, t("Löschen", "Delete"), Pen::Delete).key(delete_key()).red().put());
+    }
+    let (back, on) = s.can_undo();
+    v.extend([
+        Entry::Line,
+        pen(Icon::Undo, BLUE, &Cmd::Undo.name(), Pen::Undo(true)).key(Cmd::Undo.shortcut_text()).able(back).put(),
+        pen(Icon::Redo, BLUE, &Cmd::Redo.name(), Pen::Undo(false)).key(Cmd::Redo.shortcut_text()).able(on).put(),
+        Entry::Line,
+        pen(Icon::Check, GREEN, t("Skizze fertig", "Finish Sketch"), Pen::End(true)).put(),
+    ]);
+    v
+}
 fn paste(clip: bool) -> Entry {
     Item::job(Icon::Paste, BLUE, t("Einfügen", "Paste"), Job::Paste).key(Cmd::Paste.shortcut_text()).able(clip).put()
 }
@@ -306,7 +367,7 @@ fn body(d: &CadDoc, clip: bool) -> Vec<Entry> {
     let locked = look.locked;
     vec![
         Item::job(Icon::Move, BLUE, t("Verschieben/Kopieren", "Move/Copy"), Job::Cmd(Move)).key(Move.key()).put(),
-        Item::more(Icon::CadCombine, BLUE, t("Verändern", "Modify"), cmds(&[Combine, Shell, Split, Scale, Mirror, PatRect, PatCirc, Sculpt])).put(),
+        Item::more(Icon::CadCombine, BLUE, t("Verändern", "Modify"), cmds(&[Combine, Shell, Split, Scale, Warp, Struts, Mirror, PatRect, PatCirc, Sculpt])).put(),
         Item::job(Icon::CadComp, BLUE, t("Bauteil aus Körper erstellen", "Create Component from Body"), Job::Cmd(Component)).pro().put(),
         Entry::Line,
         Item::more(Icon::Stuff, BLUE, t("Werkstoff", "Material"), stuff.collect()).put(),
@@ -453,6 +514,9 @@ impl App {
         if let Job::Cmd(c) = j {
             return self.cad_run(c);
         }
+        if let Job::Pen(p) = j {
+            return self.sketch_pen(p);
+        }
         if !matches!(self.m().map(|d| &d.mode), Some(Mode::Idle)) {
             return;
         }
@@ -464,7 +528,7 @@ impl App {
             d.touch();
         };
         match j {
-            Job::Cmd(_) => {}
+            Job::Cmd(_) | Job::Pen(_) => {}
             Job::Open(p) => self.cad_do(Act::Open(p)),
             Job::Name(p) => self.cad_do(Act::Rename(p)),
             Job::Toggle(p) => self.cad_do(Act::Seen(p)),

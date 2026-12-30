@@ -130,6 +130,80 @@ pub fn wand(img: &PixelBuf, x: i32, y: i32, tolerance: u32, contiguous: bool, an
     if antialias { smooth_edge(&m) } else { m }
 }
 
+/// Bereich zum Ausmalen von Zeichnungen: Lücken in den Linien bis `gap` Pixel halten die Farbe auf, danach reicht sie
+/// `under` Pixel unter die Linien, damit an weichen Rändern kein heller Saum bleibt.
+pub fn ink_area(img: &PixelBuf, x: i32, y: i32, tolerance: u32, gap: f32, under: f32) -> Mask {
+    let all = wand(img, x, y, tolerance, true, false);
+    let (w, h) = (img.w as usize, img.h as usize);
+    if !img.rect().contains(x, y) {
+        return all;
+    }
+    let mut m = all.clone();
+    if gap >= 1.0 {
+        // Abstand jeder freien Stelle zur nächsten Linie. Durch eine Lücke passt nur, wer weit genug weg bleibt.
+        let room = distance_to(w, h, |i| all.data[i] == 0);
+        let wide = gap / 2.0 + 0.5;
+        // Von der angeklickten Stelle aus zur nächsten, an der genug Platz ist.
+        let start = nearest(&all, &room, wide, x as usize, y as usize);
+        if let Some(s) = start {
+            let mut core = vec![false; w * h];
+            let mut todo = vec![s];
+            core[s] = true;
+            while let Some(i) = todo.pop() {
+                for n in around(i, w, h) {
+                    if !core[n] && room[n] > wide {
+                        core[n] = true;
+                        todo.push(n);
+                    }
+                }
+            }
+            // Von dort wächst die Farbe zurück bis an die Linien. Räume hinter einer Lücke wachsen ihr entgegen, so
+            // treffen sich beide in der Engstelle.
+            let mut o: Vec<u8> = (0..w * h).map(|i| if core[i] { 255 } else { u8::from(all.data[i] != 0 && room[i] > wide) }).collect();
+            let mut todo: std::collections::VecDeque<usize> = (0..w * h).filter(|i| o[*i] != 0).collect();
+            while let Some(i) = todo.pop_front() {
+                for n in around(i, w, h) {
+                    if o[n] == 0 && all.data[n] != 0 {
+                        o[n] = o[i];
+                        todo.push_back(n);
+                    }
+                }
+            }
+            o.iter_mut().for_each(|v| *v = if *v == 255 { 255 } else { 0 });
+            m.data = o.into();
+        }
+    }
+    if under > 0.0 { grow(&m, under) } else { m }
+}
+fn around(i: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = (i % w, i / w);
+    [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten()
+}
+/// Nächste erreichbare Stelle mit genug Platz; keine, wenn die Fläche überall schmaler als die Lücke ist.
+fn nearest(all: &Mask, room: &[f32], wide: f32, x: usize, y: usize) -> Option<usize> {
+    let (w, h) = (all.w as usize, all.h as usize);
+    let mut seen = vec![false; w * h];
+    let mut todo = std::collections::VecDeque::from([y * w + x]);
+    seen[y * w + x] = true;
+    while let Some(i) = todo.pop_front() {
+        if room[i] > wide {
+            return Some(i);
+        }
+        for n in around(i, w, h) {
+            if !seen[n] && all.data[n] != 0 {
+                seen[n] = true;
+                todo.push_back(n);
+            }
+        }
+    }
+    None
+}
+/// Linie um einen Bereich, die außen an ihm anliegt.
+pub fn rim(m: &Mask, px: f32) -> Mask {
+    let g = grow(m, px);
+    Mask { w: m.w, h: m.h, data: g.data.iter().zip(&m.data).map(|(a, b)| a.saturating_sub(*b)).collect() }
+}
+
 /// Glättet nur die Treppenstufen am Rand.
 fn smooth_edge(m: &Mask) -> Mask {
     let mut o = m.clone();
@@ -370,4 +444,43 @@ pub fn outline(m: &Mask) -> Vec<[[i32; 2]; 2]> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Schwarze Kästen auf Weiß, mit einer Lücke in der Linie.
+    fn sketch(gap: std::ops::Range<i32>) -> PixelBuf {
+        let mut p = PixelBuf::filled(120, 60, [255; 4]);
+        for y in 0..60 {
+            for x in 0..120 {
+                let edge = !(3..117).contains(&x) || !(3..57).contains(&y) || (58..62).contains(&x) && !gap.contains(&y);
+                if edge {
+                    p.set(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        p
+    }
+    #[test]
+    fn gaps_in_the_lines_hold_the_color() {
+        let p = sketch(26..32);
+        let open = ink_area(&p, 20, 30, 32, 0.0, 0.0);
+        assert!(open.get(100, 30) == 255, "ohne Lückenschluss läuft die Farbe durch");
+        let m = ink_area(&p, 20, 30, 32, 8.0, 0.0);
+        assert!(m.get(100, 30) == 0 && m.get(66, 29) == 0);
+        // Bis in die Ecken und an die Linien gefüllt
+        let hits = (3..57).flat_map(|y| (3..58).map(move |x| (x, y))).filter(|(x, y)| m.get(*x, *y) == 255).count();
+        assert_eq!(hits, 54 * 55);
+        // Größere Öffnungen sind Absicht.
+        assert!(ink_area(&sketch(10..50), 20, 30, 32, 8.0, 0.0).get(100, 30) == 255);
+        // Unter die Linie, aber nicht hindurch
+        let m = ink_area(&p, 20, 30, 32, 8.0, 2.0);
+        assert!(m.get(58, 10) == 255 && m.get(61, 10) == 0 && m.get(63, 10) == 0 && m.get(2, 30) == 255);
+        // Eine Fläche, die überall schmaler als die Lücke ist, wird trotzdem gefüllt.
+        assert!(ink_area(&sketch(0..0), 20, 30, 32, 200.0, 0.0).get(4, 4) == 255);
+        let r = rim(&ink_area(&p, 20, 30, 32, 8.0, 0.0), 3.0);
+        assert!(r.get(20, 30) == 0 && r.get(1, 30) == 255 && r.get(59, 10) == 255);
+    }
 }

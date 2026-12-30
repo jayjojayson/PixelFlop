@@ -6,7 +6,7 @@ use crate::icons::{self, Icon};
 use crate::lang::{de, t};
 use crate::more::Extra;
 use crate::theme::{semibold, tk};
-use crate::tools::{MarqueeStyle, ShapeMode, Tool};
+use crate::tools::{BucketKind, MarqueeStyle, ShapeMode, Tool};
 use crate::widgets::*;
 use eframe::egui::*;
 use pixelflop_core::document::{GradientKind, LayerKind, StrokePos};
@@ -183,7 +183,20 @@ impl App {
             x if x.selects() => self.select_options(ui, x),
             x if x.paints() => self.brush_options(ui, x),
             Tool::EraserMagic | Tool::Bucket => {
+                if self.tool == Tool::Bucket {
+                    let o = &mut self.opt;
+                    choice(ui, "fill-kind", &mut o.fill_kind, &[(BucketKind::Area, t("Füllen", "Fill")), (BucketKind::Rim, t("Umranden", "Outline")), (BucketKind::Both, t("Füllen und umranden", "Fill and outline"))], 130.0);
+                    if o.fill_kind != BucketKind::Area {
+                        num(ui, t("Rand", "Border"), &mut o.fill_rim, 1.0..=200.0, "px", 0);
+                    }
+                }
                 self.tolerance(ui);
+                if self.tool == Tool::Bucket && self.opt.contiguous {
+                    let r = ui.scope(|ui| num(ui, t("Lücken schließen", "Close gaps"), &mut self.opt.fill_gap, 0.0..=100.0, "px", 0));
+                    r.response.on_hover_text(t("Für Zeichnungen: Offene Stellen in den Linien bis zu dieser Breite halten die Farbe auf.", "For drawings: openings in the lines up to this width stop the color."));
+                    let r = ui.scope(|ui| num(ui, t("Unter Linien", "Under lines"), &mut self.opt.fill_under, 0.0..=50.0, "px", 0));
+                    r.response.on_hover_text(t("Zieht die Farbe ein Stück unter die Linien, damit kein heller Saum bleibt. Am besten auf einer eigenen Ebene unter der Zeichnung, mit „Alle Ebenen“.", "Extends the color a little under the lines so no light fringe remains. Works best on a layer of its own below the drawing, with “All Layers”."));
+                }
                 pct(ui, t("Deckkraft", "Opacity"), &mut self.opt.fill_opacity);
             }
             Tool::Gradient => self.gradient_options(ui),

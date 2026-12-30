@@ -332,13 +332,13 @@ impl System {
     fn worst(&self, x: &[f64]) -> f64 {
         self.eqs.iter().map(|e| e.eval(x).abs()).fold(0.0, f64::max)
     }
-    /// Sucht die nächste Lösung. `soft` bewegt sich ungern.
-    fn run(&mut self, soft: &BTreeSet<usize>) -> bool {
+    /// Sucht die nächste Lösung. Was in `soft` steht, bewegt sich ungern: je kleiner die Zahl, desto weniger.
+    fn run(&mut self, soft: &BTreeMap<usize, f64>) -> bool {
         let m = self.eqs.len();
         if m == 0 {
             return true;
         }
-        let w = |i: usize| if soft.contains(&i) { 1e-6 } else { 1.0 };
+        let w = |i: usize| soft.get(&i).copied().unwrap_or(1.0);
         let mut err = self.worst(&self.x);
         for _ in 0..100 {
             if err < 1e-10 {
@@ -462,7 +462,7 @@ impl Sketch {
     /// Erfüllt alle Regeln. Bei einem Fehler bleibt die Skizze, wie sie war.
     pub fn solve(&mut self, vars: &Vars) -> Result<(), Error> {
         let mut y = System::of(self, vars)?;
-        if !y.run(&BTreeSet::new()) || !y.sane() {
+        if !y.run(&BTreeMap::new()) || !y.sane() {
             return Err(Error::Conflict);
         }
         y.write(self);
@@ -470,13 +470,23 @@ impl Sketch {
     }
     /// Zieht Punkte an neue Stellen; alles Übrige folgt den Regeln.
     pub fn drag(&mut self, to: &[(Id, V2)], vars: &Vars) -> bool {
+        let to: Vec<(Id, V2, f64)> = to.iter().map(|(i, p)| (*i, *p, 1e-6)).collect();
+        self.nudge(&to, &[], vars)
+    }
+    /// Setzt Punkte und Radien und löst; die Zahl je Punkt sagt, wie leicht er noch nachgibt.
+    pub(crate) fn nudge(&mut self, to: &[(Id, V2, f64)], radii: &[(Id, f64)], vars: &Vars) -> bool {
         let Ok(mut y) = System::of(self, vars) else { return false };
-        let mut soft = BTreeSet::new();
-        for (i, p) in to {
+        let mut soft = BTreeMap::new();
+        for (i, r) in radii {
+            let Some(k) = y.radii.get(i) else { return false };
+            y.x[*k] = *r;
+            soft.insert(*k, 1e-6);
+        }
+        for (i, p, w) in to {
             if let Some(k) = y.pts.get(i) {
                 y.x[*k] = p[0];
                 y.x[k + 1] = p[1];
-                soft.extend([*k, k + 1]);
+                soft.extend([(*k, *w), (k + 1, *w)]);
             }
         }
         // Große Sprünge können den Löser verwirren; dann bleibt alles stehen.
@@ -488,14 +498,7 @@ impl Sketch {
     }
     /// Zieht am Radius eines Kreises.
     pub fn drag_radius(&mut self, c: Id, r: f64, vars: &Vars) -> bool {
-        let Ok(mut y) = System::of(self, vars) else { return false };
-        let Some(k) = y.radii.get(&c).copied() else { return false };
-        y.x[k] = r;
-        let ok = y.run(&[k].into()) && y.sane();
-        if ok {
-            y.write(self);
-        }
-        ok
+        self.nudge(&[], &[(c, r)], vars)
     }
     /// Ist eine einzelne Regel gerade erfüllt?
     pub(crate) fn holds(&self, r: &Rule, vars: &Vars) -> bool {

@@ -168,7 +168,7 @@ impl App {
             match page {
                 Page::Menus => {
                     if pixelflop_sys::MATCHES_COLORS {
-                        body.checkbox(&mut self.set.window_menu, t("Menüs auch im Fenster zeigen", "Show menus in the window as well"));
+                        crate::widgets::tick(&mut body, &mut self.set.window_menu, t("Menüs auch im Fenster zeigen", "Show menus in the window as well"));
                     }
                     self.custom_menus(&mut body);
                 }
@@ -376,7 +376,7 @@ impl App {
             });
         });
         part(ui, t("Updates", "Updates"), |ui| {
-            ui.checkbox(&mut self.set.check_updates, t("Automatisch nach Updates suchen", "Check for updates automatically")).on_hover_text(t("Fragt bei GitHub nach der neuesten Version. Installiert wird nur nach deiner Bestätigung.", "Asks GitHub for the latest version. Nothing installs without your confirmation."));
+            crate::widgets::tick(ui, &mut self.set.check_updates, t("Automatisch nach Updates suchen", "Check for updates automatically")).on_hover_text(t("Fragt bei GitHub nach der neuesten Version. Installiert wird nur nach deiner Bestätigung.", "Asks GitHub for the latest version. Nothing installs without your confirmation."));
         });
     }
     fn prefs_design(&mut self, ui: &mut Ui) {
@@ -410,7 +410,7 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.set.follow_system, t("Hell und dunkel wie im System", "Light and dark like the system"));
+                crate::widgets::tick(ui, &mut self.set.follow_system, t("Hell und dunkel wie im System", "Light and dark like the system"));
                 if self.set.follow_system {
                     let list = Theme::ALL.map(|t| (t, t.name()));
                     ui.label(t("Tag", "Day"));
@@ -432,7 +432,7 @@ impl App {
                     None => t("Diese Grafikkarte eignet sich nicht dafür.", "This graphics card is not suitable.").into(),
                 };
                 let mut on = self.set.gpu && name.is_some();
-                if ui.checkbox(&mut on, t("Bild, Filter, Pinsel und 3D-Ansicht auf der Grafikkarte berechnen", "Use the graphics card for images, filters, brushes and the 3D view")).on_hover_text(&tip).on_disabled_hover_text(&tip).changed() {
+                if crate::widgets::tick(ui, &mut on, t("Bild, Filter, Pinsel und 3D-Ansicht auf der Grafikkarte berechnen", "Use the graphics card for images, filters, brushes and the 3D view")).on_hover_text(&tip).on_disabled_hover_text(&tip).changed() {
                     self.gpu_on(on);
                 }
             });
@@ -477,8 +477,8 @@ impl App {
             }
         });
         part(ui, t("Rad, Trackpad und Tempo", "Wheel, Trackpad and Speed"), |ui| {
-            ui.checkbox(&mut self.set.mouse.flip, t("Zoomrichtung umkehren", "Reverse zoom direction"));
-            ui.checkbox(&mut self.set.turn_gesture, t("Ansicht mit zwei Fingern drehen", "Rotate the view with two fingers")).on_hover_text(t("Gilt für Trackpad und Touchbildschirm. Gerade Lagen rasten ein.", "For trackpads and touch screens. Straight angles snap."));
+            crate::widgets::tick(ui, &mut self.set.mouse.flip, t("Zoomrichtung umkehren", "Reverse zoom direction"));
+            crate::widgets::tick(ui, &mut self.set.turn_gesture, t("Ansicht mit zwei Fingern drehen", "Rotate the view with two fingers")).on_hover_text(t("Gilt für Trackpad und Touchbildschirm. Gerade Lagen rasten ein.", "For trackpads and touch screens. Straight angles snap."));
             for (n, v) in [(t("Zoomtempo", "Zoom speed"), &mut self.set.mouse.zoom), (t("Drehtempo", "Rotation speed"), &mut self.set.mouse.turn)] {
                 row(ui, n, |ui| {
                     ui.spacing_mut().slider_width = 180.0;

@@ -2270,10 +2270,19 @@ impl App {
 
     fn flood(&mut self, p: P) {
         let Some(img) = self.sample_image(self.opt.all_layers) else { return };
-        let m = selection::wand(&img, p[0].floor() as i32, p[1].floor() as i32, self.opt.tolerance, self.opt.contiguous, self.opt.antialias);
-        let (fg, op, name) = (self.fg, self.opt.fill_opacity, self.tool.name());
+        let (x, y, o) = (p[0].floor() as i32, p[1].floor() as i32, &self.opt);
+        let drawn = self.tool == Tool::Bucket && o.contiguous && (o.fill_gap >= 1.0 || o.fill_under > 0.0);
+        let m = if drawn { selection::ink_area(&img, x, y, o.tolerance, o.fill_gap, o.fill_under) } else { selection::wand(&img, x, y, o.tolerance, o.contiguous, o.antialias) };
+        let (fg, bg, op, name) = (self.fg, self.bg, o.fill_opacity, self.tool.name());
         if self.tool == Tool::Bucket {
-            self.edit_pixels(name, |d, _| d.fill_mask(&m, fg, op));
+            use crate::tools::BucketKind;
+            let kind = o.fill_kind;
+            let rim = (kind != BucketKind::Area).then(|| selection::rim(&m, o.fill_rim));
+            self.edit_pixels(name, |d, _| {
+                // Zusammen bekommt die Fläche die Vordergrund- und der Rand die Hintergrundfarbe.
+                let area = kind != BucketKind::Rim && d.fill_mask(&m, fg, op);
+                rim.is_some_and(|r| d.fill_mask(&r, if kind == BucketKind::Both { bg } else { fg }, op)) || area
+            });
             return;
         }
         self.edit_pixels(name, |d, _| {

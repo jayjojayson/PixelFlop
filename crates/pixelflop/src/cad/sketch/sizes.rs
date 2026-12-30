@@ -180,6 +180,13 @@ impl SketchEdit {
     pub(super) fn field_spot(&self, i: usize, c: V2, eye: &Eye) -> Option<Pos2> {
         use CadCmd::*;
         let to = |q: V2| eye.to(self.frame.at(q));
+        if self.tool == Shift {
+            return self.gizmo_spot(i, eye);
+        }
+        if self.corners() {
+            let q = self.sel.iter().rev().find_map(|i| self.sk.points.get(i))?;
+            return Some(to(*q)? - vec2(0.0, 30.0));
+        }
         let p = self.pts.last()?.p;
         let (a, b) = (to(p)?, to(c)?);
         let away = |m: Pos2, n: Vec2| m + n * (16.0 + n.x.abs() * 40.0);
@@ -190,6 +197,8 @@ impl SketchEdit {
                 let far = if self.tool == DrawRectMid { a + (a - b) } else { a };
                 if i == 0 { away(pos2((far.x + b.x) / 2.0, far.y), vec2(0.0, s.y)) } else { away(pos2(far.x, (far.y + b.y) / 2.0), vec2(s.x, 0.0)) }
             }
+            // An der Mitte, auf der Seite, die der Zeiger nicht braucht.
+            (DrawCircle | DrawPolygon, ..) => a + vec2(0.0, if b.y < a.y { 24.0 } else { -24.0 }),
             (DrawLine | PolygonSide, ..) | (DrawRect3 | DrawArc | DrawArcMid | DrawSlot | DrawEllipse | SlotArc | DrawConic, _, 1) => {
                 let d = b - a;
                 if d.length() < 60.0 {

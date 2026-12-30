@@ -486,7 +486,7 @@ impl App {
         });
         part(ui, t("Andere Programme (MCP) und Kommandozeile", "Other Apps (MCP) and Command Line"), |ui| {
             let mut on = self.set.ai.live;
-            if ui.checkbox(&mut on, t("MCP-Clients dürfen im offenen Fenster mitarbeiten", "MCP clients may work in the open window")).on_hover_text(t("Nur Programme auf diesem Rechner. Ohne Haken arbeitet der MCP-Server unsichtbar mit eigenen Bildern.", "Only apps on this computer. When off, the MCP server works invisibly with its own images.")).changed() {
+            if tick(ui, &mut on, t("MCP-Clients dürfen im offenen Fenster mitarbeiten", "MCP clients may work in the open window")).on_hover_text(t("Nur Programme auf diesem Rechner. Ohne Haken arbeitet der MCP-Server unsichtbar mit eigenen Bildern.", "Only apps on this computer. When off, the MCP server works invisibly with its own images.")).changed() {
                 self.set.ai.live = on;
                 self.sync_live();
             }
@@ -509,7 +509,7 @@ impl App {
     /// Zugang für Clients auf anderen Rechnern: Port, Adresse und Schlüssel.
     fn net_ui(&mut self, ui: &mut Ui) {
         let mut on = self.set.ai.net;
-        if ui.checkbox(&mut on, t("Zugang über das Netzwerk (MCP über HTTP)", "Network access (MCP over HTTP)")).on_hover_text(t("Für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine. Sie arbeitet im offenen Fenster und braucht den Schlüssel.", "For an AI on another computer or in a virtual machine. It works in the open window and needs the key.")).changed() {
+        if tick(ui, &mut on, t("Zugang über das Netzwerk (MCP über HTTP)", "Network access (MCP over HTTP)")).on_hover_text(t("Für eine KI auf einem anderen Rechner oder in einer virtuellen Maschine. Sie arbeitet im offenen Fenster und braucht den Schlüssel.", "For an AI on another computer or in a virtual machine. It works in the open window and needs the key.")).changed() {
             self.set.ai.net = on;
             self.sync_net();
         }
@@ -528,7 +528,7 @@ impl App {
                     ui.label(RichText::new(self.net_problem()).size(11.5).color(k.danger));
                 }
             });
-            if ui.checkbox(&mut self.set.ai.net_ask, t("Vor dem Öffnen und Speichern von Dateien nachfragen", "Ask before opening and saving files")).changed() {
+            if tick(ui, &mut self.set.ai.net_ask, t("Vor dem Öffnen und Speichern von Dateien nachfragen", "Ask before opening and saving files")).changed() {
                 self.sync_net();
             }
             let Some(n) = &self.net else { return };
@@ -619,7 +619,7 @@ impl App {
             _ => {}
         }
         if !paint {
-            ui.checkbox(&mut self.set.ai.conn_mut(p).sees, t("Das Modell darf das Bild ansehen", "The model may look at the image")).on_hover_text(t("Braucht ein Modell, das Bilder versteht. Ohne Haken kennt es nur Ebenen, Größen und Texte.", "Needs a model that understands images. When off, it only knows layers, sizes and texts."));
+            tick(ui, &mut self.set.ai.conn_mut(p).sees, t("Das Modell darf das Bild ansehen", "The model may look at the image")).on_hover_text(t("Braucht ein Modell, das Bilder versteht. Ohne Haken kennt es nur Ebenen, Größen und Texte.", "Needs a model that understands images. When off, it only knows layers, sizes and texts."));
         }
         if fresh {
             self.load_models(p, paint);

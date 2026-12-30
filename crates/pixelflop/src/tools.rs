@@ -198,6 +198,14 @@ pub enum ShapeMode {
     Pixels,
 }
 
+/// Was ein Klick mit dem Füllwerkzeug malt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum BucketKind {
+    #[default]
+    Area,
+    Rim,
+    Both,
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ToolOpts {
@@ -224,6 +232,11 @@ pub struct ToolOpts {
     pub gradient_reverse: bool,
     pub gradient_dither: bool,
     pub fill_opacity: f32,
+    /// Füllwerkzeug: Lücken in Linien bis zu dieser Breite schließen und die Farbe so weit unter die Linien ziehen.
+    pub fill_gap: f32,
+    pub fill_under: f32,
+    pub fill_kind: BucketKind,
+    pub fill_rim: f32,
     pub shape_mode: ShapeMode,
     pub shape_fill: Option<[u8; 4]>,
     /// Neue Formen übernehmen die Vordergrundfarbe.
@@ -336,6 +349,10 @@ impl Default for ToolOpts {
             gradient_reverse: false,
             gradient_dither: true,
             fill_opacity: 1.0,
+            fill_gap: 0.0,
+            fill_under: 0.0,
+            fill_kind: BucketKind::Area,
+            fill_rim: 4.0,
             shape_mode: ShapeMode::Layer,
             shape_fill: Some([79, 140, 255, 255]),
             shape_fill_fg: true,

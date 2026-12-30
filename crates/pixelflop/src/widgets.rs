@@ -34,11 +34,36 @@ pub fn paint_icon_button(ui: &Ui, r: Rect, resp: &Response, icon: Icon, active: 
     icons::paint(p, r.shrink(r.width() * 0.2), icon, c);
 }
 
+/// Schrift und Zeichen auf der Akzentfarbe. Auf hellem Akzent, etwa bei „Lite Dark“, sind sie dunkel.
+fn on_accent() -> Color32 {
+    let k = tk();
+    if k.accent.intensity() > 0.6 { if k.dark { k.bg } else { Color32::BLACK } } else { Color32::WHITE }
+}
+/// Farbiges Kästchen für die Einstellungen: gefüllt, wenn es an ist, sonst zart getönt.
+pub fn tick(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
+    tick_some(ui, on, false, text)
+}
+/// Dasselbe mit einem Strich, wenn nur ein Teil an ist.
+pub fn tick_some(ui: &mut Ui, on: &mut bool, some: bool, text: &str) -> Response {
+    let k = tk();
+    let full = *on || some;
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for (v, glow) in [(&mut w.inactive, 0.0), (&mut w.hovered, 0.12), (&mut w.active, 0.12)] {
+            v.bg_fill = if full { k.accent.lerp_to_gamma(k.accent2, glow * 4.0) } else { k.accent.gamma_multiply(0.14 + glow) };
+            v.bg_stroke = Stroke::new(1.3, k.accent.gamma_multiply(if full { 1.0 } else { 0.7 }));
+            v.fg_stroke = Stroke::new(2.0, on_accent());
+        }
+        // Die Schrift behält ihre Farbe, nur das Kästchen ist farbig.
+        ui.add(Checkbox::new(on, RichText::new(text).color(k.text)).indeterminate(some))
+    })
+    .inner
+}
+
 /// Hauptknopf eines Dialogs.
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
     let k = tk();
-    // Auf hellem Akzent, etwa bei „Lite Dark“, ist die Schrift dunkel.
-    let ink = if !k.gradient && k.accent.intensity() > 0.6 { if k.dark { k.bg } else { Color32::BLACK } } else { Color32::WHITE };
+    let ink = if k.gradient { Color32::WHITE } else { on_accent() };
     let g = ui.painter().layout_no_wrap(text.into(), semibold(12.5), ink);
     let (r, resp) = ui.allocate_exact_size(vec2((g.size().x + 28.0).max(84.0), 29.0 * k.density.max(0.9)), Sense::click());
     let on = ui.is_enabled();

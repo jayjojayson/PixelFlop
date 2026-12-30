@@ -3497,3 +3497,26 @@ fn long_menus_scroll_in_small_windows() {
     assert!(h.state().m().is_some());
     shot(&mut h, "vorlage-3d");
 }
+
+#[test]
+fn one_click_fills_and_outlines_a_drawing() {
+    use pixelflop::tools::BucketKind as FillKind;
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 200, 120);
+    // Zwei Felder, dazwischen eine Linie mit einer Lücke von 6 Pixeln
+    let lines = pixelflop_core::buffer::Mask { w: 200, h: 120, data: (0..200 * 120).map(|i| (i % 200, i / 200)).map(|(x, y)| if x < 4 || y < 4 || x > 195 || y > 115 || ((98..102).contains(&x) && !(57..63).contains(&y)) { 255 } else { 0 }).collect::<Vec<u8>>().into() };
+    h.state_mut().edit("Linien", |d, _| d.fill_mask(&lines, [0, 0, 0, 255], 1.0));
+    let a = h.state_mut();
+    a.set_tool(Tool::Bucket);
+    (a.fg, a.bg) = ([255, 200, 0, 255], [200, 0, 0, 255]);
+    (a.opt.fill_gap, a.opt.fill_under) = (10.0, 1.0);
+    let n = steps(&h);
+    click(&mut h, [40.0, 60.0]);
+    assert_eq!((px(&h, 40, 60), px(&h, 5, 5), steps(&h)), ([255, 200, 0, 255], [255, 200, 0, 255], n + 1));
+    assert_eq!(px(&h, 150, 60), [255; 4], "die Lücke hält die Farbe auf");
+    let a = h.state_mut();
+    (a.opt.fill_kind, a.opt.fill_rim, a.opt.fill_under) = (FillKind::Both, 3.0, 0.0);
+    click(&mut h, [150.0, 60.0]);
+    assert_eq!((px(&h, 150, 60), px(&h, 100, 30)), ([255, 200, 0, 255], [200, 0, 0, 255]));
+    shot(&mut h, "fuellen-umranden");
+}

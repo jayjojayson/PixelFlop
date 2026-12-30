@@ -737,6 +737,15 @@ fn tool(h: &mut H, c: CadCmd, pts: &[[f64; 2]]) {
     }
 }
 
+/// Kreis aus Mitte und Rand, ohne weitere Mitten zu sammeln.
+fn ring(h: &mut H, pts: &[[f64; 2]]) {
+    h.state_mut().cad_run(CadCmd::DrawCircle);
+    let many = |h: &mut H, on: bool| if let Mode::Sketch(s) = &mut h.state_mut().mm().unwrap().mode { s.opt.many = on };
+    many(h, false);
+    tool(h, CadCmd::DrawCircle, pts);
+    many(h, true);
+}
+
 #[test]
 fn new_sketch_tools_draw_what_they_promise() {
     use pixelflop_cad::math::{cross2, len2, sub2};
@@ -3061,7 +3070,7 @@ fn origin_planes_stay_small_and_easy_to_hit() {
     calm(&mut h);
     shot(&mut h, "ursprung-klein");
     // Die Ebenen liegen im Bild über dem Körper und sind dort auch zu treffen.
-    click(&mut h, [20.0, 20.0, 0.0]);
+    click(&mut h, [8.0, 8.0, 0.0]);
     assert!(matches!(model(&h).sel[..], [(Pick::Plane(_), _)]), "{:?}", model(&h).sel);
     click(&mut h, [150.0, 0.0, 78.0]);
     assert!(matches!(model(&h).sel[..], [(Pick::Face(..), _)]), "{:?}", model(&h).sel);
@@ -3099,4 +3108,382 @@ fn wood_looks_like_wood() {
         std::fs::write(std::path::Path::new(&dir).join("holz-nah.rgba"), pixelflop_cad::view::render(&s, &near, 900, 600, 2).rgba).unwrap();
         std::fs::write(std::path::Path::new(&dir).join("holz-rendern.rgba"), &r).unwrap();
     }
+}
+
+fn circles(h: &H) -> Vec<f64> {
+    sketch(h).sk.curves.values().filter_map(|c| if let pixelflop_cad::sketch::Shape::Circle { r, .. } = c.shape { Some(r * 2.0) } else { None }).collect()
+}
+fn lengths(h: &H) -> Vec<f64> {
+    let s = &sketch(h).sk;
+    s.lengths().iter().map(|l| s.measure(&l.1)).collect()
+}
+
+#[test]
+fn fields_stay_open_while_a_shape_is_made() {
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    // Mit gedrückter Taste aufziehen und loslassen: Die Felder bleiben, ohne dass etwas gehalten wird.
+    key(&mut h, Key::R);
+    let (a, b) = (at(&h, [-20.0, -10.0, 0.0]), at(&h, [10.0, 12.0, 0.0]));
+    press(&mut h, a, b);
+    assert!(sketch(&h).pending() && sketch(&h).sk.curves.is_empty());
+    h.event(Event::PointerMoved(at(&h, [25.0, -15.0, 0.0])));
+    h.run_steps(3);
+    typed(&mut h, "50");
+    key(&mut h, Key::Tab);
+    typed(&mut h, "30");
+    shot(&mut h, "cad-felder");
+    // Zurück ins erste Feld mit der Maus
+    let q = sketch(&h).box_spot(0).unwrap();
+    press(&mut h, q, q);
+    key(&mut h, Key::Backspace);
+    typed(&mut h, "5");
+    key(&mut h, Key::Enter);
+    assert!(!sketch(&h).pending());
+    let l = lengths(&h);
+    assert!(l.len() == 4 && (l[0] - 55.0).abs() < 1e-6 && (l[1] - 30.0).abs() < 1e-6, "{l:?}");
+    // Ein Klick daneben übernimmt ebenso und beginnt nichts Neues.
+    let (a, b) = (at(&h, [-25.0, -20.0, 0.0]), at(&h, [-22.0, -14.0, 0.0]));
+    press(&mut h, a, b);
+    assert!(sketch(&h).pending());
+    click(&mut h, [0.0, -18.0, 0.0]);
+    assert!(!sketch(&h).pending() && !sketch(&h).busy());
+    assert_eq!(sketch(&h).sk.curves.len(), 8);
+    // Verlässt die Maus die Ansicht, bleiben Form und Felder; rechts stehen sie noch einmal.
+    key(&mut h, Key::C);
+    click(&mut h, [0.0, 5.0, 0.0]);
+    h.event(Event::PointerMoved(at(&h, [4.0, 5.0, 0.0])));
+    h.run_steps(2);
+    h.event(Event::PointerMoved(pos2(1430.0, 890.0)));
+    h.run_steps(3);
+    shot(&mut h, "cad-felder-rechts");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Durchmesser").focus();
+    h.run_steps(2);
+    typed(&mut h, "14");
+    key(&mut h, Key::Enter);
+    assert!((circles(&h)[0] - 14.0).abs() < 1e-6, "{:?}", circles(&h));
+    // Esc verwirft eine offene Form, Fertig übernimmt sie.
+    key(&mut h, Key::R);
+    let (a, b) = (at(&h, [15.0, -20.0, 0.0]), at(&h, [22.0, -14.0, 0.0]));
+    press(&mut h, a, b);
+    key(&mut h, Key::Escape);
+    assert_eq!(sketch(&h).sk.curves.len(), 9);
+    press(&mut h, a, b);
+    h.state_mut().sketch_done(true);
+    calm(&mut h);
+    let Kind::Sketch { sketch: s } = &h.state().m().unwrap().design.model.steps[0].kind else { panic!() };
+    assert_eq!(s.curves.len(), 13);
+}
+
+#[test]
+fn the_side_box_edits_the_selection() {
+    let mut h = new_model(Theme::Light);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawRect, &[[-20.0, -10.0], [20.0, 10.0]]);
+    h.state_mut().cad_run(CadCmd::DrawSelect);
+    click(&mut h, [-8.0, -10.0, 0.0]);
+    assert_eq!(sketch(&h).sel.len(), 1);
+    shot(&mut h, "cad-auswahl-mass");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Länge").focus();
+    h.run_steps(2);
+    typed(&mut h, "33,5");
+    key(&mut h, Key::Enter);
+    let l = lengths(&h);
+    assert!((l[0] - 33.5).abs() < 1e-6, "{l:?}");
+    // Kreis: Durchmesser und Radius
+    ring(&mut h, &[[0.0, 0.0], [4.0, 0.0]]);
+    h.state_mut().cad_run(CadCmd::DrawSelect);
+    click(&mut h, [0.0, 4.0, 0.0]);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Durchmesser");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Radius").focus();
+    h.run_steps(2);
+    typed(&mut h, "6");
+    key(&mut h, Key::Enter);
+    assert!((circles(&h)[0] - 12.0).abs() < 1e-6, "{:?}", circles(&h));
+}
+
+#[test]
+fn several_points_share_one_size() {
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawRect, &[[-25.0, -12.0], [25.0, 12.0]]);
+    let c: Vec<[f64; 2]> = vec![[-25.0, -12.0], [25.0, -12.0], [25.0, 12.0], [-25.0, 12.0]];
+    // Nacheinander angeklickte Ecken werden Mitten, dann gilt ein Durchmesser für alle.
+    tool(&mut h, CadCmd::DrawCircle, &c);
+    assert_eq!(sketch(&h).centers(), 4);
+    typed(&mut h, "8");
+    shot(&mut h, "cad-kreise");
+    key(&mut h, Key::Enter);
+    let d = circles(&h);
+    assert!(d.len() == 4 && d.iter().all(|d| (d - 8.0).abs() < 1e-6), "{d:?}");
+    // Später genügt ein Kreis, die Gruppe geht mit.
+    h.state_mut().cad_run(CadCmd::DrawSelect);
+    click(&mut h, [21.0, -12.0, 0.0]);
+    click(&mut h, [25.0, -16.0, 0.0]);
+    shot(&mut h, "cad-gruppe");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Durchmesser").focus();
+    h.run_steps(2);
+    typed(&mut h, "11");
+    key(&mut h, Key::Enter);
+    assert!(circles(&h).iter().all(|d| (d - 11.0).abs() < 1e-6), "{:?}", circles(&h));
+    h.get_by_label("Aus Gruppe lösen").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Durchmesser").focus();
+    h.run_steps(2);
+    typed(&mut h, "5");
+    key(&mut h, Key::Enter);
+    let mut d = circles(&h);
+    d.sort_by(f64::total_cmp);
+    assert!((d[0] - 5.0).abs() < 1e-6 && d[1..].iter().all(|d| (d - 11.0).abs() < 1e-6), "{d:?}");
+
+    // Ein einzelner Kreis geht weiter mit zwei Klicks.
+    ring(&mut h, &[[0.0, 0.0], [3.0, 0.0]]);
+    assert_eq!(circles(&h).len(), 5);
+    // Beim Zeichnen geht auch der Radius.
+    tool(&mut h, CadCmd::DrawCircle, &c[..2]);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Radius").focus();
+    h.run_steps(2);
+    typed(&mut h, "7");
+    key(&mut h, Key::Enter);
+    assert_eq!(circles(&h).iter().filter(|d| (*d - 14.0).abs() < 1e-6).count(), 2, "{:?}", circles(&h));
+
+    // Ecken verrunden: erst wählen, dann bemaßen
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawRect, &[[-25.0, -12.0], [25.0, 12.0]]);
+    tool(&mut h, CadCmd::Round, &c);
+    typed(&mut h, "4");
+    shot(&mut h, "cad-ecken");
+    key(&mut h, Key::Enter);
+    let arcs = |h: &H| -> Vec<f64> { sketch(h).sk.curves.iter().filter(|c| matches!(c.1.shape, pixelflop_cad::sketch::Shape::Arc { .. })).map(|c| sketch(h).sk.round(*c.0).unwrap().1).collect() };
+    let r = arcs(&h);
+    assert!(r.len() == 4 && r.iter().all(|r| (r - 4.0).abs() < 1e-6), "{r:?}");
+    if let Mode::Sketch(s) = &mut h.state_mut().mm().unwrap().mode {
+        let i = *s.sk.curves.iter().find(|c| matches!(c.1.shape, pixelflop_cad::sketch::Shape::Arc { .. })).unwrap().0;
+        s.set_size(pixelflop_cad::sketch::Gauge::Radius(i), "6");
+    }
+    h.run_steps(2);
+    assert!(arcs(&h).iter().all(|r| (r - 6.0).abs() < 1e-6), "{:?}", arcs(&h));
+}
+
+#[test]
+fn a_right_click_in_the_sketch_moves_shapes() {
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawRect, &[[-20.0, -10.0], [0.0, 5.0]]);
+    ring(&mut h, &[[15.0, -5.0], [19.0, -5.0]]);
+    h.state_mut().cad_run(CadCmd::DrawSelect);
+    // Auf leerer Fläche stehen Werkzeuge, auf einer Linie die Befehle dafür.
+    right(&mut h, [25.0, 15.0, 0.0]);
+    shot(&mut h, "cad-menue-leer");
+    h.get_by_label("Alles auswählen").click();
+    h.run_steps(4);
+    assert_eq!(sketch(&h).sel.len(), 5);
+    right(&mut h, [-13.0, -10.0, 0.0]);
+    assert_eq!(sketch(&h).sel.len(), 5, "eine Auswahl bleibt beim Rechtsklick stehen");
+    shot(&mut h, "cad-menue");
+    h.get_by_label("Verschieben").click();
+    h.run_steps(4);
+    assert_eq!((sketch(&h).tool, sketch(&h).sel.len()), (CadCmd::Shift, 5));
+    let mid = |h: &H| sketch(h).sk.middle(&sketch(h).sk.curves.keys().copied().collect::<Vec<_>>());
+    let old = mid(&h);
+    typed(&mut h, "10");
+    key(&mut h, Key::Tab);
+    typed(&mut h, "-4");
+    shot(&mut h, "cad-verschieben");
+    key(&mut h, Key::Enter);
+    let new = mid(&h);
+    assert!((new[0] - old[0] - 10.0).abs() < 1e-6 && (new[1] - old[1] + 4.0).abs() < 1e-6, "{old:?} {new:?}");
+    // Ein einzelnes Element ziehen
+    click(&mut h, [-25.0, 15.0, 0.0]);
+    right(&mut h, [29.0, -9.0, 0.0]);
+    h.get_by_label("Verschieben").click();
+    h.run_steps(4);
+    assert_eq!(sketch(&h).sel.len(), 1);
+    // Neben den Pfeilen, die gehen am Mittelpunkt vor.
+    let (a, b) = (at(&h, [27.83, -11.83, 0.0]), at(&h, [27.83, -1.83, 0.0]));
+    press(&mut h, a, b);
+    assert!(sketch(&h).pending());
+    // Ein anderes Werkzeug übernimmt den Weg.
+    h.state_mut().cad_run(CadCmd::DrawLine);
+    h.run_steps(3);
+    let c = sketch(&h).sk.curves.keys().find_map(|i| sketch(&h).sk.round(*i)).unwrap().0;
+    assert!((c[1] - 1.0).abs() < 0.6 && (c[0] - 25.0).abs() < 0.6, "{c:?}");
+}
+
+#[test]
+fn guides_start_where_the_pointer_has_been() {
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawLine, &[[-20.0, -10.0], [-8.0, -4.0]]);
+    key(&mut h, Key::Escape);
+    h.state_mut().cad_run(CadCmd::DrawCircle);
+    // Das Ende der Linie berühren, dann in ihrer Verlängerung weiter
+    let e = sketch(&h).sk.points.values().copied().find(|p| p[0] > -10.0 && p[0] < -5.0).unwrap();
+    h.event(Event::PointerMoved(at(&h, [e[0], e[1], 0.0])));
+    h.run_steps(3);
+    let q = at(&h, [12.0, 6.0, 0.0]) + vec2(0.0, 3.0);
+    h.event(Event::PointerMoved(q));
+    h.run_steps(3);
+    shot(&mut h, "cad-verlaengerung");
+    press(&mut h, q, q);
+    key(&mut h, Key::Enter);
+    let s = &sketch(&h).sk;
+    let c = s.curves.keys().find_map(|i| s.round(*i)).unwrap().0;
+    let (a, b) = s.curves.keys().find_map(|i| s.line(*i)).unwrap();
+    let off = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    assert!(off.abs() < 1e-6, "{c:?} liegt nicht auf der Geraden");
+}
+
+#[test]
+fn edges_are_picked_first_and_sized_together() {
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let v = volume(&h);
+    h.state_mut().cad_run(CadCmd::Chamfer);
+    calm(&mut h);
+    for p in [[0.0, -25.0, 24.0], [40.0, 0.0, 24.0], [40.0, -25.0, 12.0]] {
+        click(&mut h, p);
+    }
+    let edges = |h: &H| if let Mode::Form(f) = &h.state().m().unwrap().mode { if let Kind::Chamfer { edges, .. } = &f.kind { edges.len() } else { 0 } } else { 0 };
+    assert_eq!(edges(&h), 3);
+    // Das Maß ist nach dem letzten Klick bereit, ohne das Feld anzufassen.
+    typed(&mut h, "3");
+    calm(&mut h);
+    shot(&mut h, "cad-fase");
+    key(&mut h, Key::Enter);
+    let d = h.state().m().unwrap();
+    assert_eq!(d.design.model.steps.len(), 2, "ein Schritt für alle Kanten");
+    let Kind::Chamfer { a, .. } = &d.design.model.steps[1].kind else { panic!() };
+    assert_eq!(a.0, "3");
+    assert!(volume(&h) < v - 600.0, "{} {v}", volume(&h));
+}
+
+#[test]
+fn bodies_are_bent_and_twisted() {
+    use pixelflop_cad::warp::Warp;
+    let mut h = new_model(Theme::Dark);
+    let v: Kind = serde_json::from_value(serde_json::json!({"type": "primitive", "shape": "box", "size": [20, 10, 80]})).unwrap();
+    h.state_mut().mm().unwrap().design.add("x", v).unwrap();
+    h.state_mut().mm().unwrap().touch();
+    h.state_mut().cad_run(CadCmd::Home);
+    calm(&mut h);
+    h.state_mut().cad_run(CadCmd::Warp);
+    calm(&mut h);
+    typed(&mut h, "70");
+    calm(&mut h);
+    shot(&mut h, "cad-biegen");
+    assert!((volume(&h) - 16_000.0).abs() < 60.0);
+    // Am Griff ziehen ändert das Maß.
+    let form = |h: &H| if let Mode::Form(f) = &h.state().m().unwrap().mode { f.kind.clone() } else { panic!() };
+    let l = pixelflop::cad::form::handles(&form(&h), &h.state().m().unwrap().design.before(2), &h.state().m().unwrap().design.vars);
+    let tip = |v: f64| std::array::from_fn(|i| l[0].o[i] + l[0].dir[i] * v);
+    let (a, b) = (at(&h, tip(l[0].v)), at(&h, tip(30.0)));
+    press(&mut h, a, b);
+    calm(&mut h);
+    let Kind::Warp { v, how, .. } = form(&h) else { panic!() };
+    assert!(how == Warp::Bend && (v.plain().unwrap() - 30.0).abs() < 6.0, "{v:?}");
+    if let Mode::Form(f) = &mut h.state_mut().mm().unwrap().mode {
+        if let Kind::Warp { how, v, .. } = &mut f.kind {
+            (*how, *v) = (Warp::Twist, "180".into());
+        }
+        f.stale = true;
+    }
+    calm(&mut h);
+    shot(&mut h, "cad-verdrehen");
+    key(&mut h, Key::Enter);
+    assert_eq!(h.state().m().unwrap().design.model.steps.len(), 2);
+}
+
+#[test]
+fn a_side_is_dragged_to_resize() {
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    tool(&mut h, CadCmd::DrawRect, &[[-20.0, -10.0], [20.0, 10.0]]);
+    h.state_mut().cad_run(CadCmd::DrawSelect);
+    // Getippte Breite, danach an der rechten Seite ziehen
+    click(&mut h, [-8.0, -10.0, 0.0]);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Länge").focus();
+    h.run_steps(2);
+    typed(&mut h, "40");
+    key(&mut h, Key::Enter);
+    click(&mut h, [20.0, 4.0, 0.0]);
+    let (a, b) = (at(&h, [20.0, 4.0, 0.0]), at(&h, [30.0, 9.0, 0.0]));
+    press(&mut h, a, b);
+    let l = lengths(&h);
+    assert!((l[0] - 50.0).abs() < 1.01 && (l[1] - 20.0).abs() < 1e-6, "{l:?}");
+    let b = sketch(&h).sk.points.values().fold([f64::INFINITY; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+    assert!((b[0] + 20.0).abs() < 1e-6 && (b[1] + 10.0).abs() < 1e-6, "{b:?}");
+    shot(&mut h, "cad-seite-ziehen");
+    // Die ganze Form gewählt: sie wandert.
+    let all: Vec<_> = sketch(&h).sk.curves.keys().copied().collect();
+    if let Mode::Sketch(s) = &mut h.state_mut().mm().unwrap().mode {
+        s.sel = all;
+    }
+    h.run_steps(2);
+    let (a, b) = (at(&h, [-20.0, 4.0, 0.0]), at(&h, [-30.0, 4.0, 0.0]));
+    press(&mut h, a, b);
+    let m = lengths(&h);
+    assert!((m[0] - l[0]).abs() < 1e-6 && (m[1] - l[1]).abs() < 1e-6);
+    let x = sketch(&h).sk.points.values().fold(f64::INFINITY, |m, p| m.min(p[0]));
+    assert!((x + 30.0).abs() < 1.01, "{x}");
+}
+
+#[test]
+fn the_circle_tool_collects_places() {
+    let text = egui::accesskit::Role::TextInput;
+    let mut h = new_model(Theme::Dark);
+    start_sketch(&mut h);
+    // Freie Stellen und vorhandene Ecken, ohne Wechsel des Werkzeugs
+    tool(&mut h, CadCmd::DrawRect, &[[-25.0, -12.0], [25.0, 12.0]]);
+    tool(&mut h, CadCmd::DrawCircle, &[[-25.0, -12.0], [25.0, -12.0], [0.0, 0.0], [10.0, 5.0], [25.0, 12.0]]);
+    assert_eq!((sketch(&h).centers(), circles(&h).len()), (5, 0));
+    // Ein zweiter Klick nimmt eine Stelle heraus, Rückgängig die letzte.
+    h.run_steps(30);
+    click(&mut h, [10.0, 5.0, 0.0]);
+    assert_eq!(sketch(&h).centers(), 4);
+    h.get_by_role_and_label(text, "Radius").focus();
+    h.run_steps(2);
+    typed(&mut h, "4");
+    shot(&mut h, "cad-kreise-sammeln");
+    h.get_by_label("Form übernehmen").click();
+    h.run_steps(3);
+    let d = circles(&h);
+    assert!(d.len() == 4 && d.iter().all(|d| (d - 8.0).abs() < 1e-6), "{d:?}");
+    // Aufziehen geht weiter, danach bekommen weitere Klicks dieselbe Größe; der Werkzeugwechsel übernimmt.
+    h.run_steps(30);
+    let (a, b) = (at(&h, [-10.0, 25.0, 0.0]), at(&h, [-7.0, 25.0, 0.0]));
+    press(&mut h, a, b);
+    click(&mut h, [10.0, 25.0, 0.0]);
+    assert_eq!(sketch(&h).centers(), 2);
+    h.state_mut().cad_run(CadCmd::DrawSelect);
+    h.run_steps(2);
+    assert_eq!(circles(&h).len(), 6);
+    let d = circles(&h);
+    assert!((d[4] - d[5]).abs() < 1e-6 && (d[4] - 6.0).abs() < 0.6, "{d:?}");
+    // Vielecke und Rechtecke um ihre Mitte
+    tool(&mut h, CadCmd::DrawRectMid, &[[-20.0, -30.0], [20.0, -30.0]]);
+    typed(&mut h, "12");
+    key(&mut h, Key::Tab);
+    typed(&mut h, "6");
+    let n = sketch(&h).sk.curves.len();
+    key(&mut h, Key::Enter);
+    assert_eq!(sketch(&h).sk.curves.len(), n + 10);
+    let l = lengths(&h);
+    assert_eq!(l.iter().filter(|l| (*l - 12.0).abs() < 1e-6).count(), 4, "{l:?}");
+    assert_eq!(l.iter().filter(|l| (*l - 6.0).abs() < 1e-6).count(), 6, "{l:?}");
+}
+
+#[test]
+fn edges_become_a_frame() {
+    let mut h = new_model(Theme::Dark);
+    case(&mut h);
+    let v = volume(&h);
+    h.state_mut().cad_run(CadCmd::Struts);
+    calm(&mut h);
+    assert!(matches!(form(&h).kind, Kind::Struts { .. }));
+    shot(&mut h, "cad-geruest");
+    key(&mut h, Key::Enter);
+    calm(&mut h);
+    assert!(volume(&h) > 1.0 && volume(&h) < v * 0.8);
 }

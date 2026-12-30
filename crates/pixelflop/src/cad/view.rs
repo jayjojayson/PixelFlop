@@ -48,6 +48,10 @@ impl Eye {
     pub fn to(&self, p: V3) -> Option<Pos2> {
         self.cam.project(p, self.r.width() as f64, self.r.height() as f64).map(|(q, _)| self.r.min + vec2(q[0] as f32, q[1] as f32))
     }
+    /// Entfernung eines Punkts für die Perspektive, sonst überall gleich.
+    fn deep(&self, p: V3) -> f64 {
+        if self.cam.persp { self.cam.project(p, self.r.width() as f64, self.r.height() as f64).map_or(1.0, |x| 1.0 / x.1) } else { 1.0 }
+    }
     fn local(&self, p: Pos2) -> V2 {
         [(p.x - self.r.min.x) as f64, (p.y - self.r.min.y) as f64]
     }
@@ -347,7 +351,10 @@ pub fn hits(d: &CadDoc, st: &State, eye: &Eye, at: Pos2) -> Vec<(Pick, V3)> {
         let (p, q) = (eye.to(a)?, eye.to(b)?);
         let v = q - p;
         let k = if v.length_sq() > 0.0 { ((at - p).dot(v) / v.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-        let w = math::lerp(a, b, k as f64);
+        // In der Perspektive liegt die Bildmitte einer Strecke nicht auf ihrer halben Länge.
+        let (za, zb) = (eye.deep(a), eye.deep(b));
+        let k3 = k as f64 * za / (zb - k as f64 * (zb - za));
+        let w = math::lerp(a, b, k3.clamp(0.0, 1.0));
         (dot(sub(w, o), dir) <= front + slack && seen(w)).then_some(((p + v * k).distance(at), w))
     };
     let best = |v: Option<(f32, V3, Pick)>, n: Option<(f32, V3)>, p: &dyn Fn() -> Pick, reach: f32| match n {
@@ -734,6 +741,22 @@ impl App {
                 menu::show(ui, &menu::list(d, d.sel.first().map(|p| &p.0).filter(|_| matches!(d.mode, Mode::Idle)), clip), simple, &mut jobs);
                 todo.extend(jobs.into_iter().map(Do::Menu));
             });
+        } else {
+            if let (true, Some(m), Mode::Sketch(s)) = (resp.secondary_clicked() && !on_cube, resp.interact_pointer_pos(), &mut d.mode) {
+                s.point_at(&eye, m);
+            }
+            let mut open = false;
+            if let Mode::Sketch(s) = &d.mode {
+                resp.context_menu(|ui| {
+                    open = true;
+                    let mut jobs = vec![];
+                    menu::show(ui, &menu::drawn(s), simple, &mut jobs);
+                    todo.extend(jobs.into_iter().map(Do::Menu));
+                });
+            }
+            if let (true, Mode::Sketch(s)) = (open, &mut d.mode) {
+                s.menu = true;
+            }
         }
 
         // Bild
@@ -804,6 +827,10 @@ impl App {
         }
         let p = ui.painter().with_clip_rect(r);
         handles_ui(d, &base, &eye, &p, &resp, ui);
+        let vars = d.design.vars.clone();
+        if let (Mode::Form(f), false, false) = (&mut d.mode, moving, blocked || playing) {
+            form::spot_ui(f, &base, &eye, &vars, &ctx);
+        }
         super::band::work(d, &base, &eye, &p, &resp);
         super::free::work(d, &base, &eye, &p, &resp, !on_cube && !blocked && !playing && !on_card);
         if let Some(b) = cube_ui(&d.cam, cube, &p, resp.hover_pos(), clicked || resp.clicked_by(PointerButton::Primary)) {

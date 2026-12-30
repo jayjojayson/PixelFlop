@@ -237,7 +237,7 @@ impl App {
             field(b, t("Trennlinien", "Dividers"), |ui| {
                 choice(ui, "lines", &mut l.lines, &[(None, t("Wie im Theme", "As in theme")), (Some(true), t("An", "On")), (Some(false), t("Aus", "Off"))], 130.0);
             });
-            b.checkbox(&mut l.still, t("Bewegungen verringern", "Reduce motion"));
+            crate::widgets::tick(b, &mut l.still, t("Bewegungen verringern", "Reduce motion"));
         });
         let now = Tokens::styled(self.set.theme, &l);
         if contrast(now.text, now.panel) < 4.5 {

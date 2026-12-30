@@ -55,6 +55,8 @@ errors! {
     SectionHoles = "Profile mit Löchern lassen sich nicht verbinden.", "Profiles with holes cannot be lofted.";
     NoProfile = "Das Profil gibt es in der Skizze nicht mehr.", "The profile no longer exists in the sketch.";
     NoSketch = "Die Skizze gibt es an dieser Stelle nicht.", "The sketch does not exist at this point.";
+    NoRods = "Dieser Körper hat keine scharfen Kanten. „Alle Kanten des Netzes“ einschalten.", "This body has no sharp edges. Turn on “All edges of the mesh”.";
+    ManyRods = "Das wären zu viele Stäbe. Das Netz vorher vereinfachen.", "That would be too many rods. Simplify the mesh first.";
     NoFace = "Die Fläche gibt es nicht mehr.", "The face no longer exists.";
     NoEdge = "Die Kante gibt es nicht mehr.", "The edge no longer exists.";
     NoBody = "Den Körper gibt es an dieser Stelle nicht.", "The body does not exist at this point.";

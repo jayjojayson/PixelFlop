@@ -439,7 +439,7 @@ impl App {
                 let label = if l.head.is_some() { "" } else { &l.name };
                 let at = Rect::from_min_max(pos2(x + 18.0, r.min.y), if l.head.is_some() { pos2(x + 40.0, r.max.y) } else { r.max });
                 let mut u = ui.new_child(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)));
-                let c = u.add(Checkbox::new(&mut on, label).indeterminate(some));
+                let c = crate::widgets::tick_some(&mut u, &mut on, some, label);
                 if l.head.is_some() {
                     c.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, format!("{} {}", l.name, t("ganz zeigen", "show all"))));
                 } else {
@@ -461,7 +461,7 @@ impl App {
     pub fn custom_toolbar(&mut self, ui: &mut Ui) {
         let k = tk();
         hint(ui, t("Werkzeuge in andere Gruppen ziehen. Jede Zeile ist ein Knopf der Leiste, das erste Werkzeug liegt oben.", "Drag tools into other groups. Each row is one button of the toolbar, the first tool is on top."));
-        ui.checkbox(&mut self.set.color_tools, t("Farbige Symbole auch in Werkzeugleiste Bildeditor", "Colored icons in the image editor toolbar as well"));
+        crate::widgets::tick(ui, &mut self.set.color_tools, t("Farbige Symbole auch in Werkzeugleiste Bildeditor", "Colored icons in the image editor toolbar as well"));
         let bar = self.toolbar();
         let rest: Vec<Tool> = Tool::ALL.iter().copied().filter(|x| !bar.iter().any(|g| g.contains(x))).collect();
         let n = bar.len();

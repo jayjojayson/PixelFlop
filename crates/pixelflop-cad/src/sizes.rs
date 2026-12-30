@@ -181,6 +181,67 @@ impl Sketch {
         let i = self.rules.iter().find(|r| matches!(r.1, Rule::Dim { gauge, quiet: true, .. } if same(gauge, g))).map(|r| *r.0);
         i.is_some_and(|i| self.rules.remove(&i).is_some())
     }
+    /// Maß an einer anderen Kurve derselben Gruppe, das auch dieses festlegt.
+    pub fn sized_twin(&self, g: &Gauge) -> Option<Id> {
+        let of = |i: Id| self.twins(i).into_iter().filter_map(|j| self.lengths().into_iter().find(|l| l.0 == j)).find_map(|l| self.sized(&l.1));
+        match *g {
+            Gauge::Radius(i) | Gauge::Diameter(i) => of(i),
+            Gauge::Dist(..) => self.lengths().into_iter().find(|l| same(&l.1, g)).and_then(|l| of(l.0)),
+            _ => None,
+        }
+    }
+    /// Alle Kurven, die über „Gleich groß“ an einer hängen, sie selbst eingeschlossen.
+    pub fn twins(&self, i: Id) -> Vec<Id> {
+        let mut up = BTreeMap::new();
+        for r in self.rules.values() {
+            if let Rule::Equal(a, b) = *r {
+                join(&mut up, a, b);
+            }
+        }
+        let o = root(&up, i);
+        self.curves.keys().copied().filter(|j| root(&up, *j) == o).collect()
+    }
+    /// Macht Kurven zu einer Gruppe: Ein neues Maß an einer gilt für alle. Eigene Maße der übrigen weichen dem der ersten.
+    pub fn tie(&mut self, ids: &[Id]) {
+        let Some((first, rest)) = ids.split_first() else { return };
+        for i in rest {
+            if !self.fits(&Rule::Equal(*first, *i)) {
+                continue;
+            }
+            let own = self.lengths().into_iter().find(|l| l.0 == *i).and_then(|l| self.sized(&l.1));
+            if let Some(r) = own {
+                self.rules.remove(&r);
+            }
+            self.rule(Rule::Equal(*first, *i));
+        }
+    }
+    /// Löst Kurven aus ihren Gruppen; der Rest bleibt gleich groß und behält sein Maß.
+    pub fn part(&mut self, ids: &[Id]) {
+        for i in ids {
+            let rest: Vec<Id> = self.twins(*i).into_iter().filter(|j| j != i).collect();
+            if rest.is_empty() {
+                continue;
+            }
+            let gauge = |s: &Sketch, i: Id| s.lengths().into_iter().find(|l| l.0 == i).map(|l| l.1);
+            let own = gauge(self, *i).and_then(|g| self.sized(&g)).and_then(|r| self.rules.get(&r).cloned());
+            self.rules.retain(|_, r| !matches!(r, Rule::Equal(a, b) if a == i || b == i));
+            for w in rest.windows(2) {
+                if !self.twins(w[0]).contains(&w[1]) {
+                    self.rule(Rule::Equal(w[0], w[1]));
+                }
+            }
+            let bare = rest.iter().all(|j| gauge(self, *j).is_none_or(|g| self.sized(&g).is_none()));
+            if let (Some(Rule::Dim { gauge: old, value, driven: false, .. }), true, Some(g)) = (own, bare, gauge(self, rest[0])) {
+                // Radius und Durchmesser zählen verschieden.
+                let value = match (old, g) {
+                    (Gauge::Radius(_), Gauge::Diameter(_)) => Num(format!("({}) * 2", value.0)),
+                    (Gauge::Diameter(_), Gauge::Radius(_)) => Num(format!("({}) / 2", value.0)),
+                    _ => value,
+                };
+                self.rule(Rule::quiet(g, value, self.label_spot(&g)));
+            }
+        }
+    }
     /// Mitte des zusammenhängenden Zugs, zu dem jede Kurve gehört.
     pub fn hubs(&self) -> BTreeMap<Id, V2> {
         let mut up = BTreeMap::new();
@@ -225,6 +286,31 @@ mod tests {
         near(s.measure(&g[3]), 7.5);
         assert!(s.loosen(&g[1]) && !s.loosen(&g[1]));
         assert_eq!(s.resize(g[1], "0".into(), &v), Err(Error::Size));
+    }
+    #[test]
+    fn a_tied_group_changes_together_until_one_leaves() {
+        let v = Vars::default();
+        let mut s = Sketch::default();
+        let c: Vec<Id> = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]].into_iter().map(|p| s.add_circle(p, 3.0)).collect();
+        s.resize(Gauge::Diameter(c[2]), "6".into(), &v).unwrap();
+        s.tie(&c);
+        s.solve(&v).unwrap();
+        assert_eq!(s.twins(c[3]).len(), 4);
+        for (i, d) in [(0, 8.0), (3, 11.0), (1, 5.0)] {
+            s.resize(Gauge::Diameter(c[i]), d.into(), &v).unwrap();
+            c.iter().for_each(|c| near(s.measure(&Gauge::Diameter(*c)), d));
+        }
+        s.resize(Gauge::Radius(c[2]), "3".into(), &v).unwrap();
+        near(s.measure(&Gauge::Diameter(c[0])), 6.0);
+        // Der erste geht, die anderen bleiben zusammen.
+        s.part(&[c[0]]);
+        s.solve(&v).unwrap();
+        assert_eq!((s.twins(c[0]).len(), s.twins(c[1]).len()), (1, 3));
+        s.resize(Gauge::Diameter(c[0]), "20".into(), &v).unwrap();
+        near(s.measure(&Gauge::Diameter(c[1])), 6.0);
+        s.resize(Gauge::Diameter(c[3]), "9".into(), &v).unwrap();
+        near(s.measure(&Gauge::Diameter(c[2])), 9.0);
+        near(s.measure(&Gauge::Diameter(c[0])), 20.0);
     }
     #[test]
     fn a_real_dimension_follows() {

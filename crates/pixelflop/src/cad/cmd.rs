@@ -174,6 +174,8 @@ cads! {
     LayFlat Modify CadBed "" true "Auf Druckbett legen" "Lay on Print Bed" "Gewählte Fläche nach unten auf die Grundebene legen" "Put the chosen face down on the ground plane";
     Orient Modify CadOrient "" true "Druckausrichtung" "Print Orientation" "Die Lage mit den wenigsten Stützen vorschlagen" "Suggest the position that needs the fewest supports";
     Scale Modify CadScale "" false "Skalieren" "Scale" "Körper vergrößern oder verkleinern" "Enlarge or shrink bodies";
+    Warp Modify CadWarp "" false "Verformen" "Deform" "Körper biegen, verdrehen, verjüngen oder strecken" "Bend, twist, taper or stretch bodies";
+    Struts Modify CadStruts "" false "Gerüst aus Kanten" "Frame from Edges" "Aus jeder Kante eines Körpers einen runden Stab machen" "Turn every edge of a body into a round rod";
     Cells Modify CadCells "" false "Zellen" "Cells" "Räume zwischen sich schneidenden Körpern einzeln füllen" "Fill the spaces between intersecting bodies one by one";
     Hull Modify CadHull "" false "Hüllkörper" "Hull" "Kleinste Hülle, Kiste oder Zylinder um Körper" "Tightest hull, box or cylinder around bodies";
     MeshFix Modify CadMeshFix "" false "Netz verbessern" "Improve Mesh" "Krümel entfernen, Dreiecke verringern, glatte Flächen erkennen" "Remove crumbs, reduce triangles, recognize smooth faces";

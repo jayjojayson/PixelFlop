@@ -348,6 +348,20 @@ Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohn
 | Kamera/Karte übernehmen | Ordner nach Datum, Umbenennen, Videos, zweite Sicherung, jede Kopie geprüft; die Karte bleibt unverändert |
 | Startseite | zuletzt verwendete Dateien mit Vorschau, Anzahl einstellbar; Links zum Projekt |
 
+### Seit 0.3.7: Skizzen und 3D-Werkzeuge schneller bedienen
+
+| Bereich | Umfang |
+|---|---|
+| Eingabefelder beim Zeichnen | bleiben nach dem Loslassen der Maus offen, an der Form und rechts in der Box |
+| Auswahl in der Skizze | Länge, Winkel, Durchmesser und Radius direkt ändern, auch für mehrere Elemente |
+| Größe ziehen | eine Seite, Ecke oder Rundung allein ändert die Form an dieser Stelle, alle Seiten zusammen verschieben sie |
+| Mehrere Stellen, ein Maß | Kreise, Vielecke, Rechtecke aus der Mitte und Ecken in der Skizze, Kanten, Flächen und Stellen im 3D-Bereich, Gewinde auf mehreren runden Flächen |
+| Rechtsklick in der Skizze | Verschieben, Kopieren, Vervielfältigen, Bemaßen, Bedingungen, Löschen und mehr |
+| Hilfslinien | von berührten Punkten und Linienmitten, Verlängerung und Lot, auch beim Ziehen |
+| Gerüst aus Kanten | aus jeder Kante eines Körpers wird ein runder Stab |
+| Verformen | Körper biegen, verdrehen, verjüngen und strecken, auch nur in einem Bereich |
+| Füllwerkzeug | Lücken in Linien schließen, Farbe unter die Linien ziehen, Rand zeichnen |
+
 ### KI-App auf diesem Rechner verbinden
 
 Unter Einstellungen › KI Assistent oder Hilfe › „KI-App verbinden (MCP)“ die App auswählen, den Befehl oder Eintrag kopieren und den Schritten folgen.

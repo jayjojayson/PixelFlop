@@ -156,6 +156,12 @@ fn three() -> u8 {
 fn one() -> Num {
     "1".into()
 }
+fn two() -> Num {
+    "2".into()
+}
+fn hundred() -> Num {
+    "100".into()
+}
 fn right() -> Num {
     "90".into()
 }
@@ -292,6 +298,9 @@ pub enum Kind {
     },
     Thread {
         face: FaceRef,
+        /// Weitere runde Flächen, die dasselbe Gewinde bekommen.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<FaceRef>,
         pitch: Num,
         #[serde(default)]
         left: bool,
@@ -335,6 +344,27 @@ pub enum Kind {
         down: Option<V3>,
     },
     Scale { #[serde(default)] bodies: Vec<BodyId>, k: [Num; 3] },
+    /// Biegt, verdreht, verjüngt oder streckt Körper entlang einer Achse.
+    Warp {
+        #[serde(default)]
+        bodies: Vec<BodyId>,
+        #[serde(default)]
+        how: crate::warp::Warp,
+        /// Nur die Richtung zählt, die Mittellinie läuft durch die Mitte der Körper.
+        #[serde(default)]
+        axis: AxisRef,
+        v: Num,
+        /// Seite, zu der gebogen wird, in Grad um die Achse.
+        #[serde(default = "zero")]
+        turn: Num,
+        /// Bereich entlang der Achse in Prozent.
+        #[serde(default = "zero")]
+        from: Num,
+        #[serde(default = "hundred")]
+        to: Num,
+        #[serde(default)]
+        slim: bool,
+    },
     Mirror { items: Items, plane: PlaneRef, #[serde(default = "yes")] join: bool },
     PatternRect {
         items: Items,
@@ -565,6 +595,18 @@ pub enum Kind {
         op: Op,
         #[serde(default)]
         targets: Vec<BodyId>,
+    },
+    /// Macht aus jeder Kante eines Körpers einen runden Stab.
+    Struts {
+        #[serde(default)]
+        bodies: Vec<BodyId>,
+        #[serde(default = "two")]
+        d: Num,
+        /// Alle Kanten des Netzes statt nur der sichtbaren.
+        #[serde(default)]
+        mesh: bool,
+        #[serde(default)]
+        keep: bool,
     },
     /// Netz aufräumen: Krümel, Dreieckszahl, glatte Flächen. 0 lässt den jeweiligen Schritt aus.
     MeshFix {
@@ -885,7 +927,7 @@ pub enum Keep {
 }
 impl Kind {
     /// Kennung, deutscher und englischer Name.
-    pub const NAMES: [(&'static str, &'static str, &'static str); 76] = [
+    pub const NAMES: [(&'static str, &'static str, &'static str); 78] = [
         ("sketch", "Skizze", "Sketch"),
         ("extrude", "Extrusion", "Extrusion"),
         ("revolve", "Drehkörper", "Revolved body"),
@@ -962,6 +1004,8 @@ impl Kind {
         ("cloud", "Punktwolke", "Point cloud"),
         ("wall", "Wände", "Walls"),
         ("opening", "Wandöffnung", "Wall opening"),
+        ("warp", "Verformung", "Deformation"),
+        ("struts", "Gerüst", "Strut frame"),
     ];
     pub fn index(&self) -> usize {
         match self {
@@ -1041,6 +1085,8 @@ impl Kind {
             Kind::Cloud { .. } => 73,
             Kind::Wall { .. } => 74,
             Kind::Opening { .. } => 75,
+            Kind::Warp { .. } => 76,
+            Kind::Struts { .. } => 77,
         }
     }
 }
@@ -1781,25 +1827,32 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }
             tool(st, list, Op::Cut, targets)
         }
-        Kind::Thread { face, pitch, left, play } => {
-            let (b, f) = st.face(face)?;
-            let s = st.bodies[b].solid.clone();
-            let Surf::Cylinder { o, a, r } = s.faces[f as usize].surf else { return Err(Error::NotRound) };
+        Kind::Thread { face, more, pitch, left, play } => {
             let (p, play) = (pitch.get(v)?, play.get(v)?);
-            let ti: Vec<usize> = (0..s.tris.len()).filter(|i| s.of[*i] == f).collect();
-            let q = s.tri(ti[0])[0];
-            let outer = dot(sub(q, mad(o, a, dot(sub(q, o), a))), s.tri_normal(ti[0])) > 0.0;
-            let h = ti.iter().flat_map(|i| s.tri(*i)).map(|p| dot(sub(p, o), a)).fold([f64::INFINITY, f64::NEG_INFINITY], |x, h| [x[0].min(h), x[1].max(h)]);
-            let fr = Frame::on(o, a);
-            let t = if outer {
-                let rod = make::thread_rod(&fr, 2.0 * r - play, p, *left, [h[0] - 1.0, h[1] + 1.0], id)?;
-                let ring = make::prism(&Region::new(Loop::circle([0.0; 2], r + 0.5, 0), vec![]), &fr, h, 0.0, id)?;
-                boolean(&ring, &rod, Op::Cut)?
-            } else {
-                make::thread_rod(&fr, 2.0 * r + 1.0825 * p + play, p, *left, h, id)?
-            };
-            let host = st.bodies[b].id;
-            tool(st, vec![t], Op::Cut, &[host])
+            let mut cuts: BTreeMap<usize, Vec<Solid>> = BTreeMap::new();
+            for face in std::iter::once(face).chain(more) {
+                let (b, f) = st.face(face)?;
+                let s = st.bodies[b].solid.clone();
+                let Surf::Cylinder { o, a, r } = s.faces[f as usize].surf else { return Err(Error::NotRound) };
+                let ti: Vec<usize> = (0..s.tris.len()).filter(|i| s.of[*i] == f).collect();
+                let q = s.tri(ti[0])[0];
+                let outer = dot(sub(q, mad(o, a, dot(sub(q, o), a))), s.tri_normal(ti[0])) > 0.0;
+                let h = ti.iter().flat_map(|i| s.tri(*i)).map(|p| dot(sub(p, o), a)).fold([f64::INFINITY, f64::NEG_INFINITY], |x, h| [x[0].min(h), x[1].max(h)]);
+                let fr = Frame::on(o, a);
+                let t = if outer {
+                    let rod = make::thread_rod(&fr, 2.0 * r - play, p, *left, [h[0] - 1.0, h[1] + 1.0], id)?;
+                    let ring = make::prism(&Region::new(Loop::circle([0.0; 2], r + 0.5, 0), vec![]), &fr, h, 0.0, id)?;
+                    boolean(&ring, &rod, Op::Cut)?
+                } else {
+                    make::thread_rod(&fr, 2.0 * r + 1.0825 * p + play, p, *left, h, id)?
+                };
+                cuts.entry(b).or_default().push(t);
+            }
+            let cuts: Vec<(BodyId, Vec<Solid>)> = cuts.into_iter().map(|(b, l)| (st.bodies[b].id, l)).collect();
+            for (host, l) in cuts {
+                tool(st, l, Op::Cut, &[host])?;
+            }
+            Ok(())
         }
         Kind::Fillet { edges, r, r2 } => {
             let r = r.get(v)?;
@@ -2113,6 +2166,15 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
                 let b = s.bounds();
                 let o = [b.center()[0], b.center()[1], b.min[2]];
                 st.bodies[i].solid = Arc::new(s.mapped(&Map::scale(k, o), |n| n));
+            }
+            Ok(())
+        }
+        Kind::Warp { bodies, how, axis, v: amount, turn, from, to, slim } => {
+            let list = st.pick(bodies)?;
+            let a = st.axis(axis)?.1;
+            let z = zone(list.iter().map(|i| &*st.bodies[*i].solid), a, [amount.get(v)?, turn.get(v)?, from.get(v)?, to.get(v)?], *slim)?;
+            for i in list {
+                st.bodies[i].solid = Arc::new(crate::warp::warp(&st.bodies[i].solid, *how, &z)?);
             }
             Ok(())
         }
@@ -2441,6 +2503,18 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }
             for s in all {
                 st.put(None, (*s).clone(), id, &mut count)?;
+            }
+            Ok(())
+        }
+        Kind::Struts { bodies, d, mesh, keep } => {
+            let d = d.get(v)?;
+            for i in st.pick(bodies)? {
+                let s = crate::struts::struts(&st.bodies[i].solid, d, *mesh, id)?;
+                if *keep {
+                    st.put(None, s, id, &mut count)?;
+                } else {
+                    st.bodies[i].solid = Arc::new(s);
+                }
             }
             Ok(())
         }
@@ -2862,7 +2936,8 @@ fn needs_solid(st: &State, k: &Kind) -> bool {
     let faces: Vec<&FaceRef> = match k {
         Kind::Shell { open, .. } => open.iter().collect(),
         Kind::Draft { faces, .. } | Kind::PushPull { faces, .. } | Kind::DeleteFace { faces } | Kind::SplitFace { faces, .. } | Kind::ReplaceFace { faces, .. } | Kind::Dome { faces, .. } | Kind::Lip { faces, .. } => faces.iter().collect(),
-        Kind::Thread { face, .. } | Kind::Emboss { face, .. } | Kind::Tabs { face, .. } | Kind::Fold { face, .. } | Kind::Unfold { face, .. } => vec![face],
+        Kind::Thread { face, more, .. } => std::iter::once(face).chain(more).collect(),
+        Kind::Emboss { face, .. } | Kind::Tabs { face, .. } | Kind::Fold { face, .. } | Kind::Unfold { face, .. } => vec![face],
         _ => vec![],
     };
     let edges: &[EdgeRef] = match k {
@@ -3085,6 +3160,23 @@ pub fn hole_spots(s: &Sketch) -> Vec<V2> {
         .collect()
 }
 /// Kante eines Körpers in die Ebene einer Skizze übertragen.
+/// Bereich einer Verformung: Mittellinie durch die gemeinsame Mitte, Anfang und Ende in Prozent der Länge.
+pub fn zone<'a>(l: impl Iterator<Item = &'a Solid>, a: V3, [v, turn, from, to]: [f64; 4], slim: bool) -> Result<crate::warp::Zone, Error> {
+    let (mut b, mut lo, mut hi) = (Bounds::default(), f64::INFINITY, f64::NEG_INFINITY);
+    for s in l {
+        b.join(&s.bounds());
+        s.verts.iter().map(|p| dot(*p, a)).for_each(|h| (lo, hi) = (lo.min(h), hi.max(h)));
+    }
+    if b.is_empty() {
+        return Err(Error::NoBody);
+    }
+    if !(0.0..=100.0).contains(&from) || !(0.0..=100.0).contains(&to) || to - from < 0.1 {
+        return Err(Error::Size);
+    }
+    let c = b.center();
+    let h = |p: f64| lo + (hi - lo) * p / 100.0 - dot(c, a);
+    Ok(crate::warp::Zone { o: c, a, d: crate::warp::side(a, turn), from: h(from), to: h(to), v, slim })
+}
 pub fn project(s: &Solid, e: usize, f: &Frame) -> (Vec<V2>, bool, Option<(V2, f64)>) {
     let e = &s.edges()[e];
     let p3 = s.edge_pts(e);
@@ -3354,7 +3446,8 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             v.push(*sketch);
             ids(targets, &mut v);
         }
-        Kind::Thread { face, .. } | Kind::LayFlat { face, .. } => v.push(face.body.0),
+        Kind::Thread { face, more, .. } => v.extend(std::iter::once(face).chain(more).map(|f| f.body.0)),
+        Kind::LayFlat { face, .. } => v.push(face.body.0),
         Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. } | Kind::Dogbone { edges, .. } => v.extend(edges.iter().map(|e| e.body.0)),
         Kind::Shell { body, open, .. } => {
             v.push(body.0);
@@ -3378,7 +3471,7 @@ pub fn uses(k: &Kind) -> Vec<u32> {
         }
         Kind::Emboss { sketch, face, .. } => v.extend([*sketch, face.body.0]),
         Kind::Corner { at, .. } => at.iter().for_each(|p| point(p, &mut v)),
-        Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::MeshFix { bodies, .. } => ids(bodies, &mut v),
+        Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::Struts { bodies, .. } | Kind::MeshFix { bodies, .. } => ids(bodies, &mut v),
         Kind::Fingers { a, b, .. } => ids(&[*a, *b], &mut v),
         Kind::Tabs { face, into, .. } => v.extend([face.body.0, into.0]),
         Kind::PatternPath { items, path: s, .. } | Kind::PatternPoints { items, sketch: s } => {
@@ -3451,7 +3544,7 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             ids(bodies, &mut v);
             plane(by, &mut v);
         }
-        Kind::Move { bodies, axis: a, .. } => {
+        Kind::Move { bodies, axis: a, .. } | Kind::Warp { bodies, axis: a, .. } => {
             ids(bodies, &mut v);
             axis(a, &mut v);
         }
@@ -3562,6 +3655,20 @@ mod tests {
         let back: Model = serde_json::from_str(&text).unwrap();
         assert_eq!(back, d.model);
         near(vol(&Design::new(back)), vol(&d), 1e-12);
+    }
+    #[test]
+    fn one_thread_step_serves_several_rods() {
+        let mut d = Design::default();
+        for x in [0, 30] {
+            json(&mut d, &format!(r#"{{"type":"primitive","shape":"cylinder","at":["{x}","0","0"],"size":["10","20","0"],"op":"new"}}"#));
+        }
+        let before = vol(&d);
+        json(&mut d, r#"{"type":"thread","face":{"at":[5,0,10]},"pitch":"1.5"}"#);
+        let one = before - vol(&d);
+        assert!(one > 10.0 && d.undo());
+        json(&mut d, r#"{"type":"thread","face":{"at":[5,0,10]},"more":[{"at":[35,0,10]}],"pitch":"1.5"}"#);
+        near(before - vol(&d), one * 2.0, 1e-6);
+        assert_eq!(d.state().bodies.len(), 2);
     }
     #[test]
     fn operations_and_patterns() {

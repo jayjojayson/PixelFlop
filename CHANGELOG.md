@@ -3,6 +3,28 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.7] – 2026-12-30
+
+### Neu
+- **Werte beim Zeichnen in Ruhe eintippen:** Eine aufgezogene Linie oder Form bleibt nach dem Loslassen mit offenen Feldern stehen. Tab, Umschalt+Tab oder ein Klick wechselt das Feld, Eingabetaste oder ein Klick daneben übernimmt, Esc verwirft. Dieselben Felder stehen auch rechts in der Box.
+- **Maße rechts in der Box ändern:** Länge und Winkel der gewählten Linie, Durchmesser und Radius von Kreisen und Bögen, auch für mehrere Elemente auf einmal.
+- **Kreise, Vielecke und Rechtecke aus der Mitte an mehreren Stellen:** im Werkzeug nacheinander Punkte oder freie Stellen anklicken, dann rechts oder in der Ansicht eine Größe für alle angeben. Ein zweiter Klick nimmt eine Stelle wieder heraus. Abschalten lässt sich das mit „Mehrere Stellen anklicken“. Die Kreise bleiben eine Gruppe und ändern sich später gemeinsam, bis man sie aus der Gruppe löst.
+- **Ecken in der Skizze gemeinsam verrunden oder abschrägen:** erst die Ecken wählen, dann das Maß festlegen, mit Vorschau.
+- **Mehrere Stellen bei den 3D-Werkzeugen:** Nach jedem Klick auf eine Kante, Fläche oder Stelle steht das Maß sofort zum Tippen bereit, rechts und in der Ansicht. Gewinde gehen jetzt auf mehrere runde Flächen zugleich.
+- **Rechtsklick-Menü in der Skizze** mit Verschieben, Kopieren, Vervielfältigen, Bemaßen, Versetzen, passenden Bedingungen, Löschen und dem letzten Werkzeug.
+- **Verschieben in der Skizze** mit Pfeilen, Ring zum Drehen und Feldern in der Ansicht.
+- **Mehr gestrichelte Hilfslinien:** Ausrichten an zuvor berührten Punkten und an Linienmitten, Verlängerung und Lot schräger Linien, auch für den ersten Punkt und beim Ziehen und Verschieben.
+- **Formen an einer Seite größer ziehen:** Wer in der Skizze eine einzelne Seite, Ecke oder Rundung zieht, ändert dort die Größe, der Rest bleibt stehen. Sind alle Seiten gewählt, wandert die ganze Form. Mit „Bemaßen“ gesetzte Maße gelten weiter.
+- **Gerüst aus Kanten:** macht aus jeder Kante eines Körpers einen runden Stab, auf Wunsch aus allen Kanten des Netzes. Auch über MCP.
+- **Körper verformen:** biegen, verdrehen, verjüngen und strecken entlang einer Richtung, auf Wunsch nur in einem Bereich, mit Griff in der Ansicht. Auch über MCP.
+- **Zeichnungen mit einem Klick ausmalen und umranden:** Das Füllwerkzeug schließt Lücken in den Linien, zieht die Farbe auf Wunsch ein Stück unter die Linien und kann einen Rand zeichnen.
+
+### Geändert
+- **Farbige Kästchen in den Einstellungen:** Eingeschaltetes ist in der Akzentfarbe gefüllt.
+
+### Behoben
+- In der perspektivischen Ansicht ließen sich lange Kanten in ihrer Mitte oft nicht anklicken, stattdessen wurde die Fläche gewählt.
+
 ## [0.3.6] – 2026-12-29
 
 ### Neu

@@ -16,6 +16,7 @@ use pixelflop_cad::make::{Prim, Wire};
 use pixelflop_cad::math::*;
 use pixelflop_cad::model::{Blob, Extent, HoleKind, Items, Keep, Kind, Model, Pins, PlaneDef, PointDef, Spots, State, Thin};
 use pixelflop_cad::parts::{METRIC, PinKind, Pose, Stock, metric};
+use pixelflop_cad::warp::Warp;
 use pixelflop_cad::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef, PointRef};
 use pixelflop_cad::region::RegionRef;
 use pixelflop_cad::solid::{Op, Surf};
@@ -74,6 +75,8 @@ pub struct Form {
     pub old: Model,
     pub stale: bool,
     pub focus: bool,
+    /// Zuletzt angeklickte Stelle; dort steht das Maß noch einmal in der Ansicht.
+    pub spot: Option<V3>,
     /// Griff, der gerade gezogen wird: Nummer, Wert am Anfang und Stelle auf seiner Achse.
     pub grab: Option<(usize, f64, f64)>,
     /// Ring, der gerade gezogen wird.
@@ -87,7 +90,55 @@ pub struct Form {
 }
 impl Form {
     pub fn new(id: u32, fresh: bool, kind: Kind, part: Part, auto: bool, old: Model) -> Self {
-        Self { id, fresh, kind, part, auto, old, stale: true, focus: true, grab: None, turn: None, poses: vec![], cells: vec![], free: super::free::Edit::default() }
+        Self { id, fresh, kind, part, auto, old, stale: true, focus: true, spot: None, grab: None, turn: None, poses: vec![], cells: vec![], free: super::free::Edit::default() }
+    }
+}
+
+/// Das Hauptmaß eines Schritts, der mehrere Stellen sammelt. Es steht auch neben der zuletzt gewählten Stelle.
+fn main_size(k: &mut Kind) -> Option<(&'static str, &mut Num, &'static str)> {
+    let (off, width) = (t("Abstand", "Offset"), t("Breite", "Width"));
+    Some(match k {
+        Kind::Fillet { r, .. } => (t("Radius", "Radius"), r, "mm"),
+        Kind::Chamfer { a, .. } => (width, a, "mm"),
+        Kind::Corner { a, .. } => (off, a, "mm"),
+        Kind::Shell { t: w, .. } => (t("Wandstärke", "Wall thickness"), w, "mm"),
+        Kind::PushPull { d, .. } | Kind::SkinCopy { d, .. } => (off, d, "mm"),
+        Kind::Draft { angle, .. } => (t("Winkel", "Angle"), angle, "°"),
+        Kind::Dome { h, .. } => (t("Höhe", "Height"), h, "mm"),
+        Kind::Hole { d, .. } | Kind::Boss { d, .. } => (t("Durchmesser", "Diameter"), d, "mm"),
+        Kind::Thread { pitch, .. } => (t("Steigung", "Pitch"), pitch, "mm"),
+        Kind::Flange { len, .. } | Kind::Extend { d: len, .. } | Kind::Extrude { extent: Extent::Dist(len), .. } => (t("Länge", "Length"), len, "mm"),
+        _ => return None,
+    })
+}
+/// Eingabefeld neben der zuletzt gewählten Kante, Fläche oder Stelle.
+pub fn spot_ui(f: &mut Form, base: &State, eye: &super::view::Eye, vars: &Vars, ctx: &Context) {
+    let Some(q) = f.spot.and_then(|s| eye.to(s)).filter(|q| eye.r.shrink(8.0).contains(*q)) else { return };
+    let n = held(&f.kind, Part::Main, base).len();
+    let Some((name, num, unit)) = main_size(&mut f.kind).filter(|_| n > 0) else { return };
+    let k = tk();
+    // Am rechten Rand liegt das Fenster des Schritts, dort weicht das Feld nach links aus.
+    let at = if q.x > eye.r.max.x - 480.0 { q + vec2(-196.0, -52.0) } else { q + vec2(26.0, -52.0) }.clamp(eye.r.min + vec2(6.0, 6.0), eye.r.max - vec2(190.0, 40.0));
+    let mut changed = false;
+    Area::new(Id::unique("cad-spot")).order(Order::Middle).fixed_pos(at).show(ctx, |ui| {
+        eframe::egui::Frame::new().fill(k.panel2).stroke(Stroke::new(1.0, k.accent)).corner_radius(k.rad(0.8)).inner_margin(Margin::symmetric(7, 4)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // Mehrere Stellen teilen sich das Maß, das steht dabei.
+                let title = if n > 1 { format!("{n} × {name}") } else { name.to_string() };
+                ui.label(RichText::new(title).size(12.0).color(k.muted));
+                let x = ui.add(TextEdit::singleline(&mut num.0).desired_width(52.0).margin(Margin::symmetric(5, 3)));
+                x.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, t("Maß in der Ansicht", "Size in the view")));
+                if x.gained_focus() {
+                    mark_all(ui, &x, &num.0);
+                }
+                changed = x.changed() && num.get(vars).is_ok();
+                ui.label(RichText::new(unit).size(12.0).color(k.muted));
+            });
+        });
+    });
+    if changed {
+        f.stale = true;
     }
 }
 
@@ -118,7 +169,7 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
         Kind::Wall { .. } => vec![(Part::Main, t("Linien", "Lines"), Want::Path)],
         Kind::Part { .. } | Kind::Boss { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Rib { .. } => vec![(Part::Main, t("Linien", "Lines"), Want::Path), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
-        Kind::Thread { .. } => vec![(Part::Main, t("Runde Fläche", "Round face"), Want::Round)],
+        Kind::Thread { .. } => vec![(Part::Main, t("Runde Flächen", "Round faces"), Want::Round)],
         Kind::Snap { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot), (Part::Into, t("Gegenstück", "Counterpart"), Want::Body), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Grid { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Emboss { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::To, t("Fläche", "Face"), Want::Face)],
@@ -137,9 +188,10 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
         Kind::PushPull { .. } => vec![(Part::Main, t("Flächen", "Faces"), Want::Face)],
         Kind::Combine { .. } => vec![(Part::Main, t("Zielkörper", "Target body"), Want::Body), (Part::Targets, t("Werkzeugkörper", "Tool bodies"), Want::Body)],
         Kind::Split { .. } => vec![(Part::Main, bodies, Want::Body), (Part::Plane, t("Trennebene", "Cutting plane"), Want::Plane)],
+        Kind::Warp { .. } => vec![(Part::Main, bodies, Want::Body), (Part::Axis, t("Richtung", "Direction"), Want::Axis)],
         Kind::Move { .. } => vec![(Part::Main, bodies, Want::Body), (Part::Axis, t("Drehachse", "Rotation axis"), Want::Axis)],
         Kind::LayFlat { .. } => vec![(Part::Main, t("Fläche nach unten", "Face to put down"), Want::Flat)],
-        Kind::Scale { .. } | Kind::Remove { .. } | Kind::Cells { .. } | Kind::Hull { .. } | Kind::MeshFix { .. } => vec![(Part::Main, bodies, Want::Body)],
+        Kind::Scale { .. } | Kind::Remove { .. } | Kind::Cells { .. } | Kind::Hull { .. } | Kind::Struts { .. } | Kind::MeshFix { .. } => vec![(Part::Main, bodies, Want::Body)],
         Kind::Mirror { .. } => vec![(Part::Main, t("Körper oder Schritte", "Bodies or steps"), Want::Item), (Part::Plane, t("Spiegelebene", "Mirror plane"), Want::Plane)],
         Kind::PatternRect { b, .. } => {
             let mut v = vec![(Part::Main, t("Körper oder Schritte", "Bodies or steps"), Want::Item), (Part::Axis, t("Richtung", "Direction"), Want::Axis)];
@@ -287,7 +339,7 @@ fn bodies_of(k: &mut Kind, p: Part) -> Option<&mut Vec<BodyId>> {
         (Kind::Combine { tools, .. }, Part::Targets) => Some(tools),
         (Kind::Extrude { targets, .. } | Kind::Sheet { targets, .. } | Kind::Revolve { targets, .. } | Kind::Sweep { targets, .. } | Kind::Loft { targets, .. } | Kind::Primitive { targets, .. } | Kind::Coil { targets, .. } | Kind::Rib { targets, .. } | Kind::Part { targets, .. } | Kind::Boss { targets, .. } | Kind::Snap { targets, .. } | Kind::Grid { targets, .. } | Kind::Gear { targets, .. } | Kind::Pulley { targets, .. } | Kind::Splined { targets, .. } | Kind::Brick { targets, .. } | Kind::Thicken { targets, .. } | Kind::Cage { targets, .. }, Part::Targets) => Some(targets),
         (Kind::Snap { into, .. }, Part::Into) => Some(into),
-        (Kind::Split { bodies, .. } | Kind::Move { bodies, .. } | Kind::Scale { bodies, .. } | Kind::Remove { bodies } | Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::MeshFix { bodies, .. } | Kind::Stitch { bodies, .. } | Kind::Thicken { bodies, .. } | Kind::Trim { bodies, .. }, Part::Main) => Some(bodies),
+        (Kind::Split { bodies, .. } | Kind::Move { bodies, .. } | Kind::Scale { bodies, .. } | Kind::Warp { bodies, .. } | Kind::Remove { bodies } | Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::Struts { bodies, .. } | Kind::MeshFix { bodies, .. } | Kind::Stitch { bodies, .. } | Kind::Thicken { bodies, .. } | Kind::Trim { bodies, .. }, Part::Main) => Some(bodies),
         (k, Part::Main) => items_of(k).map(|i| &mut i.bodies),
         _ => None,
     }
@@ -309,7 +361,7 @@ fn plane_of(k: &mut Kind, p: Part) -> Option<&mut PlaneRef> {
 }
 fn axis_of(k: &mut Kind, p: Part) -> Option<&mut AxisRef> {
     match (k, p) {
-        (Kind::Fold { line: axis, .. } | Kind::Revolve { axis, .. } | Kind::SkinTurn { axis, .. } | Kind::Move { axis, .. } | Kind::PatternCirc { axis, .. } | Kind::PatternRect { a: axis, .. } | Kind::Axis { def: axis } | Kind::Point { def: PointDef::Meet(axis, _) } | Kind::Plane { def: PlaneDef::Angle(_, axis, _) }, Part::Axis) => Some(axis),
+        (Kind::Fold { line: axis, .. } | Kind::Revolve { axis, .. } | Kind::SkinTurn { axis, .. } | Kind::Move { axis, .. } | Kind::Warp { axis, .. } | Kind::PatternCirc { axis, .. } | Kind::PatternRect { a: axis, .. } | Kind::Axis { def: axis } | Kind::Point { def: PointDef::Meet(axis, _) } | Kind::Plane { def: PlaneDef::Angle(_, axis, _) }, Part::Axis) => Some(axis),
         (Kind::PatternRect { b: Some((axis, ..)), .. }, Part::Axis2) => Some(axis),
         _ => None,
     }
@@ -447,7 +499,12 @@ fn take_up(k: &mut Kind, part: Part, p: &Pick, at: V3, st: &State) {
         }
         Pick::Face(b, f) => {
             let Some(r) = face(b, *f) else { return };
-            if let Some(x) = face_of(k, part) {
+            if let Kind::Thread { face, more, .. } = k {
+                let mut v: Vec<FaceRef> = std::iter::once(*face).filter(set).chain(std::mem::take(more)).collect();
+                flip(&mut v, r, |x| is(x, b, *f));
+                *face = if v.is_empty() { nowhere() } else { v.remove(0) };
+                *more = v;
+            } else if let Some(x) = face_of(k, part) {
                 *x = r;
                 if let Kind::LayFlat { down, .. } = k {
                     *down = None;
@@ -539,6 +596,9 @@ pub fn clear(k: &mut Kind, part: Part) {
     if let Some(f) = face_of(k, part) {
         *f = nowhere();
     }
+    if let Kind::Thread { more, .. } = k {
+        more.clear();
+    }
     if let Some((s, c)) = lines_of(k, part) {
         (*s, *c) = (0, vec![]);
     }
@@ -585,6 +645,9 @@ pub fn held(k: &Kind, part: Part, st: &State) -> Vec<Pick> {
     let run = |s: &u32, c: &[u32]| if c.is_empty() { st.sketches.get(s).map(|_| Pick::Sketch(*s)).into_iter().collect() } else { c.iter().map(|c| Pick::Curve(*s, *c)).collect::<Vec<_>>() };
     if let (Kind::LayFlat { face, down: Some(_) }, Part::Main) = (&k, part) {
         return vec![Pick::Body(face.body)];
+    }
+    if let Kind::Thread { face: f, more, .. } = &k {
+        return std::iter::once(f).chain(more).filter_map(face).collect();
     }
     if let Some(f) = face_of(&mut k, part) {
         return face(f).into_iter().collect();
@@ -682,7 +745,7 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
         CadCmd::Tube => prim(Prim::Tube, size("30", "24", "40")),
         CadCmd::Coil => Kind::Coil { on: PlaneRef::Xy, at: z(), d: n("20"), pitch: n("6"), turns: n("6"), size: n("2.5"), wire: Wire::default(), op: Op::New, targets: vec![] },
         CadCmd::Hole => Kind::Hole { spots: on_face(), d: n("5"), depth: None, flat: false, kind: HoleKind::Simple, thread: None, play: n("0"), flip: false, targets: vec![] },
-        CadCmd::Thread => Kind::Thread { face: nowhere(), pitch: n("1.5"), left: false, play: n("0") },
+        CadCmd::Thread => Kind::Thread { face: nowhere(), more: vec![], pitch: n("1.5"), left: false, play: n("0") },
         CadCmd::Fillet => Kind::Fillet { edges: vec![], r: n("2"), r2: None },
         CadCmd::DeleteFace => Kind::DeleteFace { faces: vec![] },
         CadCmd::SplitFace => Kind::SplitFace { faces: vec![], by: PlaneRef::Xz, sketch: None },
@@ -690,6 +753,7 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
         CadCmd::Dome => Kind::Dome { faces: vec![], h: n("5") },
         CadCmd::Emboss => Kind::Emboss { sketch: last, profiles: vec![], face: nowhere(), h: n("1") },
         CadCmd::Corner => Kind::Corner { at: vec![], a: n("5") },
+        CadCmd::Struts => Kind::Struts { bodies: only(), d: n("2"), mesh: false, keep: false },
         CadCmd::Cells => Kind::Cells { bodies: vec![], at: vec![], join: false, keep: false },
         CadCmd::Hull => Kind::Hull { bodies: vec![], shape: Wrap::default(), gap: n("0"), keep: true },
         CadCmd::MeshFix => Kind::MeshFix { bodies: only(), crumbs: n("1"), tol: n("0.05"), smooth: n("0") },
@@ -742,6 +806,7 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
         CadCmd::Split => Kind::Split { bodies: only(), by: PlaneRef::Xz, pins: None },
         CadCmd::Move => Kind::Move { bodies: only(), shift: z(), axis: AxisRef::Z, angle: n("0"), spin: z(), copy: false },
         CadCmd::LayFlat => Kind::LayFlat { face: nowhere(), down: None },
+        CadCmd::Warp => Kind::Warp { bodies: only(), how: Warp::Bend, axis: AxisRef::Z, v: n("45"), turn: n("0"), from: n("0"), to: n("100"), slim: false },
         CadCmd::Scale => Kind::Scale { bodies: only(), k: size("1.5", "1.5", "1.5") },
         CadCmd::Mirror => Kind::Mirror { items: items(), plane: PlaneRef::Yz, join: true },
         CadCmd::PatRect => Kind::PatternRect { items: items(), a: AxisRef::X, n: n("3"), gap: n("30"), b: None },
@@ -833,6 +898,18 @@ pub fn handles(k: &Kind, st: &State, v: &Vars) -> Vec<Handle> {
                 })
                 .collect()
         }
+        Kind::Warp { bodies, how, axis, v, turn, from, to, .. } => {
+            let l = st.bodies.iter().filter(|x| bodies.contains(&x.id)).map(|x| &*x.solid);
+            let Ok(z) = st.axis(axis).and_then(|a| pixelflop_cad::model::zone(l, a.1, [get(v), get(turn), get(from), get(to)], false)) else { return vec![] };
+            let end = mad(z.o, z.a, z.to);
+            let v = get(v);
+            // Beim Strecken geht der Pfeil in Richtung der Achse, sonst quer dazu; ein Millimeter ist ein Grad oder ein Prozent.
+            vec![match how {
+                Warp::Stretch => Handle { o: end, dir: z.a, v },
+                Warp::Taper => Handle { o: mad(end, z.d, -100.0 + z.r()), dir: z.d, v },
+                _ => Handle { o: end, dir: if *how == Warp::Bend { z.d } else { cross(z.a, z.d) }, v },
+            }]
+        }
         Kind::Plane { def: PlaneDef::Offset(p, d) } => st.plane(p).map(|f| Handle { o: f.o, dir: f.n(), v: get(d) }).into_iter().collect(),
         _ => vec![],
     }
@@ -871,6 +948,7 @@ pub fn pull(k: &mut Kind, i: usize, v: f64) {
             _ => at[2] = v.into(),
         },
         Kind::Move { shift, .. } => shift[i] = v.into(),
+        Kind::Warp { v: x, how, .. } => *x = if *how == Warp::Taper { v.max(1.0) } else { v }.into(),
         _ => {}
     }
 }
@@ -882,6 +960,16 @@ pub fn coarse(d: f64) -> f64 {
 
 /// Zahlenfeld, das auch Formeln annimmt. Gibt an, ob sich etwas geändert hat.
 pub fn num_field(ui: &mut Ui, name: &str, n: &mut Num, vars: &Vars, unit: &str, focus: &mut bool) -> bool {
+    num_edit(ui, name, n, vars, unit, std::mem::take(focus)).changed()
+}
+/// Markiert den ganzen Inhalt eines Textfelds, damit die erste Ziffer ihn ersetzt.
+pub fn mark_all(ui: &Ui, x: &Response, text: &str) {
+    let mut st = text_edit::TextEditState::load(ui.ctx(), x.id).unwrap_or_default();
+    st.cursor.set_char_range(Some(text::CCursorRange::two(text::CCursor::new(0), text::CCursor::new(text.chars().count()))));
+    st.store(ui.ctx(), x.id);
+}
+/// Dasselbe Feld mit seiner Antwort. Ein leeres Feld ist kein Fehler, solange darin getippt wird.
+pub fn num_edit(ui: &mut Ui, name: &str, n: &mut Num, vars: &Vars, unit: &str, focus: bool) -> Response {
     let k = tk();
     ui.horizontal(|ui| {
         let (r, x) = ui.allocate_exact_size(vec2(112.0, 24.0), Sense::hover());
@@ -894,22 +982,22 @@ pub fn num_field(ui: &mut Ui, name: &str, n: &mut Num, vars: &Vars, unit: &str, 
         }
         let o = e.show(ui);
         o.response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, name));
-        if std::mem::take(focus) {
-            let mut st = o.state;
-            st.cursor.set_char_range(Some(text::CCursorRange::two(text::CCursor::new(0), text::CCursor::new(n.0.chars().count()))));
-            st.store(ui.ctx(), o.response.id);
+        if focus {
+            mark_all(ui, &o.response, &n.0);
             o.response.request_focus();
         }
+        let blank = n.0.trim().is_empty();
         let shown = match (&val, n.plain()) {
+            _ if blank => unit.into(),
             (Ok(v), None) => format!("= {} {unit}", show((v * 1000.0).round() / 1000.0)),
             (Err(_), _) => "?".into(),
             _ => unit.into(),
         };
-        ui.label(RichText::new(shown).size(11.5).color(if val.is_err() { k.danger } else { k.muted }));
-        if let Err(e) = &val {
+        ui.label(RichText::new(shown).size(11.5).color(if val.is_err() && !blank { k.danger } else { k.muted }));
+        if let (Err(e), false) = (&val, blank) {
             o.response.response.clone().on_hover_text(crate::lang::msg(e.message(de())));
         }
-        o.response.changed()
+        o.response.response
     })
     .inner
 }
@@ -1040,6 +1128,12 @@ impl App {
                     f.part = part;
                 }
             });
+        }
+        // Wo mehrere Stellen passen, soll man das auch wissen, bevor das Maß feststeht.
+        let many = held(&f.kind, Part::Main, &base).len();
+        if f.part == Part::Main && many > 0 && main_size(&mut f.kind).is_some() {
+            let text = if many == 1 { t("Weitere Stellen anklicken oder gleich das Maß tippen. Ein zweiter Klick nimmt eine Stelle wieder heraus.", "Click more places or type the size right away. A second click removes a place again.").to_string() } else { t("Ein Maß für alle {}. Auch später ändern sie sich gemeinsam.", "One size for all {}. They also change together later.").replace("{}", &many.to_string()) };
+            hint(ui, &text);
         }
         ui.add_space(4.0);
         kind_ui(ui, f, &vars, &base, weld);
@@ -1191,6 +1285,9 @@ pub fn take(f: &mut Form, p: &Pick, at: V3, st: &State) -> bool {
         }
     }
     f.stale = true;
+    // Nach jedem Klick steht das Maß bereit: Weitere Stellen anklicken oder gleich tippen.
+    f.focus = true;
+    f.spot = Some(at);
     true
 }
 /// Verknüpfung nach Lage: auf einer Fläche nach außen anfügen, nach innen ausschneiden.
@@ -1467,7 +1564,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
                 num_field(ui, t("Spiel für Druck", "Print clearance"), &mut p.play, v, mm, &mut false);
             }
         }
-        Kind::Thread { face, pitch, left, play } => {
+        Kind::Thread { face, pitch, left, play, .. } => {
             let dia = set(face).then(|| st.face(face).ok()).flatten().and_then(|(b, f)| if let Surf::Cylinder { r, .. } = st.bodies[b].solid.faces[f as usize].surf { Some(r * 2.0) } else { None });
             if let Some((_, p)) = threads_ui(ui, dia) {
                 *pitch = p.into();
@@ -1768,6 +1865,11 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             }
             ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
         }
+        Kind::Struts { d, mesh, keep, .. } => {
+            num_field(ui, t("Durchmesser", "Diameter"), d, v, mm, fo);
+            ui.checkbox(mesh, t("Alle Kanten des Netzes", "All edges of the mesh")).on_hover_text(t("Für runde und freie Formen ohne scharfe Kanten. Je einfacher das Netz, desto klarer das Gerüst.", "For round and free shapes without sharp edges. The simpler the mesh, the clearer the frame."));
+            ui.checkbox(keep, t("Ausgangskörper behalten", "Keep original bodies"));
+        }
         Kind::Cells { bodies, at, join, keep } => {
             ui.checkbox(join, t("Zu einem Körper verbinden", "Join into one body"));
             ui.checkbox(keep, t("Ausgangskörper behalten", "Keep original bodies"));
@@ -1883,6 +1985,34 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             section(ui, t("Um die Drehachse drehen", "Rotate about the axis"));
             num_field(ui, t("Drehwinkel", "Rotation angle"), angle, v, "°", &mut false);
             ui.checkbox(copy, t("Kopie erstellen", "Create a copy"));
+        }
+        Kind::Warp { how, v: amount, turn, from, to, slim, .. } => {
+            let old = *how;
+            choice(ui, "warp", how, &[(Warp::Bend, t("Biegen", "Bend")), (Warp::Twist, t("Verdrehen", "Twist")), (Warp::Taper, t("Verjüngen", "Taper")), (Warp::Stretch, t("Strecken", "Stretch"))], 200.0);
+            if *how != old {
+                *amount = Num::from(match how {
+                    Warp::Bend => 45.0,
+                    Warp::Twist => 90.0,
+                    Warp::Taper => 50.0,
+                    Warp::Stretch => 10.0,
+                });
+            }
+            match how {
+                Warp::Bend => {
+                    num_field(ui, t("Winkel", "Angle"), amount, v, "°", fo);
+                    num_field(ui, t("Seite", "Side"), turn, v, "°", &mut false);
+                }
+                Warp::Twist => _ = num_field(ui, t("Winkel", "Angle"), amount, v, "°", fo),
+                Warp::Taper => _ = num_field(ui, t("Größe am Ende", "Size at the end"), amount, v, "%", fo),
+                Warp::Stretch => {
+                    num_field(ui, t("Verlängern um", "Lengthen by"), amount, v, mm, fo);
+                    ui.checkbox(slim, t("In der Mitte schlanker", "Slimmer in the middle"));
+                }
+            }
+            section(ui, t("Bereich", "Range"));
+            num_field(ui, t("Von", "From"), from, v, "%", &mut false);
+            num_field(ui, t("Bis", "To"), to, v, "%", &mut false);
+            hint(ui, t("Gemessen entlang der Richtung. Außerhalb des Bereichs bleibt der Körper, wie er ist.", "Measured along the direction. Outside this range the body stays as it is."));
         }
         Kind::Scale { k, .. } => {
             let mut same = k[0] == k[1] && k[1] == k[2];
