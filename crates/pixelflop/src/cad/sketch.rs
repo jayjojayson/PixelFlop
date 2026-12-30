@@ -1358,13 +1358,13 @@ impl App {
         // Der Klick, der das Rechtsklick-Menü schließt, soll nichts zeichnen.
         let quiet = std::mem::take(&mut s.menu);
         // Über einem Eingabefeld bleibt die Form stehen, ein Klick wählt das Feld.
-        let field = mouse.filter(|_| live && s.drag.is_none()).and_then(|m| s.box_at(m));
+        let field = mouse.filter(|_| live && s.drag.is_none()).and_then(|m| s.box_at(m, eye));
         // Während eine Form entsteht, gehört der Klick der Form.
         let size = mouse.filter(|_| live && label.is_none() && s.drag.is_none() && (select || s.needs() > 0 && s.pts.is_empty())).and_then(|m| s.size_at(m));
 
         // Ziehen
         if resp.drag_started_by(PointerButton::Primary) && live && size.is_none() && !quiet {
-            if let Some(from) = ui.input(|i| i.pointer.press_origin()).filter(|p| !cube.contains(*p) && s.box_at(*p).is_none()) {
+            if let Some(from) = ui.input(|i| i.pointer.press_origin()).filter(|p| !cube.contains(*p) && s.box_at(*p, eye).is_none()) {
                 let at = eye.on(from, &s.frame).unwrap_or_default();
                 let rim = s.collects() && s.on_rim(eye, from);
                 // Die nächste Form beginnt, also ist die vorige fertig.

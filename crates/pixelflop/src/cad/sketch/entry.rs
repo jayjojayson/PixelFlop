@@ -35,8 +35,18 @@ impl SketchEdit {
         !self.pts.is_empty() || (self.corners() && !self.sel.is_empty())
     }
     /// Feld unter dem Zeiger. Felder, die dem Zeiger folgen, zählen erst, wenn die Form steht.
-    pub(super) fn box_at(&self, m: Pos2) -> Option<usize> {
-        self.boxes.iter().position(|b| (b.1 || self.pin || self.collects()) && b.0.contains(m))
+    pub(super) fn box_at(&self, m: Pos2, eye: &Eye) -> Option<usize> {
+        // Ein einziges Feld ist schon aktiv, der Klick setzt dann die nächste Mitte darunter.
+        if self.collects() && self.boxes.len() == 1 {
+            return None;
+        }
+        let i = self.boxes.iter().position(|b| (b.1 || self.pin || self.collects()) && b.0.contains(m))?;
+        // Bei kurzen Linien und kleinen Formen läge das Feld immer unter dem Zeiger: Der Klick gehört dann der Form.
+        let near = !self.pts.is_empty() && !self.pin && !self.collects() && {
+            let spot = eye.on(m, &self.frame).and_then(|q| self.field_spot(i, q, eye));
+            spot.is_some_and(|s| Rect::from_center_size(s, self.boxes[i].0.size()).expand(8.0).contains(m))
+        };
+        (!near).then_some(i)
     }
     /// Fensterpunkt eines Eingabefelds, für Tests.
     pub fn box_spot(&self, i: usize) -> Option<Pos2> {

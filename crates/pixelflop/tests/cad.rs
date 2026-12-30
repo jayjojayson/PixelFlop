@@ -18,6 +18,10 @@ use std::sync::Once;
 type H = Harness<'static, App>;
 
 fn app(theme: Theme) -> H {
+    app_with(theme, 1.0)
+}
+/// Mit größerer Schrift, so breit wie auf anderen Systemen.
+fn app_with(theme: Theme, font_size: f32) -> H {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let d = std::env::temp_dir().join(format!("pixelflop-cad-{}", std::process::id()));
@@ -26,6 +30,8 @@ fn app(theme: Theme) -> H {
     });
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_eframe(move |cc| {
         let set = Settings { theme, lang: Some(pixelflop::lang::Lang::De), check_updates: false, monitor: "-".into(), ..Default::default() };
+        let mut set = set;
+        set.look.font_size = font_size;
         let mut a = App::new(&cc.egui_ctx, set);
         a.use_gpu(cc.wgpu_render_state.as_ref());
         a
@@ -3486,4 +3492,30 @@ fn edges_become_a_frame() {
     key(&mut h, Key::Enter);
     calm(&mut h);
     assert!(volume(&h) > 1.0 && volume(&h) < v * 0.8);
+}
+
+#[test]
+fn fields_never_swallow_the_next_point() {
+    for size in [1.0, 1.4] {
+        let mut h = app_with(Theme::Dark, size);
+        h.get_by_label("Neues 3D-Modell").click();
+        calm(&mut h);
+        start_sketch(&mut h);
+        // Kurze Linien in alle Richtungen
+        let mut n = 0;
+        for l in [4.0, 7.0, 10.0, 13.0, 16.0, 20.0] {
+            for w in 0..8 {
+                let (y, x) = (f64::from(w) * 45.0 + 10.0).to_radians().sin_cos();
+                tool(&mut h, CadCmd::DrawLine, &[[-3.0, 2.0], [-3.0 + l * x, 2.0 + l * y]]);
+                key(&mut h, Key::Escape);
+                n += 1;
+                assert_eq!(sketch(&h).sk.curves.len(), n, "Schrift {size}, Länge {l}, Richtung {w}");
+                h.run_steps(30);
+            }
+        }
+        // Dicht liegende Mitten, auch unter dem Eingabefeld
+        let pts: Vec<[f64; 2]> = (0..12).map(|i| [f64::from(i % 4) * 5.0 + 20.0, f64::from(i / 4) * 5.0 - 15.0]).collect();
+        tool(&mut h, CadCmd::DrawCircle, &pts);
+        assert_eq!(sketch(&h).centers(), 12);
+    }
 }
