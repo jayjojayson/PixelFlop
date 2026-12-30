@@ -605,18 +605,18 @@ impl App {
         percent(ui, t("Helligkeit", "Brightness"), &mut s.bright, 300.0);
         let set = s.scene.place.is_some() && !s.transparent;
         if !set {
-            ui.checkbox(&mut s.floor, t("Boden mit Schatten", "Floor with shadows"));
+            crate::widgets::tick(ui, &mut s.floor, t("Boden mit Schatten", "Floor with shadows"));
         }
         if s.floor && !set {
             percent(ui, t("Spiegelung im Boden", "Floor reflection"), &mut s.mirror, 100.0);
         }
-        ui.checkbox(&mut s.transparent, t("Hintergrund durchsichtig", "Transparent background"));
+        crate::widgets::tick(ui, &mut s.transparent, t("Hintergrund durchsichtig", "Transparent background"));
         if !s.transparent && s.scene.on() {
             hint(ui, t("Den Hintergrund wählst du unter „Umgebung“.", "Choose the background under “Environment”."));
         } else if !s.transparent {
             let mut own = s.back.is_some();
             ui.horizontal(|ui| {
-                if ui.checkbox(&mut own, t("Eigene Farbe", "Custom color")).changed() {
+                if crate::widgets::tick(ui, &mut own, t("Eigene Farbe", "Custom color")).changed() {
                     s.back = own.then_some([238, 240, 244]);
                 }
                 if let Some(c) = &mut s.back {
@@ -668,7 +668,7 @@ impl App {
             hint(ui, t("Bei 0 % ist alles scharf.", "At 0% everything is sharp."));
         }
         ui.add_space(6.0);
-        if ui.button(t("Als Kamera merken", "Save as Camera")).clicked() {
+        if crate::widgets::primary(ui, t("Als Kamera merken", "Save as Camera")).clicked() {
             if let Some(cam) = self.render_cam(r) {
                 self.keep_cam(r, cam);
             }
@@ -768,7 +768,7 @@ impl App {
         }
         if own && !s.scene.on() {
             let mut see = s.back.is_none();
-            if ui.checkbox(&mut see, t("Hinter dem Modell zeigen", "Show behind the model")).changed() {
+            if crate::widgets::tick(ui, &mut see, t("Hinter dem Modell zeigen", "Show behind the model")).changed() {
                 s.back = (!see).then_some([238, 240, 244]);
             }
         }
@@ -785,16 +785,16 @@ impl App {
         if a.way != Ride::Study {
             field(ui, t("Dauer", "Duration"), |ui| _ = ui.add_sized(vec2(110.0, 24.0), DragValue::new(&mut a.secs).range(0.5..=120.0).speed(0.05).max_decimals(1).suffix(" s")));
             if study {
-                ui.checkbox(&mut a.moves, t("Bewegungsstudie dabei abspielen", "Play the motion study as well"));
+                crate::widgets::tick(ui, &mut a.moves, t("Bewegungsstudie dabei abspielen", "Play the motion study as well"));
             }
         }
         match a.way {
             Ride::Turn => {
-                ui.checkbox(&mut a.left, t("Andersherum drehen", "Turn the other way"));
+                crate::widgets::tick(ui, &mut a.left, t("Andersherum drehen", "Turn the other way"));
                 hint(ui, t("Das Objekt dreht sich wie auf einem Drehteller. Kamera, Hintergrund und Licht stehen still.", "The object turns as if on a turntable. Camera, background and light stand still."));
             }
             Ride::Orbit => {
-                ui.checkbox(&mut a.left, t("Andersherum kreisen", "Circle the other way"));
+                crate::widgets::tick(ui, &mut a.left, t("Andersherum kreisen", "Circle the other way"));
                 let photo = a.lit && r.shot.scene.photo.is_some();
                 hint(ui, if photo { t("Ein eigenes Foto hat nur eine Blickrichtung und bleibt hinter dem Objekt stehen. Für eine Runde passt ein Untergrund wie Tisch oder Beton.", "Your own photo has only one viewing direction and stays behind the object. For a full circle, choose a ground such as table or concrete.") } else { t("Das Objekt steht fest, die Kamera fährt einmal darum herum. Der Hintergrund zieht dabei vorbei.", "The object stays in place while the camera travels around it once. The background moves past.") });
             }
@@ -821,7 +821,7 @@ impl App {
         for (i, v) in views.iter().enumerate() {
             ui.horizontal(|ui| {
                 let mut on = !r.film.skip.contains(&i);
-                if ui.checkbox(&mut on, "").on_hover_text(t("Bei der Fahrt anfahren", "Include in the flight")).changed() {
+                if crate::widgets::tick(ui, &mut on, "").on_hover_text(t("Bei der Fahrt anfahren", "Include in the flight")).changed() {
                     r.film.skip.retain(|x| *x != i);
                     if !on {
                         r.film.skip.push(i);
@@ -882,7 +882,7 @@ impl App {
             }
         });
         if !few {
-            ui.checkbox(&mut r.film.round, t("Am Ende zurück zum Anfang", "Return to the start at the end"));
+            crate::widgets::tick(ui, &mut r.film.round, t("Am Ende zurück zum Anfang", "Return to the start at the end"));
             if r.still && ui.button(t("Fahrt ansehen", "View Flight")).clicked() {
                 r.still = false;
             }
@@ -1001,7 +1001,7 @@ fn page_light(ui: &mut Ui, r: &mut RenderAsk) {
     let mut drop = false;
     if let Some(l) = s.lamps.get_mut(r.lamp) {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut l.on, t("Eingeschaltet", "Switched on"));
+            crate::widgets::tick(ui, &mut l.on, t("Eingeschaltet", "Switched on"));
             color3_button(ui, &mut l.color, t("Lichtfarbe", "Light color"));
             drop = icon_button(ui, Icon::Trash, 22.0, false, t("Leuchte löschen", "Delete light")).clicked();
         });

@@ -237,7 +237,7 @@ impl App {
             pct(ui, t("Größen-Jitter", "Size Jitter"), &mut b.size_jitter, 100.0);
             pct(ui, t("Winkel-Jitter", "Angle Jitter"), &mut b.angle_jitter, 100.0);
             slider(ui, t("Streuung", "Scatter"), &mut b.scatter, 0.0..=10.0, "");
-            ui.checkbox(&mut b.follow, t("Winkel folgt dem Strich", "Angle follows the stroke"));
+            tick(ui, &mut b.follow, t("Winkel folgt dem Strich", "Angle follows the stroke"));
         });
         fold(ui, t("Struktur", "Texture"), b.grain.is_some() || b.texture > 0.0, &mut |ui| {
             let mut list = pixelflop_core::tile::grains(de());
@@ -253,7 +253,7 @@ impl App {
         });
         fold(ui, t("Dualer Pinsel", "Dual Brush"), b.dual.is_some(), &mut |ui| {
             let mut on = b.dual.is_some();
-            if ui.checkbox(&mut on, t("Zweite Spitze begrenzt die erste", "A second tip masks the first")).changed() {
+            if tick(ui, &mut on, t("Zweite Spitze begrenzt die erste", "A second tip masks the first")).changed() {
                 b.dual = on.then(|| pixelflop_core::paint::Dual { size: (b.size / 4.0).max(2.0), ..Default::default() });
             }
             if let Some(u) = &mut b.dual {
@@ -274,17 +274,17 @@ impl App {
             if slider(ui, t("Reinheit", "Purity"), &mut v, -100.0..=100.0, "%").changed() {
                 b.purity = v / 100.0;
             }
-            ui.checkbox(&mut b.per_stroke, t("Einmal je Strich statt je Tupfer", "Once per stroke instead of per dab"));
+            tick(ui, &mut b.per_stroke, t("Einmal je Strich statt je Tupfer", "Once per stroke instead of per dab"));
         });
         fold(ui, t("Stift und Stabilisierung", "Pen and Stabilizer"), b.tilt + b.rope > 0.0 || b.barrel, &mut |ui| {
             pct(ui, t("Neigung formt die Spitze", "Tilt shapes the tip"), &mut b.tilt, 100.0);
-            ui.checkbox(&mut b.barrel, t("Spitze dreht sich mit dem Stift", "Tip rotates with the pen"));
+            tick(ui, &mut b.barrel, t("Spitze dreht sich mit dem Stift", "Tip rotates with the pen"));
             slider(ui, t("Schnurlänge", "Rope Length"), &mut b.rope, 0.0..=300.0, "px").on_hover_text(t("Der Pinsel läuft dem Zeiger wie an einer Schnur nach. Das hält lange Linien ruhig.", "The brush trails the pointer as if pulled by a rope. This keeps long lines steady."));
-            ui.checkbox(&mut b.catch_up, t("Am Ende bis zum Zeiger aufholen", "Catch up with the pointer at the end"));
+            tick(ui, &mut b.catch_up, t("Am Ende bis zum Zeiger aufholen", "Catch up with the pointer at the end"));
         });
-        ui.checkbox(&mut b.wet, t("Nasse Kanten", "Wet Edges"));
-        ui.checkbox(&mut b.pressure_size, t("Stiftdruck steuert die Größe", "Pen pressure controls size"));
-        ui.checkbox(&mut b.pressure_opacity, t("Stiftdruck steuert die Deckkraft", "Pen pressure controls opacity"));
+        tick(ui, &mut b.wet, t("Nasse Kanten", "Wet Edges"));
+        tick(ui, &mut b.pressure_size, t("Stiftdruck steuert die Größe", "Pen pressure controls size"));
+        tick(ui, &mut b.pressure_opacity, t("Stiftdruck steuert die Deckkraft", "Pen pressure controls opacity"));
         let b = b.clone();
         if ui.add_enabled(!self.docs.is_empty(), Button::new(t("Spitze aus Auswahl", "Tip from Selection"))).on_hover_text(t("Dunkles in der Auswahl oder im ganzen Bild wird zur Spitze", "Dark areas in the selection or image become the tip")).clicked() {
             self.define_tip();

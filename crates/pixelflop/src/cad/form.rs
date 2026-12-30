@@ -1315,7 +1315,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
     match &mut f.kind {
         Kind::Extrude { extent, start, flip, taper, thin, profiles, .. } => {
             let mut on = thin.is_some();
-            if ui.checkbox(&mut on, t("Dünne Wand entlang der Linien", "Thin wall along the lines")).changed() {
+            if crate::widgets::tick(ui, &mut on, t("Dünne Wand entlang der Linien", "Thin wall along the lines")).changed() {
                 *thin = on.then(wall);
                 profiles.clear();
                 f.part = Part::Main;
@@ -1366,16 +1366,16 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             }
             num_field(ui, t("Schräge", "Taper"), taper, v, "°", &mut false);
             num_field(ui, t("Startabstand", "Start offset"), start, v, mm, &mut false);
-            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            crate::widgets::tick(ui, flip, t("Richtung umkehren", "Reverse direction"));
         }
         Kind::Revolve { angle, middle, .. } => {
             num_field(ui, t("Winkel", "Angle"), angle, v, "°", fo);
-            ui.checkbox(middle, t("Beidseitig", "Both directions"));
+            crate::widgets::tick(ui, middle, t("Beidseitig", "Both directions"));
         }
         Kind::Sweep { twist, .. } => _ = num_field(ui, t("Verdrehung", "Twist"), twist, v, "°", fo),
         Kind::Loft { smooth, closed, .. } => {
-            ui.checkbox(smooth, t("Weich verlaufend", "Smooth"));
-            ui.checkbox(closed, t("Zum Ring schließen", "Close into a ring"));
+            crate::widgets::tick(ui, smooth, t("Weich verlaufend", "Smooth"));
+            crate::widgets::tick(ui, closed, t("Zum Ring schließen", "Close into a ring"));
         }
         Kind::Primitive { shape, at, turn, size, .. } => {
             let (w, dp, h, dia) = (t("Breite", "Width"), t("Tiefe", "Depth"), t("Höhe", "Height"), t("Durchmesser", "Diameter"));
@@ -1435,12 +1435,12 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             });
             num_field(ui, t("Durchmesser", "Diameter"), d, v, mm, fo);
             let mut through = depth.is_none();
-            if ui.checkbox(&mut through, t("Durch alles", "Through all")).changed() {
+            if crate::widgets::tick(ui, &mut through, t("Durch alles", "Through all")).changed() {
                 *depth = (!through).then(|| "10".into());
             }
             if let Some(x) = depth {
                 num_field(ui, t("Tiefe", "Depth"), x, v, mm, &mut false);
-                ui.checkbox(flat, t("Flacher Grund", "Flat bottom"));
+                crate::widgets::tick(ui, flat, t("Flacher Grund", "Flat bottom"));
             }
             let mut n = match kind {
                 HoleKind::Simple => 0,
@@ -1467,14 +1467,14 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
                 }
             }
             let mut on = thread.is_some();
-            if ui.checkbox(&mut on, t("Gewinde", "Thread")).changed() {
+            if crate::widgets::tick(ui, &mut on, t("Gewinde", "Thread")).changed() {
                 *thread = on.then(|| coarse(d.get(v).unwrap_or(5.0)).into());
             }
             if let Some(p) = thread {
                 num_field(ui, t("Steigung", "Pitch"), p, v, mm, &mut false);
             }
             num_field(ui, t("Spiel für Druck", "Print clearance"), play, v, mm, &mut false);
-            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            crate::widgets::tick(ui, flip, t("Richtung umkehren", "Reverse direction"));
             spots_ui(ui, spots);
         }
         Kind::Part { spots, kind, size, len, sunk, thread, bore, show, play, flip, lift, .. } => {
@@ -1491,21 +1491,21 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             if kind.screw() {
                 num_field(ui, t("Länge", "Length"), len, v, mm, fo);
             }
-            ui.checkbox(bore, t("Passende Bohrung", "Matching hole"));
+            crate::widgets::tick(ui, bore, t("Passende Bohrung", "Matching hole"));
             if *bore {
                 num_field(ui, t("Spiel für Druck", "Print clearance"), play, v, mm, &mut false);
             }
             if !matches!(kind, Stock::Flat | Stock::Insert) {
-                ui.checkbox(sunk, t("Bündig versenken", "Sink flush"));
+                crate::widgets::tick(ui, sunk, t("Bündig versenken", "Sink flush"));
             }
-            ui.checkbox(show, t("Teil als Körper zeigen", "Show the part as a body"));
+            crate::widgets::tick(ui, show, t("Teil als Körper zeigen", "Show the part as a body"));
             if *show && (kind.screw() || *kind == Stock::Nut) {
-                ui.checkbox(thread, t("Echtes Gewinde", "Real thread"));
+                crate::widgets::tick(ui, thread, t("Echtes Gewinde", "Real thread"));
             }
             if *show {
                 num_field(ui, t("Abstand zur Fläche", "Distance to the Face"), lift, v, mm, &mut false);
             }
-            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            crate::widgets::tick(ui, flip, t("Richtung umkehren", "Reverse direction"));
             if let Some(m) = metric(size).filter(|_| kind.screw() && *bore) {
                 hint(ui, &t("Durchgangsloch {} mm", "Clearance hole {} mm").replace("{}", &super::num(m.free)));
             }
@@ -1518,7 +1518,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             });
             num_field(ui, t("Dicke", "Thickness"), w, v, mm, fo);
             side_ui(ui, side);
-            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            crate::widgets::tick(ui, flip, t("Richtung umkehren", "Reverse direction"));
         }
         Kind::Wall { t: w, h, side, .. } => {
             num_field(ui, t("Dicke", "Thickness"), w, v, mm, fo);
@@ -1536,8 +1536,8 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             }
             if *fit == Fit::Door {
                 num_field(ui, t("Geöffnet", "Opened"), open, v, "°", &mut false);
-                ui.checkbox(left, t("Anschlag auf der anderen Seite", "Hinges on the other side"));
-                ui.checkbox(away, t("Zur anderen Seite öffnen", "Open to the other side"));
+                crate::widgets::tick(ui, left, t("Anschlag auf der anderen Seite", "Hinges on the other side"));
+                crate::widgets::tick(ui, away, t("Zur anderen Seite öffnen", "Open to the other side"));
             }
             hint(ui, t("Die Stelle bestimmt nur die Lage entlang der Wand. Die Höhe kommt aus dem Feld.", "The spot only sets the position along the wall. The height comes from the field."));
         }
@@ -1553,7 +1553,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
         }
         Kind::Split { pins, .. } => {
             let mut on = pins.is_some();
-            if ui.checkbox(&mut on, t("Mit Passstiften", "With alignment pins")).changed() {
+            if crate::widgets::tick(ui, &mut on, t("Mit Passstiften", "With alignment pins")).changed() {
                 *pins = on.then(Pins::default);
             }
             if let Some(p) = pins {
@@ -1571,12 +1571,12 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             }
             num_field(ui, t("Steigung", "Pitch"), pitch, v, mm, fo);
             num_field(ui, t("Spiel für Druck", "Print clearance"), play, v, mm, &mut false);
-            ui.checkbox(left, t("Linksgewinde", "Left-handed"));
+            crate::widgets::tick(ui, left, t("Linksgewinde", "Left-handed"));
         }
         Kind::Fillet { r, r2, .. } => {
             num_field(ui, t("Radius", "Radius"), r, v, mm, fo);
             let mut two = r2.is_some();
-            if ui.checkbox(&mut two, t("Anderer Radius am Ende", "Different radius at the end")).changed() {
+            if crate::widgets::tick(ui, &mut two, t("Anderer Radius am Ende", "Different radius at the end")).changed() {
                 *r2 = two.then(|| r.clone());
             }
             if let Some(r) = r2 {
@@ -1603,7 +1603,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
         Kind::Hull { shape, gap, keep, .. } => {
             choice(ui, "wrap", shape, &[(Wrap::Convex, t("Eng anliegend", "Tight hull")), (Wrap::Box, t("Quader", "Box")), (Wrap::Cylinder, t("Zylinder", "Cylinder"))], 200.0);
             num_field(ui, t("Zugabe", "Margin"), gap, v, mm, fo);
-            ui.checkbox(keep, t("Ausgangskörper behalten", "Keep original bodies"));
+            crate::widgets::tick(ui, keep, t("Ausgangskörper behalten", "Keep original bodies"));
         }
         Kind::Fingers { n, play, .. } => {
             num_field(ui, t("Anzahl", "Count"), n, v, "", fo);
@@ -1618,7 +1618,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
         }
         Kind::Dogbone { d, side, .. } => {
             num_field(ui, t("Fräser", "Cutter"), d, v, mm, fo);
-            ui.checkbox(side, t("Nur zu einer Seite", "To one side only"));
+            crate::widgets::tick(ui, side, t("Nur zu einer Seite", "To one side only"));
         }
         Kind::Boss { spots, d, h, hole, deep, draft, ribs, reach, flip, .. } => {
             ui.menu_button(t("Schraube", "Screw"), |ui| {
@@ -1636,7 +1636,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             num_field(ui, t("Schräge", "Taper"), draft, v, "°", &mut false);
             num_field(ui, t("Rippen", "Ribs"), ribs, v, "", &mut false);
             num_field(ui, t("Rippenbreite", "Rib reach"), reach, v, mm, &mut false);
-            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            crate::widgets::tick(ui, flip, t("Richtung umkehren", "Reverse direction"));
             spots_ui(ui, spots);
         }
         Kind::Lip { w, h, play, groove, outside, .. } => {
@@ -1647,7 +1647,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             num_field(ui, t("Breite", "Width"), w, v, mm, fo);
             num_field(ui, t("Höhe", "Height"), h, v, mm, fo);
             num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
-            ui.checkbox(outside, t("An der Außenseite", "Along the outside"));
+            crate::widgets::tick(ui, outside, t("An der Außenseite", "Along the outside"));
         }
         Kind::Snap { spots, turn, w, t: thick, len, hook, angle, flip, into, play, .. } => {
             num_field(ui, t("Länge", "Length"), len, v, mm, fo);
@@ -1659,7 +1659,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             if !into.is_empty() {
                 num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
             }
-            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            crate::widgets::tick(ui, flip, t("Richtung umkehren", "Reverse direction"));
             spots_ui(ui, spots);
         }
         Kind::Gear { at, turn, kind, m, z, width, angle, helix, double, bore, play, .. } => {
@@ -1674,7 +1674,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             }, bore, v, mm, &mut false);
             num_field(ui, t("Schrägung", "Helix angle"), helix, v, "°", &mut false);
             if helix.get(v).is_ok_and(|h| h != 0.0) {
-                ui.checkbox(double, t("Pfeilverzahnung", "Herringbone teeth"));
+                crate::widgets::tick(ui, double, t("Pfeilverzahnung", "Herringbone teeth"));
             }
             num_field(ui, t("Eingriffswinkel", "Pressure angle"), angle, v, "°", &mut false);
             num_field(ui, t("Spiel", "Clearance"), play, v, mm, &mut false);
@@ -1690,7 +1690,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
                 num_field(ui, t("Breite", "Width"), width, v, mm, &mut false);
                 num_field(ui, t("Biegeradius innen", "Inner bend radius"), r, v, mm, &mut false);
             }
-            ui.checkbox(flip, t("Material auf der anderen Seite", "Material on the other side"));
+            crate::widgets::tick(ui, flip, t("Material auf der anderen Seite", "Material on the other side"));
         }
         Kind::Flange { len, angle, r, gap, seat, relief, .. } => {
             num_field(ui, t("Länge", "Length"), len, v, mm, fo);
@@ -1705,12 +1705,12 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             num_field(ui, t("Biegewinkel", "Bend angle"), angle, v, "°", fo);
             num_field(ui, t("Biegeradius innen", "Inner bend radius"), r, v, mm, &mut false);
             num_field(ui, t("K-Faktor", "K-factor"), k, v, "", &mut false);
-            ui.checkbox(flip, t("Andere Seite biegen", "Bend the other side"));
+            crate::widgets::tick(ui, flip, t("Andere Seite biegen", "Bend the other side"));
             hint(ui, t("Ein negativer Winkel biegt nach unten.", "A negative angle bends downward."));
         }
         Kind::Unfold { k, keep, .. } => {
             num_field(ui, t("K-Faktor", "K-factor"), k, v, "", fo);
-            ui.checkbox(keep, t("Gebogenes Teil behalten", "Keep the bent part"));
+            crate::widgets::tick(ui, keep, t("Gebogenes Teil behalten", "Keep the bent part"));
             hint(ui, t("Der K-Faktor sagt, wo im Blech die Länge beim Biegen gleich bleibt: 0,33 bei engen, 0,5 bei weiten Radien.", "The K-factor tells where in the sheet the length stays the same when bending: 0.33 for tight, 0.5 for wide radii."));
         }
         Kind::Frame { profile, size, own, turn, corner, drop, edges, .. } => {
@@ -1753,7 +1753,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
                 ui.selectable_value(corner, frame::Corner::Butt, t("Stumpf gestoßen", "Butt joint"));
             });
             if !edges.is_empty() {
-                ui.checkbox(drop, t("Körper der Kanten entfernen", "Remove the body of the edges"));
+                crate::widgets::tick(ui, drop, t("Körper der Kanten entfernen", "Remove the body of the edges"));
             }
         }
         Kind::Route { sketch, d, wall, r, soft, sag, .. } => {
@@ -1783,7 +1783,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
         Kind::Weld { a, dash, .. } => {
             num_field(ui, t("Nahtdicke a", "Throat thickness a"), a, v, mm, fo);
             let mut on = dash.is_some();
-            if ui.checkbox(&mut on, t("Unterbrochene Naht", "Interrupted seam")).changed() {
+            if crate::widgets::tick(ui, &mut on, t("Unterbrochene Naht", "Interrupted seam")).changed() {
                 *dash = on.then(|| [Num::from("30"), Num::from("30")]);
             }
             if let Some([l, g]) = dash {
@@ -1841,13 +1841,13 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
         Kind::PatternPath { n, gap, align, .. } => {
             num_field(ui, t("Anzahl", "Count"), n, v, "", fo);
             let mut on = gap.is_some();
-            if ui.checkbox(&mut on, t("Fester Abstand", "Fixed spacing")).changed() {
+            if crate::widgets::tick(ui, &mut on, t("Fester Abstand", "Fixed spacing")).changed() {
                 *gap = on.then(|| "10".into());
             }
             if let Some(g) = gap {
                 num_field(ui, t("Abstand", "Offset"), g, v, mm, &mut false);
             }
-            ui.checkbox(align, t("Mit dem Weg drehen", "Turn with the path"));
+            crate::widgets::tick(ui, align, t("Mit dem Weg drehen", "Turn with the path"));
         }
         Kind::PatternPoints { .. } => hint(ui, t("Der Punkt, der dem Original am nächsten liegt, gehört ihm.", "The point closest to the original belongs to it.")),
         Kind::Grid { cell, size, wall, border, whole, depth, flip, .. } => {
@@ -1855,31 +1855,31 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             num_field(ui, t("Öffnung", "Opening"), size, v, mm, fo);
             num_field(ui, t("Steg", "Web"), wall, v, mm, fo);
             num_field(ui, t("Rand", "Rim"), border, v, mm, &mut false);
-            ui.checkbox(whole, t("Nur ganze Öffnungen", "Whole openings only"));
+            crate::widgets::tick(ui, whole, t("Nur ganze Öffnungen", "Whole openings only"));
             let mut through = depth.is_none();
-            if ui.checkbox(&mut through, t("Durch alles", "Through all")).changed() {
+            if crate::widgets::tick(ui, &mut through, t("Durch alles", "Through all")).changed() {
                 *depth = (!through).then(|| "2".into());
             }
             if let Some(x) = depth {
                 num_field(ui, t("Tiefe", "Depth"), x, v, mm, &mut false);
             }
-            ui.checkbox(flip, t("Richtung umkehren", "Reverse direction"));
+            crate::widgets::tick(ui, flip, t("Richtung umkehren", "Reverse direction"));
         }
         Kind::Struts { d, mesh, keep, .. } => {
             num_field(ui, t("Durchmesser", "Diameter"), d, v, mm, fo);
-            ui.checkbox(mesh, t("Alle Kanten des Netzes", "All edges of the mesh")).on_hover_text(t("Für runde und freie Formen ohne scharfe Kanten. Je einfacher das Netz, desto klarer das Gerüst.", "For round and free shapes without sharp edges. The simpler the mesh, the clearer the frame."));
-            ui.checkbox(keep, t("Ausgangskörper behalten", "Keep original bodies"));
+            crate::widgets::tick(ui, mesh, t("Alle Kanten des Netzes", "All edges of the mesh")).on_hover_text(t("Für runde und freie Formen ohne scharfe Kanten. Je einfacher das Netz, desto klarer das Gerüst.", "For round and free shapes without sharp edges. The simpler the mesh, the clearer the frame."));
+            crate::widgets::tick(ui, keep, t("Ausgangskörper behalten", "Keep original bodies"));
         }
         Kind::Cells { bodies, at, join, keep } => {
-            ui.checkbox(join, t("Zu einem Körper verbinden", "Join into one body"));
-            ui.checkbox(keep, t("Ausgangskörper behalten", "Keep original bodies"));
+            crate::widgets::tick(ui, join, t("Zu einem Körper verbinden", "Join into one body"));
+            crate::widgets::tick(ui, keep, t("Ausgangskörper behalten", "Keep original bodies"));
             if ui.button(t("Zellen einzeln wählen", "Choose individual cells")).clicked() {
                 let l: Vec<_> = st.bodies.iter().filter(|b| bodies.is_empty() || bodies.contains(&b.id)).map(|b| b.solid.clone()).collect();
                 f.cells = pixelflop_cad::joints::cells(&l).unwrap_or_default().iter().filter_map(|s| Some((pixelflop_cad::joints::within(s)?, s.mass().volume))).take(60).collect();
             }
             for (i, (p, vol)) in f.cells.iter().enumerate() {
                 let mut on = at.is_empty() || at.contains(p);
-                if ui.checkbox(&mut on, format!("{} {}: {} cm³", t("Zelle", "Cell"), i + 1, super::num(vol / 1000.0))).changed() {
+                if crate::widgets::tick(ui, &mut on, format!("{} {}: {} cm³", t("Zelle", "Cell"), i + 1, super::num(vol / 1000.0))).changed() {
                     if at.is_empty() {
                         *at = f.cells.iter().map(|c| c.0).collect();
                     }
@@ -1914,7 +1914,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
         Kind::Chamfer { a, b, .. } => {
             num_field(ui, t("Breite", "Width"), a, v, mm, fo);
             let mut two = b.is_some();
-            if ui.checkbox(&mut two, t("Zwei Breiten", "Two widths")).changed() {
+            if crate::widgets::tick(ui, &mut two, t("Zwei Breiten", "Two widths")).changed() {
                 *b = two.then(|| a.clone());
             }
             if let Some(b) = b {
@@ -1928,7 +1928,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
         }
         Kind::SkinTurn { angle, .. } => _ = num_field(ui, t("Winkel", "Angle"), angle, v, "°", fo),
         Kind::SkinSweep { twist, .. } => _ = num_field(ui, t("Verdrehung", "Twist"), twist, v, "°", fo),
-        Kind::SkinLoft { smooth, .. } => _ = ui.checkbox(smooth, t("Weich geschwungen", "Smooth curves")),
+        Kind::SkinLoft { smooth, .. } => _ = crate::widgets::tick(ui, smooth, t("Weich geschwungen", "Smooth curves")),
         Kind::SkinFill { rise, .. } => _ = num_field(ui, t("Wölbung", "Bulge"), rise, v, mm, fo),
         Kind::SkinCopy { d, .. } => _ = num_field(ui, t("Abstand", "Offset"), d, v, mm, fo),
         Kind::Stitch { tol, .. } => {
@@ -1954,7 +1954,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
                 }
             });
             if body {
-                ui.checkbox(drop, t("Schneidkörper danach entfernen", "Remove the cutting body afterwards"));
+                crate::widgets::tick(ui, drop, t("Schneidkörper danach entfernen", "Remove the cutting body afterwards"));
             }
         }
         Kind::Shell { t: w, .. } => {
@@ -1971,7 +1971,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
                     }
                 }
             });
-            ui.checkbox(keep, t("Werkzeugkörper behalten", "Keep tool bodies"));
+            crate::widgets::tick(ui, keep, t("Werkzeugkörper behalten", "Keep tool bodies"));
         }
         Kind::Move { shift, angle, spin, copy, .. } => {
             for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
@@ -1984,7 +1984,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             hint(ui, t("Pfeile verschieben, Ringe drehen. Bei jedem Vielfachen von 15° rastet die Drehung ein.", "Arrows move, rings rotate. The rotation snaps at every multiple of 15°."));
             section(ui, t("Um die Drehachse drehen", "Rotate about the axis"));
             num_field(ui, t("Drehwinkel", "Rotation angle"), angle, v, "°", &mut false);
-            ui.checkbox(copy, t("Kopie erstellen", "Create a copy"));
+            crate::widgets::tick(ui, copy, t("Kopie erstellen", "Create a copy"));
         }
         Kind::Warp { how, v: amount, turn, from, to, slim, .. } => {
             let old = *how;
@@ -2006,7 +2006,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
                 Warp::Taper => _ = num_field(ui, t("Größe am Ende", "Size at the end"), amount, v, "%", fo),
                 Warp::Stretch => {
                     num_field(ui, t("Verlängern um", "Lengthen by"), amount, v, mm, fo);
-                    ui.checkbox(slim, t("In der Mitte schlanker", "Slimmer in the middle"));
+                    crate::widgets::tick(ui, slim, t("In der Mitte schlanker", "Slimmer in the middle"));
                 }
             }
             section(ui, t("Bereich", "Range"));
@@ -2018,7 +2018,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             let mut same = k[0] == k[1] && k[1] == k[2];
             let id = ui.scope_id().with("same");
             same &= ui.data(|d| d.get_temp(id)).unwrap_or(true);
-            if ui.checkbox(&mut same, t("Gleichmäßig", "Uniform")).changed() {
+            if crate::widgets::tick(ui, &mut same, t("Gleichmäßig", "Uniform")).changed() {
                 ui.data_mut(|d| d.insert_temp(id, same));
                 if same {
                     (k[1], k[2]) = (k[0].clone(), k[0].clone());
@@ -2034,12 +2034,12 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
                 }
             }
         }
-        Kind::Mirror { join, .. } => _ = ui.checkbox(join, t("Mit dem Original verbinden", "Join with the original")),
+        Kind::Mirror { join, .. } => _ = crate::widgets::tick(ui, join, t("Mit dem Original verbinden", "Join with the original")),
         Kind::PatternRect { n, gap, b, .. } => {
             num_field(ui, t("Anzahl", "Count"), n, v, "", fo);
             num_field(ui, t("Abstand", "Offset"), gap, v, mm, fo);
             let mut two = b.is_some();
-            if ui.checkbox(&mut two, t("Zweite Richtung", "Second direction")).changed() {
+            if crate::widgets::tick(ui, &mut two, t("Zweite Richtung", "Second direction")).changed() {
                 *b = two.then(|| (AxisRef::Y, "2".into(), gap.clone()));
             }
             if let Some((_, n, gap)) = b {
@@ -2057,7 +2057,7 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             num_field(ui, t("Breite", "Width"), width, v, mm, fo);
             num_field(ui, t("Sockel", "Base"), base, v, mm, fo);
             num_field(ui, t("Höhe", "Height"), height, v, mm, fo);
-            ui.checkbox(invert, t("Dunkel wird hoch", "Dark becomes high"));
+            crate::widgets::tick(ui, invert, t("Dunkel wird hoch", "Dark becomes high"));
         }
         Kind::Canvas { at, width, opacity, .. } => {
             num_field(ui, t("Breite", "Width"), width, v, mm, fo);

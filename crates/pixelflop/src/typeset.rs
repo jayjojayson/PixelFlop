@@ -133,10 +133,10 @@ pub fn fine_ui(ui: &mut Ui, s: &mut TextSpec, own: &mut Option<Extra>) -> bool {
                     ch = true;
                 }
             }
-            ch |= ui.checkbox(&mut f.kerning, t("Unterschneidung", "Kerning")).on_hover_text(t("Setzt Zeichenpaare wie AV enger, wenn die Schrift es vorsieht. Von Hand: Alt und Pfeil links oder rechts beim Tippen.", "Tightens pairs such as AV if the font provides it. By hand: Alt and left or right arrow while typing.")).changed();
+            ch |= tick(ui, &mut f.kerning, t("Unterschneidung", "Kerning")).on_hover_text(t("Setzt Zeichenpaare wie AV enger, wenn die Schrift es vorsieht. Von Hand: Alt und Pfeil links oder rechts beim Tippen.", "Tightens pairs such as AV if the font provides it. By hand: Alt and left or right arrow while typing.")).changed();
         });
         let mut lig = !f.tags.iter().any(|t| t == "-liga");
-        if ui.checkbox(&mut lig, t("Ligaturen", "Ligatures")).changed() {
+        if tick(ui, &mut lig, t("Ligaturen", "Ligatures")).changed() {
             f.tags.retain(|t| t != "-liga" && t != "-clig");
             if !lig {
                 f.tags.extend(["-liga".into(), "-clig".into()]);
@@ -167,7 +167,7 @@ pub fn fine_ui(ui: &mut Ui, s: &mut TextSpec, own: &mut Option<Extra>) -> bool {
                 ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (tag, name) in list {
                         let mut on = f.tags.contains(tag);
-                        if ui.checkbox(&mut on, name).on_hover_text(tag).changed() {
+                        if tick(ui, &mut on, name).on_hover_text(tag).changed() {
                             f.tags.retain(|t| t != tag);
                             if on {
                                 f.tags.push(tag.clone());
@@ -200,7 +200,7 @@ pub fn fine_ui(ui: &mut Ui, s: &mut TextSpec, own: &mut Option<Extra>) -> bool {
                         *at = p / 100.0;
                         ch = true;
                     }
-                    ch |= ui.checkbox(flip, t("Andere Seite des Pfads", "Other side of the path")).changed();
+                    ch |= tick(ui, flip, t("Andere Seite des Pfads", "Other side of the path")).changed();
                 }
                 Flow::In { inset, .. } => ch |= row(ui, t("Abstand zum Rand", "Inset"), inset, 0.0..=2000.0, " px"),
             }
@@ -697,8 +697,8 @@ impl App {
         let e = ui.add(TextEdit::singleline(&mut f.what).hint_text(t("Suchen nach", "Find what")).desired_width(w));
         again |= e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.add(TextEdit::singleline(&mut f.with).hint_text(t("Ersetzen durch", "Replace with")).desired_width(w));
-        ui.checkbox(&mut f.case, t("Groß- und Kleinschreibung beachten", "Match case"));
-        ui.checkbox(&mut f.word, t("Nur ganze Wörter", "Whole words only"));
+        tick(ui, &mut f.case, t("Groß- und Kleinschreibung beachten", "Match case"));
+        tick(ui, &mut f.word, t("Nur ganze Wörter", "Whole words only"));
         let hits: Vec<(LayerId, (usize, usize))> = texts.iter().flat_map(|(id, s, _)| s.find(&f.what, f.case, f.word).into_iter().map(|r| (*id, r))).collect();
         let now = f.at.and_then(|a| hits.iter().position(|h| (h.0, h.1.0) == a));
         ui.add_space(4.0);

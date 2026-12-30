@@ -455,7 +455,7 @@ impl App {
                         let at = v.vars.iter().position(|x| x.layer == id);
                         let mut on = at.is_some();
                         let w = 190.0;
-                        if ui.add_sized(vec2(w, 24.0), Checkbox::new(&mut on, RichText::new(&name))).changed() {
+                        if ui.add_sized(vec2(w, 24.0), |ui: &mut Ui| crate::widgets::tick(ui, &mut on, &name)).changed() {
                             match at {
                                 Some(i) => {
                                     v.vars.remove(i);
@@ -527,7 +527,7 @@ impl App {
                     field(ui, &x.name, |ui| match x.kind {
                         VarKind::Visible => {
                             let mut on = !matches!(val.trim().to_lowercase().as_str(), "" | "0" | "false" | "nein" | "no" | "falsch");
-                            if ui.checkbox(&mut on, t("sichtbar", "visible")).changed() {
+                            if tick(ui, &mut on, t("sichtbar", "visible")).changed() {
                                 *val = if on { "1" } else { "0" }.into();
                             }
                         }

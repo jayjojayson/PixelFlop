@@ -102,8 +102,8 @@ impl Carve {
     pub fn ui(&mut self, ui: &mut Ui) -> bool {
         let mut ch = slider(ui, t("Breite", "Width"), &mut self.w, 20.0..=200.0, "%").changed();
         ch |= slider(ui, t("Höhe", "Height"), &mut self.h, 20.0..=200.0, "%").changed();
-        ch |= ui.checkbox(&mut self.keep, t("Auswahl schützen", "Protect Selection")).changed();
-        ch |= ui.checkbox(&mut self.canvas, t("Arbeitsfläche anpassen", "Resize Canvas")).changed();
+        ch |= tick(ui, &mut self.keep, t("Auswahl schützen", "Protect Selection")).changed();
+        ch |= tick(ui, &mut self.canvas, t("Arbeitsfläche anpassen", "Resize Canvas")).changed();
         hint(ui, t("Ruhige Flächen geben nach, auffällige Gegenstände behalten ihre Form.", "Calm areas give way, prominent objects keep their shape."));
         ch
     }
@@ -373,7 +373,7 @@ impl App {
             for (i, e) in s.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     let n = filters::find(&e.id).map_or(e.id.as_str(), |f| t(f.de, f.en)).to_string();
-                    ch |= ui.checkbox(&mut e.on, "").on_hover_text(t("Filter ein- oder ausschalten", "Turn filter on or off")).changed();
+                    ch |= tick(ui, &mut e.on, "").on_hover_text(t("Filter ein- oder ausschalten", "Turn filter on or off")).changed();
                     if ui.add_sized(vec2(158.0, 22.0), Button::selectable(sel == i, &n).truncate()).clicked() {
                         sel = i;
                     }
@@ -459,18 +459,18 @@ impl App {
             }
             PhotoAsk::Blend { how, even } => {
                 field(ui, t("Verfahren", "Method"), |ui| _ = choice(ui, "blend-how", how, &[(Prefer::Center, t("Panorama", "Panorama")), (Prefer::Sharp, t("Schärfe stapeln", "Stack Focus"))], 170.0));
-                ui.checkbox(even, t("Helligkeit und Farbe angleichen", "Match Brightness and Color"));
+                tick(ui, even, t("Helligkeit und Farbe angleichen", "Match Brightness and Color"));
                 hint(ui, t("Das Ergebnis liegt auf einer neuen Ebene, die Vorlagen werden ausgeblendet.", "The result goes to a new layer, the originals are hidden."));
             }
             PhotoAsk::Panorama { crop } => {
                 hint(ui, t("Wähle Bilder, die sich zu etwa einem Drittel überlappen. Die Reihenfolge ist egal.", "Choose images that overlap by about a third. The order does not matter."));
-                ui.checkbox(crop, t("Leere Ränder abschneiden", "Crop Empty Edges"));
+                tick(ui, crop, t("Leere Ränder abschneiden", "Crop Empty Edges"));
                 ok = t("Bilder wählen …", "Choose Images…");
             }
             PhotoAsk::Hdr { align, ghosts } => {
                 hint(ui, t("Wähle zwei oder mehr Aufnahmen desselben Motivs mit unterschiedlicher Belichtung. Das Ergebnis hat 32 Bit je Kanal.", "Choose two or more shots of the same subject with different exposures. The result has 32 bits per channel."));
-                ui.checkbox(align, t("Aufnahmen ausrichten", "Align Shots"));
-                ui.checkbox(ghosts, t("Bewegtes nur aus einer Aufnahme", "Take Moving Objects from One Shot"));
+                tick(ui, align, t("Aufnahmen ausrichten", "Align Shots"));
+                tick(ui, ghosts, t("Bewegtes nur aus einer Aufnahme", "Take Moving Objects from One Shot"));
                 ok = t("Bilder wählen …", "Choose Images…");
             }
             PhotoAsk::Calc { a, b, mode, opacity, out } => {
@@ -738,7 +738,7 @@ fn source_ui(ui: &mut Ui, id: &str, s: &mut Source, d: &Document, foreign: bool,
         list.extend(d.channels.iter().enumerate().map(|(i, c)| (Plane::Extra(i), c.name.as_str())));
     }
     field(ui, t("Kanal", "Channel"), |ui| ch |= choice(ui, &format!("{id}-plane"), &mut s.plane, &list, 160.0));
-    ch | ui.checkbox(&mut s.invert, t("Umkehren", "Invert")).changed()
+    ch | tick(ui, &mut s.invert, t("Umkehren", "Invert")).changed()
 }
 
 /// Alle Befehle dieses Moduls, für Tests und Doku.

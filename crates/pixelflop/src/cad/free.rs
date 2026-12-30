@@ -207,7 +207,7 @@ fn mirror_ui(ui: &mut Ui, m: &mut [bool; 3]) -> bool {
     ui.horizontal(|ui| {
         ui.label(RichText::new(t("Spiegeln", "Mirror")).size(12.5).color(tk().muted)).on_hover_text(t("Spiegelbildlich durch den Ursprung arbeiten", "Work mirrored through the origin"));
         for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
-            hit |= ui.checkbox(&mut m[i], *n).changed();
+            hit |= crate::widgets::tick(ui, &mut m[i], *n).changed();
         }
     });
     hit
@@ -353,7 +353,7 @@ fn clay_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State) {
     let mut k = brush.k as f32 * 100.0;
     slider(ui, t("Stärke", "Strength"), &mut k, 1.0..=100.0, "%");
     brush.k = f64::from(k) / 100.0;
-    ui.checkbox(&mut brush.flip, t("Umkehren", "Invert"));
+    crate::widgets::tick(ui, &mut brush.flip, t("Umkehren", "Invert"));
     mirror_ui(ui, &mut brush.mirror);
     num_field(ui, t("Feinheit", "Fineness"), fine, v, "mm", &mut false);
     if fine.get(v) == Ok(0.0) {

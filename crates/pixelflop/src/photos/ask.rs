@@ -162,8 +162,8 @@ impl App {
                 footer(ui, t("Umbenennen", "Rename"), plan.iter().any(|(a, b)| a != b))
             }
             PicsAsk::Collect { list, into, name, smart } => {
-                ui.radio_value(smart, false, format!("{} ({})", t("Markierte Fotos aufnehmen", "Add the selected photos"), list.len()));
-                ui.radio_value(smart, true, t("Klug: alles, was zum jetzigen Filter passt", "Smart: everything that matches the current filter"));
+                dot_value(ui, smart, false, format!("{} ({})", t("Markierte Fotos aufnehmen", "Add the selected photos"), list.len()));
+                dot_value(ui, smart, true, t("Klug: alles, was zum jetzigen Filter passt", "Smart: everything that matches the current filter"));
                 ui.add_space(6.0);
                 if !*smart {
                     let mut opts = vec![(None, t("Neue Sammlung", "New Collection"))];
@@ -183,11 +183,11 @@ impl App {
                 hint(ui, &format!("{} {}", list.len(), t("Fotos bekommen diese Einstellungen. Die Originale bleiben unverändert.", "photos get these settings. The originals stay unchanged.")));
                 ui.add_space(4.0);
                 for (i, (n, _)) in parts().into_iter().enumerate() {
-                    ui.checkbox(&mut on[i], n);
+                    tick(ui, &mut on[i], n);
                 }
                 if !r.areas.is_empty() {
-                    ui.checkbox(areas, format!("{} ({})", t("Bereiche", "Areas"), r.areas.len()));
-                    ui.add_enabled_ui(*areas, |ui| ui.indent("bereiche", |ui| ui.checkbox(add, t("Vorhandene Bereiche behalten", "Keep existing areas"))));
+                    tick(ui, areas, format!("{} ({})", t("Bereiche", "Areas"), r.areas.len()));
+                    ui.add_enabled_ui(*areas, |ui| ui.indent("bereiche", |ui| tick(ui, add, t("Vorhandene Bereiche behalten", "Keep existing areas"))));
                 }
                 footer(ui, t("Übertragen", "Transfer"), on.contains(&true) || *areas)
             }
@@ -236,7 +236,7 @@ impl App {
                 }
                 let mut on = p.limit.is_some();
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut on, t("Höchstens", "At most")).changed() {
+                    if tick(ui, &mut on, t("Höchstens", "At most")).changed() {
                         p.limit = on.then_some(500);
                     }
                     if let Some(l) = &mut p.limit {
@@ -260,11 +260,11 @@ impl App {
                 }
             }
             if p.size != Size::Keep {
-                ui.checkbox(&mut p.grow, t("Kleinere Bilder vergrößern", "Enlarge smaller images"));
+                tick(ui, &mut p.grow, t("Kleinere Bilder vergrößern", "Enlarge smaller images"));
             }
             field(ui, t("Schärfen", "Sharpen"), |ui| _ = choice(ui, "output-sharpen", &mut p.sharpen, &[(0, t("Aus", "Off")), (1, t("Leicht", "Light")), (2, t("Mittel", "Medium")), (3, t("Stark", "Strong"))], 110.0));
             field(ui, t("Angaben", "Metadata"), |ui| _ = choice(ui, "output-keep", &mut p.keep, &[(Keep::All, t("Alle", "All")), (Keep::NoPlace, t("Ohne Aufnahmeort", "Without Location")), (Keep::Rights, t("Nur Urheber", "Author Only")), (Keep::Nothing, t("Keine", "None"))], 150.0));
-            ui.checkbox(&mut p.srgb, t("Farben nach sRGB umrechnen", "Convert colors to sRGB"));
+            tick(ui, &mut p.srgb, t("Farben nach sRGB umrechnen", "Convert colors to sRGB"));
             section(ui, t("Ablage", "Destination"));
             folder(ui, t("Ordner", "Folder"), t("Ordner für die Ausgabe", "Output Folder"), &mut o.to);
             if o.to.is_none() && !o.files.is_empty() {
@@ -294,7 +294,7 @@ impl App {
             }
             section(ui, t("Wasserzeichen", "Watermark"));
             let mut on = o.p.mark.is_some();
-            if ui.checkbox(&mut on, t("Wasserzeichen einsetzen", "Add Watermark")).changed() {
+            if tick(ui, &mut on, t("Wasserzeichen einsetzen", "Add Watermark")).changed() {
                 o.p.mark = on.then(Watermark::default);
             }
             if let Some(m) = &mut o.p.mark {
@@ -341,15 +341,15 @@ impl App {
                         }
                     }
                     ui.vertical(|ui| {
-                        ui.checkbox(&mut m.tile, t("Über das ganze Bild", "Across the whole image"));
-                        ui.checkbox(&mut m.shadow, t("Schatten", "Shadow"));
+                        tick(ui, &mut m.tile, t("Über das ganze Bild", "Across the whole image"));
+                        tick(ui, &mut m.shadow, t("Schatten", "Shadow"));
                     });
                 });
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add(TextEdit::singleline(&mut o.name).hint_text(t("Name der Vorgabe", "Preset name")).desired_width(150.0));
-                if ui.add_enabled(!o.name.trim().is_empty(), Button::new(t("Sichern", "Save"))).clicked() {
+                if ui.add_enabled_ui(!o.name.trim().is_empty(), |ui| crate::widgets::primary(ui, t("Sichern", "Save"))).inner.clicked() {
                     let p = Preset { name: o.name.trim().into(), ..o.p.clone() };
                     let v = &mut self.set.photo.outputs;
                     v.retain(|q| q.name != p.name);

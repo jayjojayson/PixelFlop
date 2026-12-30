@@ -436,9 +436,9 @@ impl App {
             held |= s.dragged() || s.has_focus() && s.changed();
         };
         let l = &mut self.pics.local;
-        ui.checkbox(&mut l.show, t("Bereich rot zeigen", "Show area in red")).on_hover_text("M");
-        ui.checkbox(&mut a.invert, t("Umkehren", "Invert")).on_hover_text(t("Wirkt überall außer im Bereich.", "Applies everywhere except in the area."));
-        ui.checkbox(&mut a.edges, t("Rand an Kanten anpassen", "Fit border to edges")).on_hover_text(t("Der Rand folgt den Kanten im Foto, etwa einem Dach vor dem Himmel.", "The border follows the edges in the photo, such as a roof against the sky."));
+        tick(ui, &mut l.show, t("Bereich rot zeigen", "Show area in red")).on_hover_text("M");
+        tick(ui, &mut a.invert, t("Umkehren", "Invert")).on_hover_text(t("Wirkt überall außer im Bereich.", "Applies everywhere except in the area."));
+        tick(ui, &mut a.edges, t("Rand an Kanten anpassen", "Fit border to edges")).on_hover_text(t("Der Rand folgt den Kanten im Foto, etwa einem Dach vor dem Himmel.", "The border follows the edges in the photo, such as a roof against the sky."));
         let mut v = a.amount * 100.0;
         slide(ui, t("Stärke", "Amount"), &mut v, 0.0, 100.0, "%");
         a.amount = v / 100.0;

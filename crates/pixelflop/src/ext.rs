@@ -117,7 +117,7 @@ pub fn brick_ui(ui: &mut Ui, k: &mut Kind, v: &pixelflop_cad::expr::Vars, focus:
             Input::Number { unit, .. } => _ = crate::cad::form::num_field(ui, &f.name, n, v, unit, focus),
             Input::Switch(_) => {
                 let mut on = n.get(v).is_ok_and(|x| x != 0.0);
-                if ui.checkbox(&mut on, &f.name).changed() {
+                if tick(ui, &mut on, &f.name).changed() {
                     *n = if on { "1" } else { "0" }.into();
                 }
             }
@@ -179,7 +179,7 @@ fn value_ui(ui: &mut Ui, key: &str, name: &str, input: &Input, v: &mut Value) {
     match input {
         Input::Switch(_) => {
             let mut on = v == true;
-            if ui.checkbox(&mut on, name).changed() {
+            if tick(ui, &mut on, name).changed() {
                 *v = on.into();
             }
         }
@@ -356,7 +356,7 @@ impl App {
                             about(ui, &e.head);
                             ui.horizontal(|ui| {
                                 let mut on = e.on;
-                                if ui.checkbox(&mut on, t("Eingeschaltet", "Enabled")).changed() {
+                                if tick(ui, &mut on, t("Eingeschaltet", "Enabled")).changed() {
                                     let s = e.stem();
                                     self.set.ext_off.retain(|x| *x != s);
                                     if !on {

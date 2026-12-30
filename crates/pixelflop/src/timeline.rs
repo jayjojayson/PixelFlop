@@ -381,7 +381,7 @@ impl App {
         }
         let loops = [(0, t("Endlos", "Forever")), (1, t("Einmal", "Once")), (2, t("Zweimal", "Twice")), (3, t("Dreimal", "Three Times")), (10, t("Zehnmal", "Ten Times"))];
         field(ui, t("Wiederholung", "Looping"), |ui| _ = choice(ui, "anim-loops", &mut a.opt.loops, &loops, 130.0));
-        ui.checkbox(&mut a.opt.transparency, t("Transparenz erhalten", "Keep transparency"));
+        tick(ui, &mut a.opt.transparency, t("Transparenz erhalten", "Keep transparency"));
         if !a.opt.transparency {
             field(ui, t("Hintergrund", "Background"), |ui| _ = color_button(ui, &mut a.opt.matte, false, t("Hintergrundfarbe", "Background color")));
         }

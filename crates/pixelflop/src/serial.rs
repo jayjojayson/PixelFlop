@@ -331,7 +331,7 @@ impl App {
                     slider(ui, t("Qualität", "Quality"), &mut s.quality, 1.0..=100.0, "");
                 }
                 let mut on = s.fit.is_some();
-                if ui.checkbox(&mut on, t("In Größe einpassen", "Resize to Fit")).changed() {
+                if tick(ui, &mut on, t("In Größe einpassen", "Resize to Fit")).changed() {
                     s.fit = on.then_some([1920, 1920]);
                 }
                 if let Some(f) = &mut s.fit {
@@ -341,8 +341,8 @@ impl App {
                         }
                     });
                 }
-                ui.checkbox(&mut s.srgb, t("In sRGB umwandeln", "Convert to sRGB"));
-                ui.add_enabled_ui(!acts.is_empty(), |ui| ui.checkbox(&mut s.play, t("Aktion ausführen", "Run Action")));
+                tick(ui, &mut s.srgb, t("In sRGB umwandeln", "Convert to sRGB"));
+                ui.add_enabled_ui(!acts.is_empty(), |ui| tick(ui, &mut s.play, t("Aktion ausführen", "Run Action")));
                 if s.play {
                     field(ui, t("Aktion", "Action"), |ui| _ = choice(ui, "proc-action", &mut s.action, &acts, 200.0));
                 }
@@ -372,7 +372,7 @@ impl App {
                 slider(ui, t("Rand", "Margin"), &mut c.margin, 0.0..=50.0, "mm");
                 slider(ui, t("Abstand", "Gutter"), &mut c.gap, 0.0..=30.0, "mm");
                 field(ui, t("Hintergrund", "Background"), |ui| _ = color3_button(ui, &mut c.back, t("Hintergrundfarbe", "Background color")));
-                ui.checkbox(&mut c.names, t("Dateinamen unter die Bilder", "File Names Below Images"));
+                tick(ui, &mut c.names, t("Dateinamen unter die Bilder", "File Names Below Images"));
                 let n = c.from.as_ref().map_or(0, |d| images(d).len());
                 let p = n.div_ceil((c.cols * c.rows) as usize);
                 hint(ui, &format!("{n} {}, {p} {}", t("Bilder", "images"), t("Seiten", "pages")));
@@ -382,7 +382,7 @@ impl App {
                 for (n, v) in [(t("Breite höchstens", "Max. Width"), &mut *w), (t("Höhe höchstens", "Max. Height"), &mut *h)] {
                     field(ui, n, |ui| _ = ui.add_sized(vec2(110.0, 24.0), DragValue::new(v).range(1.0..=30000.0).max_decimals(0).suffix(" px")));
                 }
-                ui.checkbox(grow, t("Kleinere Bilder vergrößern", "Enlarge Smaller Images"));
+                tick(ui, grow, t("Kleinere Bilder vergrößern", "Enlarge Smaller Images"));
                 if let Some(d) = self.d() {
                     let (nw, nh) = fitted(d.doc.width, d.doc.height, *w, *h, *grow);
                     hint(ui, &format!("{} × {} → {nw} × {nh} px", d.doc.width, d.doc.height));
@@ -402,7 +402,7 @@ impl App {
                     slider(ui, t("Qualität", "Quality"), &mut d.quality, 1.0..=100.0, "");
                 }
                 let mut own = d.to.is_some();
-                if ui.checkbox(&mut own, t("In einen festen Ordner speichern", "Save to a Fixed Folder")).changed() {
+                if tick(ui, &mut own, t("In einen festen Ordner speichern", "Save to a Fixed Folder")).changed() {
                     d.to = if own { rfd::FileDialog::new().pick_folder() } else { None };
                 }
                 if d.to.is_some() {

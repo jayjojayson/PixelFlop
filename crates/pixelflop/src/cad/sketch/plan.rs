@@ -191,7 +191,7 @@ impl SketchEdit {
                 f(ui, t("Nach oben", "Upward"), &mut p.d[1], mm);
                 f(ui, t("Drehung", "Rotation"), &mut p.turn, "°");
                 f(ui, t("Faktor", "Factor"), &mut p.k, "");
-                ui.checkbox(&mut p.copy, t("Als Kopie", "As a copy"));
+                crate::widgets::tick(ui, &mut p.copy, t("Als Kopie", "As a copy"));
             }
         }
         for i in 0..2 {
@@ -230,7 +230,7 @@ impl SketchEdit {
             }
         }
         let mut shown = driven;
-        if ui.checkbox(&mut shown, t("Nur anzeigen, in Klammern", "Show only, in brackets")).changed() {
+        if crate::widgets::tick(ui, &mut shown, t("Nur anzeigen, in Klammern", "Show only, in brackets")).changed() {
             self.set_driven(i, shown);
         }
         let mut mode = match tol {
@@ -317,7 +317,7 @@ impl SketchEdit {
             Some(Sk::Spline { flow, .. }) => {
                 let mut f = *flow;
                 for (x, n) in [(Flow::Through, t("Durch die Punkte", "Through the points")), (Flow::Handles, t("Mit Griffen", "With handles")), (Flow::Control, t("Mit Kontrollpunkten", "With control points"))] {
-                    ui.radio_value(&mut f, x, n);
+                    crate::widgets::dot_value(ui, &mut f, x, n);
                 }
                 if f != *flow {
                     act = Some(Ok(f));

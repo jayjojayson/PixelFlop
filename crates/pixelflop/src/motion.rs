@@ -1146,7 +1146,7 @@ impl App {
             ui.add(DragValue::new(&mut a.range[1]).range(from..=n));
         });
         if matches!(a.what, What::Film(_)) {
-            ui.add_enabled_ui(tone, |ui| ui.checkbox(&mut a.sound, t("Ton mitnehmen", "Include sound")));
+            ui.add_enabled_ui(tone, |ui| tick(ui, &mut a.sound, t("Ton mitnehmen", "Include sound")));
         }
         let k = a.scale / 100.0;
         hint(ui, &format!("{:.0} × {:.0} px, {} {}, {}", w as f32 * k, h as f32 * k, fps, t("Bilder je Sekunde", "frames per second"), clock(a.range[1].saturating_sub(a.range[0]) + 1, fps)));

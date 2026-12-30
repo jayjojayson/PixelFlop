@@ -106,7 +106,7 @@ impl SketchEdit {
                 }
             }
         }
-        if ui.button(t("Form übernehmen", "Finish shape")).on_hover_text(t("Eingabe", "Enter")).clicked() {
+        if crate::widgets::primary(ui, t("Form übernehmen", "Finish shape")).on_hover_text(t("Eingabe", "Enter")).clicked() {
             self.enter(true);
         }
     }

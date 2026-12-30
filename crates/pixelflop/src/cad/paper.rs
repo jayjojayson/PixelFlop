@@ -1049,7 +1049,7 @@ impl App {
             }
         }
         if let Look::Section { flip, .. } = &mut v.look {
-            ui.checkbox(flip, t("Andere Blickrichtung", "Other viewing direction"));
+            crate::widgets::tick(ui, flip, t("Andere Blickrichtung", "Other viewing direction"));
         }
         if let Look::Plan { h } = &mut v.look {
             line(ui, t("Schnitthöhe", "Cut height"), |ui| _ = ui.add(DragValue::new(h).range(0.1..=1e6).speed(5.0).suffix(" mm").max_decimals(1)));
@@ -1057,12 +1057,12 @@ impl App {
         if let Look::Detail { r, .. } = &mut v.look {
             line(ui, t("Halbmesser", "Radius"), |ui| _ = ui.add(DragValue::new(r).range(0.01..=1e5).speed(0.1).suffix(" mm").max_decimals(2)));
         } else {
-            ui.checkbox(&mut v.hidden, t("Verdeckte Kanten", "Hidden edges"));
-            ui.checkbox(&mut v.soft, t("Weiche Übergänge", "Tangent edges"));
+            crate::widgets::tick(ui, &mut v.hidden, t("Verdeckte Kanten", "Hidden edges"));
+            crate::widgets::tick(ui, &mut v.soft, t("Weiche Übergänge", "Tangent edges"));
         }
         if old.tie.is_some() {
             let mut on = true;
-            if ui.checkbox(&mut on, t("In einer Flucht halten", "Keep aligned")).changed() {
+            if crate::widgets::tick(ui, &mut on, t("In einer Flucht halten", "Keep aligned")).changed() {
                 v.at = s.place(id);
                 v.tie = None;
             }
@@ -1116,7 +1116,7 @@ impl App {
         line(ui, t("Anordnung", "Projection"), |ui| _ = choice(ui, "sheet-first", &mut u.first, &[(true, t("Europäisch", "First angle")), (false, t("Amerikanisch", "Third angle"))], 120.0));
         line(ui, t("Rahmen", "Border"), |ui| _ = choice(ui, "sheet-border", &mut u.border, &[(Border::Fields, t("Mit Feldern", "With zones")), (Border::Plain, t("Einfach", "Plain")), (Border::None, t("Ohne", "None"))], 120.0));
         line(ui, t("Schriftfeld", "Title Block"), |ui| _ = choice(ui, "sheet-block", &mut u.block, &[(Block::Full, t("Ausführlich", "Full")), (Block::Small, t("Klein", "Small")), (Block::None, t("Ohne", "None"))], 120.0));
-        ui.checkbox(&mut n.table, CadCmd::SheetTable.name());
+        crate::widgets::tick(ui, &mut n.table, CadCmd::SheetTable.name());
         section(ui, t("Schriftfeld", "Title Block"));
         let f = &mut u.fields;
         let title = self.m().map_or_else(String::new, |d| cad_stem(&d.title));
@@ -1158,7 +1158,7 @@ impl App {
         let mut save = self.mm().and_then(|d| if let Mode::Sheet(e) = &mut d.mode { Some(std::mem::take(&mut e.save)) } else { None }).unwrap_or_default();
         ui.horizontal(|ui| {
             edit_hint(ui, &mut save, 130.0, t("Name der Vorlage", "Template name"));
-            if ui.add_enabled(!save.trim().is_empty(), Button::new(t("Sichern", "Save"))).clicked() {
+            if ui.add_enabled_ui(!save.trim().is_empty(), |ui| crate::widgets::primary(ui, t("Sichern", "Save"))).inner.clicked() {
                 let name = save.trim().to_string();
                 self.set.sheets.retain(|s| s.0 != name);
                 self.set.sheets.push((name, clean(&s.setup)));
@@ -1200,7 +1200,7 @@ impl App {
             What::Length { way, round, text, .. } => {
                 section(ui, t("Längenmaß", "Linear Dimension"));
                 line(ui, t("Richtung", "Direction"), |ui| _ = choice(ui, "dim-way", way, &[(Way::Flat, t("Waagerecht", "Horizontal")), (Way::Upright, t("Senkrecht", "Vertical")), (Way::Along, t("Schräg", "Aligned"))], 120.0));
-                ui.checkbox(round, t("Durchmesserzeichen", "Diameter sign"));
+                crate::widgets::tick(ui, round, t("Durchmesserzeichen", "Diameter sign"));
                 text_ui(ui, text);
             }
             What::Round { radius, text, .. } => {
@@ -1230,16 +1230,16 @@ impl App {
                 line(ui, t("Dicke", "Size"), |ui| edit(ui, size, 120.0));
                 line(ui, t("Länge", "Length"), |ui| edit(ui, long, 120.0));
                 line(ui, t("Verfahren", "Process number"), |ui| edit(ui, tail, 120.0));
-                ui.checkbox(both, t("Auf beiden Seiten", "Both sides"));
-                ui.checkbox(around, t("Ringsum", "All around"));
-                ui.checkbox(site, t("Auf der Baustelle", "Field weld"));
+                crate::widgets::tick(ui, both, t("Auf beiden Seiten", "Both sides"));
+                crate::widgets::tick(ui, around, t("Ringsum", "All around"));
+                crate::widgets::tick(ui, site, t("Auf der Baustelle", "Field weld"));
             }
             What::Shape { sort, value, round, datums, .. } => {
                 section(ui, CadCmd::SheetFrame.name());
                 let list = Geo::ALL.map(|g| (g, geo_name(g)));
                 line(ui, t("Eigenschaft", "Property"), |ui| _ = choice(ui, "mark-geo", sort, &list, 150.0));
                 line(ui, t("Wert", "Value"), |ui| edit(ui, value, 90.0));
-                ui.checkbox(round, t("Runde Toleranzzone", "Round tolerance zone"));
+                crate::widgets::tick(ui, round, t("Runde Toleranzzone", "Round tolerance zone"));
                 datums.resize(3, String::new());
                 line(ui, t("Bezüge", "Datums"), |ui| datums.iter_mut().rev().for_each(|d| edit(ui, d, 26.0)));
                 datums.truncate(3 - datums.iter().rev().take_while(|d| d.is_empty()).count());

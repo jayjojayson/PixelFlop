@@ -79,7 +79,7 @@ impl App {
         }
         match tool {
             Tool::Move => {
-                ui.checkbox(&mut self.opt.auto_select, t("Automatisch auswählen", "Auto-Select"));
+                tick(ui, &mut self.opt.auto_select, t("Automatisch auswählen", "Auto-Select"));
                 vline(ui);
                 for (i, a, c) in [
                     (Icon::ObjLeft, AlignTo::Left, Cmd::AlignL),
@@ -168,7 +168,7 @@ impl App {
                 vline(ui);
                 self.brush_options(ui, tool);
                 vline(ui);
-                ui.checkbox(&mut self.opt.veil, t("Farbfläche", "Color Overlay")).on_hover_text(t("Färbt das Ausgewählte ein, solange dieses Werkzeug aktiv ist", "Tints the selected area while this tool is active"));
+                tick(ui, &mut self.opt.veil, t("Farbfläche", "Color Overlay")).on_hover_text(t("Färbt das Ausgewählte ein, solange dieses Werkzeug aktiv ist", "Tints the selected area while this tool is active"));
                 if self.opt.veil {
                     color_button(ui, &mut self.opt.veil_color, false, t("Farbe der Fläche", "Overlay color"));
                 }
@@ -225,7 +225,7 @@ impl App {
                         self.fit_crop_ratio();
                     }
                 }
-                ui.checkbox(&mut self.opt.crop_delete, t("Pixel außerhalb löschen", "Delete Cropped Pixels"));
+                tick(ui, &mut self.opt.crop_delete, t("Pixel außerhalb löschen", "Delete Cropped Pixels"));
                 vline(ui);
                 if primary(ui, t("Freistellen", "Crop")).clicked() {
                     self.commit_crop();
@@ -250,7 +250,7 @@ impl App {
                 if ui.button(t("Vom Bildschirm", "From Screen")).on_hover_text(t("Nimmt eine Farbe von irgendwo auf dem Bildschirm auf, auch aus anderen Programmen; Alt setzt die Hintergrundfarbe", "Picks a color from anywhere on the screen, other programs included; Alt sets the background color")).clicked() {
                     self.run(Cmd::X(Extra::PickScreen));
                 }
-                ui.checkbox(&mut self.opt.loupe, t("Lupe", "Loupe"));
+                tick(ui, &mut self.opt.loupe, t("Lupe", "Loupe"));
                 vline(ui);
                 ui.label(RichText::new(t("Aufnahmebereich", "Sample Size")).color(k.muted).size(11.5));
                 choice(ui, "sample", &mut self.opt.sample, &[(1, t("1 Pixel", "Point")), (3, "3 × 3"), (5, "5 × 5"), (11, "11 × 11"), (31, "31 × 31")], 90.0);
@@ -347,9 +347,9 @@ impl App {
         if num(ui, t("Toleranz", "Tolerance"), &mut v, 0.0..=255.0, "", 0) {
             self.opt.tolerance = v as u32;
         }
-        ui.checkbox(&mut self.opt.contiguous, t("Benachbart", "Contiguous"));
-        ui.checkbox(&mut self.opt.antialias, t("Glätten", "Anti-alias"));
-        ui.checkbox(&mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
+        tick(ui, &mut self.opt.contiguous, t("Benachbart", "Contiguous"));
+        tick(ui, &mut self.opt.antialias, t("Glätten", "Anti-alias"));
+        tick(ui, &mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
     }
 
     fn select_options(&mut self, ui: &mut Ui, x: Tool) {
@@ -377,7 +377,7 @@ impl App {
             Tool::Wand => self.tolerance(ui),
             Tool::ObjectSelect => {
                 choice(ui, "object-mode", &mut self.opt.object_lasso, &[(false, t("Rechteck", "Rectangle")), (true, t("Lasso", "Lasso"))], 90.0);
-                ui.checkbox(&mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
+                tick(ui, &mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
             }
             Tool::QuickSelect => {
                 num(ui, t("Größe", "Size"), &mut self.opt.brush_mut(x).size, 1.0..=1000.0, "px", 0);
@@ -385,7 +385,7 @@ impl App {
                 if num(ui, t("Toleranz", "Tolerance"), &mut v, 1.0..=255.0, "", 0) {
                     self.opt.tolerance = v as u32;
                 }
-                ui.checkbox(&mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
+                tick(ui, &mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
             }
             _ => {}
         }
@@ -465,8 +465,8 @@ impl App {
             Tool::EraserBg => {
                 choice(ui, "bg-sample", &mut self.opt.bg_sample, &[(Sampling::Continuous, t("Fortlaufend", "Continuous")), (Sampling::Once, t("Einmal", "Once")), (Sampling::Back, t("Hintergrundfarbe", "Background Color"))], 130.0);
                 pct(ui, t("Toleranz", "Tolerance"), &mut self.opt.bg_tolerance);
-                ui.checkbox(&mut self.opt.bg_contiguous, t("Benachbart", "Contiguous"));
-                ui.checkbox(&mut self.opt.bg_protect, t("Vordergrundfarbe schützen", "Protect Foreground Color"));
+                tick(ui, &mut self.opt.bg_contiguous, t("Benachbart", "Contiguous"));
+                tick(ui, &mut self.opt.bg_protect, t("Vordergrundfarbe schützen", "Protect Foreground Color"));
             }
             Tool::ArtHistory => {
                 use pixelflop_core::paint::ArtStyle as A;
@@ -513,13 +513,13 @@ impl App {
             }
         }
         if x == Tool::PatternStamp {
-            ui.checkbox(&mut self.opt.aligned, t("Ausgerichtet", "Aligned"));
+            tick(ui, &mut self.opt.aligned, t("Ausgerichtet", "Aligned"));
         }
         if matches!(x, Tool::Stamp | Tool::Heal) {
-            ui.checkbox(&mut self.opt.aligned, t("Ausgerichtet", "Aligned"));
-            ui.checkbox(&mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
+            tick(ui, &mut self.opt.aligned, t("Ausgerichtet", "Aligned"));
+            tick(ui, &mut self.opt.all_layers, t("Alle Ebenen", "All Layers"));
             if self.d().is_some_and(|d| d.plane.is_some()) {
-                ui.checkbox(&mut self.opt.in_plane, t("In Perspektive", "In Perspective")).on_hover_text(t("Folgt der Fläche aus „Fluchtpunkt“", "Follows the plane from Vanishing Point"));
+                tick(ui, &mut self.opt.in_plane, t("In Perspektive", "In Perspective")).on_hover_text(t("Folgt der Fläche aus „Fluchtpunkt“", "Follows the plane from Vanishing Point"));
             }
         }
         if self.masking() && !matches!(x, Tool::Correct | Tool::SelectBrush) {
@@ -669,15 +669,15 @@ impl App {
         });
         choice(ui, "gradient-kind", &mut self.opt.gradient_kind, &gradient_kinds(), 100.0);
         pct(ui, t("Deckkraft", "Opacity"), &mut self.opt.fill_opacity);
-        ui.checkbox(&mut self.opt.gradient_reverse, t("Umkehren", "Reverse"));
-        ui.checkbox(&mut self.opt.gradient_dither, t("Dithering", "Dither"));
+        tick(ui, &mut self.opt.gradient_reverse, t("Umkehren", "Reverse"));
+        tick(ui, &mut self.opt.gradient_dither, t("Dithering", "Dither"));
     }
 
     /// Farbe mit „ohne“ zur Auswahl.
     fn paint_choice(ui: &mut Ui, label: &str, c: &mut Option<[u8; 4]>, def: [u8; 4]) -> bool {
         ui.label(RichText::new(label).color(tk().muted).size(11.5));
         let mut on = c.is_some();
-        let mut ch = ui.checkbox(&mut on, "").on_hover_text(label).changed();
+        let mut ch = tick(ui, &mut on, "").on_hover_text(label).changed();
         if ch {
             *c = on.then_some(def);
         }

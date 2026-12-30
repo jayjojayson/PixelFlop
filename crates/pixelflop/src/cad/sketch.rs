@@ -1764,9 +1764,9 @@ impl App {
         };
         ui.label(RichText::new(text).size(12.0).color(col));
         hint(ui, t("Blau ist noch beweglich. Ein Profil entsteht, wo Linien eine Fläche umschließen.", "Blue can still move. A profile appears where lines enclose an area."));
-        ui.checkbox(&mut s.opt.grid, t("Am Raster fangen", "Snap to grid"));
-        ui.checkbox(&mut s.opt.guides, t("Ausrichtungslinien", "Alignment lines"));
-        ui.checkbox(&mut s.opt.sizes, t("Maße an den Linien", "Sizes on the lines")).on_hover_text(t("Anklicken ändert die Zahl. Diese Maße stehen nur in der Skizze, für Zeichnung und Ausgabe zählt das Werkzeug „Bemaßen“.", "Click a number to change it. These sizes only appear in the sketch, drawings and exports use the Dimension tool."));
+        crate::widgets::tick(ui, &mut s.opt.grid, t("Am Raster fangen", "Snap to grid"));
+        crate::widgets::tick(ui, &mut s.opt.guides, t("Ausrichtungslinien", "Alignment lines"));
+        crate::widgets::tick(ui, &mut s.opt.sizes, t("Maße an den Linien", "Sizes on the lines")).on_hover_text(t("Anklicken ändert die Zahl. Diese Maße stehen nur in der Skizze, für Zeichnung und Ausgabe zählt das Werkzeug „Bemaßen“.", "Click a number to change it. These sizes only appear in the sketch, drawings and exports use the Dimension tool."));
         section(ui, s.tool.name());
         match s.tool {
             CadCmd::DrawPolygon => {
@@ -1774,7 +1774,7 @@ impl App {
                     ui.label(t("Ecken", "Sides"));
                     ui.add(DragValue::new(&mut s.opt.sides).range(3..=64));
                 });
-                ui.checkbox(&mut s.opt.flat, t("Maß über die Seiten statt über die Ecken", "Measure across sides instead of corners"));
+                crate::widgets::tick(ui, &mut s.opt.flat, t("Maß über die Seiten statt über die Ecken", "Measure across sides instead of corners"));
             }
             CadCmd::PolygonSide => {
                 ui.horizontal(|ui| {
@@ -1793,7 +1793,7 @@ impl App {
         }
         if s.gathers() {
             let was = s.opt.many;
-            ui.checkbox(&mut s.opt.many, t("Mehrere Stellen anklicken", "Click several places")).on_hover_text(t("Jeder Klick setzt eine weitere Mitte, alle bekommen dieselbe Größe. Ohne Haken bestimmt der zweite Klick die Größe.", "Each click adds another center, all get the same size. When off, the second click sets the size."));
+            crate::widgets::tick(ui, &mut s.opt.many, t("Mehrere Stellen anklicken", "Click several places")).on_hover_text(t("Jeder Klick setzt eine weitere Mitte, alle bekommen dieselbe Größe. Ohne Haken bestimmt der zweite Klick die Größe.", "Each click adds another center, all get the same size. When off, the second click sets the size."));
             if s.opt.many != was {
                 s.reset();
             }
@@ -1810,7 +1810,7 @@ impl App {
             s.sizes_ui(ui);
             let v: Vec<Id> = s.sel.iter().copied().filter(|i| s.sk.curves.contains_key(i)).collect();
             let mut aux = v.iter().all(|i| s.sk.curves[i].aux);
-            if ui.checkbox(&mut aux, t("Hilfslinie", "Construction Line")).changed() {
+            if crate::widgets::tick(ui, &mut aux, t("Hilfslinie", "Construction Line")).changed() {
                 s.toggle_aux(&v);
             }
         }
@@ -1840,12 +1840,12 @@ impl App {
                 section(ui, t("Auswahl", "Selection"));
                 let mut aux = c.aux;
                 s.sizes_ui(ui);
-                if ui.checkbox(&mut aux, t("Hilfslinie", "Construction Line")).changed() {
+                if crate::widgets::tick(ui, &mut aux, t("Hilfslinie", "Construction Line")).changed() {
                     s.toggle_aux(&[i]);
                 }
                 let quiet = s.sk.lengths().into_iter().find(|l| l.0 == i).and_then(|l| s.sk.sized(&l.1)).filter(|r| matches!(s.sk.rules[r], Rule::Dim { quiet: true, .. }));
                 if let Some(r) = quiet {
-                    if ui.button(t("Als Bemaßung übernehmen", "Turn into a dimension")).clicked() {
+                    if crate::widgets::primary(ui, t("Als Bemaßung übernehmen", "Turn into a dimension")).clicked() {
                         s.change(|k, _| {
                             if let Some(Rule::Dim { quiet, .. }) = k.rules.get_mut(&r) {
                                 *quiet = false;
@@ -1866,8 +1866,8 @@ fn text_ui(ui: &mut Ui, text: &mut String, font: &mut String, size: &mut f64, bo
     }
     ui.horizontal(|ui| {
         ui.add(DragValue::new(size).range(0.5..=1000.0).suffix(" mm").speed(0.2));
-        ui.checkbox(bold, t("Fett", "Bold"));
-        ui.checkbox(italic, t("Kursiv", "Italic"));
+        crate::widgets::tick(ui, bold, t("Fett", "Bold"));
+        crate::widgets::tick(ui, italic, t("Kursiv", "Italic"));
     });
 }
 impl CadDoc {

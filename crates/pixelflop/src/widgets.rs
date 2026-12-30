@@ -39,25 +39,46 @@ fn on_accent() -> Color32 {
     let k = tk();
     if k.accent.intensity() > 0.6 { if k.dark { k.bg } else { Color32::BLACK } } else { Color32::WHITE }
 }
-/// Farbiges Kästchen für die Einstellungen: gefüllt, wenn es an ist, sonst zart getönt.
-pub fn tick(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
+/// Farben für Kästchen und Punkte: gefüllt, wenn sie an sind, sonst zart getönt.
+fn tint(ui: &mut Ui, full: bool) {
+    let k = tk();
+    let w = &mut ui.visuals_mut().widgets;
+    for (v, glow) in [(&mut w.inactive, 0.0), (&mut w.hovered, 0.12), (&mut w.active, 0.12)] {
+        v.bg_fill = if full { k.accent.lerp_to_gamma(k.accent2, glow * 4.0) } else { k.accent.gamma_multiply(0.14 + glow) };
+        v.bg_stroke = Stroke::new(1.3, k.accent.gamma_multiply(if full { 1.0 } else { 0.7 }));
+        v.fg_stroke = Stroke::new(2.0, on_accent());
+    }
+    // Die Schrift behält ihre Farbe, nur das Kästchen ist farbig.
+    ui.visuals_mut().override_text_color = Some(k.text);
+}
+/// Kästchen in der Farbe des Themas, überall statt `ui.checkbox`.
+pub fn tick(ui: &mut Ui, on: &mut bool, text: impl Into<WidgetText>) -> Response {
     tick_some(ui, on, false, text)
 }
 /// Dasselbe mit einem Strich, wenn nur ein Teil an ist.
-pub fn tick_some(ui: &mut Ui, on: &mut bool, some: bool, text: &str) -> Response {
-    let k = tk();
-    let full = *on || some;
+pub fn tick_some(ui: &mut Ui, on: &mut bool, some: bool, text: impl Into<WidgetText>) -> Response {
     ui.scope(|ui| {
-        let w = &mut ui.visuals_mut().widgets;
-        for (v, glow) in [(&mut w.inactive, 0.0), (&mut w.hovered, 0.12), (&mut w.active, 0.12)] {
-            v.bg_fill = if full { k.accent.lerp_to_gamma(k.accent2, glow * 4.0) } else { k.accent.gamma_multiply(0.14 + glow) };
-            v.bg_stroke = Stroke::new(1.3, k.accent.gamma_multiply(if full { 1.0 } else { 0.7 }));
-            v.fg_stroke = Stroke::new(2.0, on_accent());
-        }
-        // Die Schrift behält ihre Farbe, nur das Kästchen ist farbig.
-        ui.add(Checkbox::new(on, RichText::new(text).color(k.text)).indeterminate(some))
+        tint(ui, *on || some);
+        ui.add(Checkbox::new(on, text.into()).indeterminate(some))
     })
     .inner
+}
+/// Eins aus mehreren, überall statt `ui.radio`.
+pub fn dot(ui: &mut Ui, on: bool, text: impl Into<WidgetText>) -> Response {
+    ui.scope(|ui| {
+        tint(ui, on);
+        ui.add(RadioButton::new(on, text.into()))
+    })
+    .inner
+}
+/// Dasselbe für einen Wert, der beim Anklicken gesetzt wird.
+pub fn dot_value<T: PartialEq>(ui: &mut Ui, v: &mut T, x: T, text: impl Into<WidgetText>) -> Response {
+    let mut r = dot(ui, *v == x, text);
+    if r.clicked() && *v != x {
+        *v = x;
+        r.mark_changed();
+    }
+    r
 }
 
 /// Hauptknopf eines Dialogs.

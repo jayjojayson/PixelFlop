@@ -257,7 +257,7 @@ impl App {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button(t("Ordner öffnen …", "Open Folder…")).clicked() {
+            if primary(ui, t("Ordner öffnen …", "Open Folder…")).clicked() {
                 cmd = Some(Extra::PicsFolder);
             }
         });
@@ -268,7 +268,7 @@ impl App {
             }
             ui.add_space(3.0);
         }
-        if ui.checkbox(&mut self.set.photo.deep, t("Unterordner einbeziehen", "Include subfolders")).changed() {
+        if tick(ui, &mut self.set.photo.deep, t("Unterordner einbeziehen", "Include subfolders")).changed() {
             self.set.save();
             cmd = Some(Extra::PicsReload);
         }
@@ -863,9 +863,9 @@ impl App {
             Frame::new().fill(k.soft).corner_radius(k.rad(0.8)).inner_margin(Margin::symmetric(9, 7)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(t("{} Fotos gemeinsam einstellen", "Adjust {} photos together").replace("{}", &sel.len().to_string())).font(semibold(12.5)).color(k.accent2));
-                ui.radio_value(&mut (self.pics.alone, self.pics.shift), (false, false), t("Alle bekommen denselben Wert", "All get the same value")).clicked().then(|| (self.pics.alone, self.pics.shift) = (false, false));
-                ui.radio_value(&mut (self.pics.alone, self.pics.shift), (false, true), t("Unterschiede behalten", "Keep differences")).on_hover_text(t("Jedes Foto ändert sich um denselben Betrag, ausgehend von seinem eigenen Wert.", "Each photo changes by the same amount, starting from its own value.")).clicked().then(|| (self.pics.alone, self.pics.shift) = (false, true));
-                ui.radio_value(&mut self.pics.alone, true, t("Nur das aktuelle Foto", "Only the current photo"));
+                dot_value(ui, &mut (self.pics.alone, self.pics.shift), (false, false), t("Alle bekommen denselben Wert", "All get the same value")).clicked().then(|| (self.pics.alone, self.pics.shift) = (false, false));
+                dot_value(ui, &mut (self.pics.alone, self.pics.shift), (false, true), t("Unterschiede behalten", "Keep differences")).on_hover_text(t("Jedes Foto ändert sich um denselben Betrag, ausgehend von seinem eigenen Wert.", "Each photo changes by the same amount, starting from its own value.")).clicked().then(|| (self.pics.alone, self.pics.shift) = (false, true));
+                dot_value(ui, &mut self.pics.alone, true, t("Nur das aktuelle Foto", "Only the current photo"));
             });
             ui.add_space(4.0);
         }
@@ -1116,7 +1116,7 @@ impl App {
                 let s = ui.add(Slider::new(&mut set.thumb, 90.0..=400.0).show_value(false)).on_hover_text(t("Größe der Vorschau", "Preview size"));
                 save = s.drag_stopped() || s.changed() && !s.dragged();
             }
-            if ui.checkbox(&mut set.stack, RichText::new(t("Serien stapeln", "Stack Series")).size(11.5)).on_hover_text(t("Zeigt von jeder Serie nur das beste Bild", "Shows only the best image of each series")).changed() {
+            if tick(ui, &mut set.stack, RichText::new(t("Serien stapeln", "Stack Series")).size(11.5)).on_hover_text(t("Zeigt von jeder Serie nur das beste Bild", "Shows only the best image of each series")).changed() {
                 self.pics.stale = true;
                 save = true;
             }

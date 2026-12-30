@@ -522,7 +522,7 @@ impl App {
                 if p.fresh {
                     field(ui, t("Seiten", "Pages"), |ui| _ = ui.add_sized(vec2(84.0, 24.0), DragValue::new(&mut p.count).range(1..=500)));
                 }
-                ui.checkbox(&mut p.book.facing, t("Doppelseiten wie in einem Buch", "Facing pages, as in a book"));
+                tick(ui, &mut p.book.facing, t("Doppelseiten wie in einem Buch", "Facing pages, as in a book"));
                 field(ui, t("Beschnitt", "Bleed"), |ui| _ = mm(ui, &mut p.book.bleed, 0.0..=50.0));
                 let inner = p.book.facing;
                 let list = [t("Rand oben", "Top Margin"), if inner { t("Rand außen", "Outer Margin") } else { t("Rand rechts", "Right Margin") }, t("Rand unten", "Bottom Margin"), if inner { t("Rand innen", "Inner Margin") } else { t("Rand links", "Left Margin") }];
@@ -551,10 +551,10 @@ impl App {
         field(ui, t("Breite", "Width"), |ui| _ = mm(ui, &mut c.size, 3.0..=2000.0));
         if !qr {
             field(ui, t("Höhe", "Height"), |ui| _ = mm(ui, &mut c.tall, 2.0..=2000.0));
-            ui.checkbox(&mut c.caption, t("Klartext darunter", "Readable text below"));
+            tick(ui, &mut c.caption, t("Klartext darunter", "Readable text below"));
         }
         field(ui, t("Farbe", "Color"), |ui| _ = color_button(ui, &mut c.ink, false, t("Farbe", "Color")));
-        ui.checkbox(&mut c.back, t("Weißer Grund mit Ruhezone", "White background with quiet zone"));
+        tick(ui, &mut c.back, t("Weißer Grund mit Ruhezone", "White background with quiet zone"));
         let r = codes::make(c.code, &c.text, c.safety);
         ui.add_space(6.0);
         let (r0, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
@@ -598,7 +598,7 @@ impl App {
                 x.sel = None;
             }
             let mut raw = x.raw.is_some();
-            if ui.checkbox(&mut raw, t("Als Text", "As Text")).on_hover_text(t("Spalten mit Tabulator, Semikolon oder Komma getrennt, zum Beispiel aus einer Tabellenkalkulation eingefügt", "Columns separated by tab, semicolon or comma, for example pasted from a spreadsheet")).changed() {
+            if tick(ui, &mut raw, t("Als Text", "As Text")).on_hover_text(t("Spalten mit Tabulator, Semikolon oder Komma getrennt, zum Beispiel aus einer Tabellenkalkulation eingefügt", "Columns separated by tab, semicolon or comma, for example pasted from a spreadsheet")).changed() {
                 x.raw = raw.then(|| x.table.to_text());
             }
             if ui.button(t("Datei laden …", "Load File…")).clicked() {
@@ -651,11 +651,11 @@ impl App {
                         cell.align = a;
                     }
                     let mut b = cell.bold.unwrap_or(r < x.table.head);
-                    if ui.checkbox(&mut b, t("Fett", "Bold")).changed() {
+                    if tick(ui, &mut b, t("Fett", "Bold")).changed() {
                         cell.bold = Some(b);
                     }
                     let mut on = cell.fill.is_some();
-                    if ui.checkbox(&mut on, t("Fläche", "Fill")).changed() {
+                    if tick(ui, &mut on, t("Fläche", "Fill")).changed() {
                         cell.fill = on.then_some([255, 236, 170, 255]);
                     }
                     if let Some(f) = &mut cell.fill {
@@ -707,7 +707,7 @@ impl App {
             ui.label(t("Kopfzeilen", "Header Rows"));
             ui.add(DragValue::new(&mut q.head).range(0..=n));
             let mut on = q.head_fill.is_some();
-            if ui.checkbox(&mut on, t("Kopffarbe", "Header Fill")).changed() {
+            if tick(ui, &mut on, t("Kopffarbe", "Header Fill")).changed() {
                 q.head_fill = on.then_some(BRAND);
                 q.head_color = if on { [255; 4] } else { q.color };
             }
@@ -716,7 +716,7 @@ impl App {
                 color_button(ui, &mut q.head_color, false, t("Textfarbe im Kopf", "Header Text Color"));
             }
             let mut on = q.zebra.is_some();
-            if ui.checkbox(&mut on, t("Zeilen abwechselnd färben", "Alternate Row Colors")).changed() {
+            if tick(ui, &mut on, t("Zeilen abwechselnd färben", "Alternate Row Colors")).changed() {
                 q.zebra = on.then_some([240, 243, 250, 255]);
             }
             if let Some(f) = &mut q.zebra {
@@ -729,7 +729,7 @@ impl App {
             color_button(ui, &mut q.line, false, t("Linienfarbe", "Line Color"));
             ui.add(DragValue::new(&mut q.line_width).range(0.1..=100.0).speed(0.1).max_decimals(1).suffix(" px"));
             let mut even = !q.cols.is_empty();
-            if ui.checkbox(&mut even, t("Gleich breite Spalten", "Equal Column Widths")).changed() {
+            if tick(ui, &mut even, t("Gleich breite Spalten", "Equal Column Widths")).changed() {
                 q.cols = if even { vec![1.0; m] } else { vec![] };
             }
         });
@@ -762,8 +762,8 @@ impl App {
             j.pages = if s.trim().is_empty() { vec![] } else { pdfin::range(&s, n) };
         }
         field(ui, t("Beschnitt", "Bleed"), |ui| _ = mm(ui, &mut j.bleed, 0.0..=50.0));
-        ui.checkbox(&mut j.marks, t("Schneid- und Passmarken, Farbkeil", "Crop and registration marks, color bar"));
-        ui.checkbox(&mut j.vectors, t("Text und Formen als Vektoren", "Text and shapes as vectors"));
+        tick(ui, &mut j.marks, t("Schneid- und Passmarken, Farbkeil", "Crop and registration marks, color bar"));
+        tick(ui, &mut j.vectors, t("Text und Formen als Vektoren", "Text and shapes as vectors"));
         let mut how = match j.sheets {
             Sheets::Single => 0,
             Sheets::Spreads => 1,
@@ -805,7 +805,7 @@ impl App {
                     mm(ui, &mut gap[0], 0.0..=100.0);
                     mm(ui, &mut gap[1], 0.0..=100.0);
                 });
-                ui.checkbox(repeat, t("Jede Seite füllt einen ganzen Bogen", "Each page fills a whole sheet"));
+                tick(ui, repeat, t("Jede Seite füllt einen ganzen Bogen", "Each page fills a whole sheet"));
                 let w = *cols as f32 * (size[0] + gap[0]) - gap[0];
                 let h = *rows as f32 * (size[1] + gap[1]) - gap[1];
                 ok = w <= paper[0] + 0.1 && h <= paper[1] + 0.1;
@@ -876,7 +876,7 @@ impl App {
             list.push((Into::Layers, t("Ebenen im offenen Bild", "Layers in the Open Image")));
         }
         field(ui, t("Öffnen als", "Open As"), |ui| _ = choice(ui, "pdf-into", &mut p.into, &list, 210.0));
-        ui.checkbox(&mut p.paper, t("Weißes Papier", "White Paper"));
+        tick(ui, &mut p.paper, t("Weißes Papier", "White Paper"));
         let first = p.on.iter().position(|o| *o);
         if let Some(i) = first {
             let z = p.book.size(i).map(|v| v * p.dpi / 72.0);
@@ -1216,7 +1216,7 @@ fn start_ui(ui: &mut Ui, s: &mut Start) -> End {
         _ => {}
     }
     let (z, n, b) = s.plan();
-    ui.checkbox(&mut s.words, t("Mit Beispieltexten", "With sample text"));
+    tick(ui, &mut s.words, t("Mit Beispieltexten", "With sample text"));
     hint(ui, &format!("{} × {} mm · {} {n} · {} {} mm · 300 dpi", z[0], z[1], t("Seiten:", "Pages:"), t("Beschnitt", "Bleed"), b.bleed));
     footer(ui, t("Anlegen", "Create"), true)
 }

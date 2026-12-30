@@ -563,7 +563,7 @@ impl App {
                 }
             }
         });
-        ui.checkbox(&mut j.keep, t("Teile bleiben, wo sie sind", "Parts stay where they are"));
+        crate::widgets::tick(ui, &mut j.keep, t("Teile bleiben, wo sie sind", "Parts stay where they are"));
         if !j.keep {
             hint(ui, t("Das bewegliche Teil springt so an die zweite Stelle, dass beide Achsen aufeinander liegen.", "The moving part jumps to the second spot so that both axes line up."));
         }
@@ -586,7 +586,7 @@ impl App {
         }
         fault(ui, d, id);
         let mut fixed = c.fixed;
-        if ui.checkbox(&mut fixed, t("Steht fest", "Fixed in place")).changed() {
+        if crate::widgets::tick(ui, &mut fixed, t("Steht fest", "Fixed in place")).changed() {
             d.design.edit(t("Steht fest", "Fixed in place"), |m| if let Some(c) = m.asm.comp_mut(id) { c.fixed = fixed });
             d.touch();
         }
@@ -667,7 +667,7 @@ impl App {
                 asm_num(ui, d, t("Stellung", "Position"), unit, j.value[i].clone(), |m, v| if let Some(j) = m.asm.joint_mut(id) { j.value[i] = v });
             }
             let mut on = j.min[i].is_some() || j.max[i].is_some();
-            if ui.checkbox(&mut on, t("Grenzen", "Limits")).changed() {
+            if crate::widgets::tick(ui, &mut on, t("Grenzen", "Limits")).changed() {
                 let far = if *angle { 90.0 } else { 20.0 };
                 change(d, t("Grenzen", "Limits"), &|j| (j.min[i], j.max[i]) = if on { (Some(0.0.into()), Some(far.into())) } else { (None, None) });
             }
@@ -702,7 +702,7 @@ impl App {
             }
         }
         let mut off = j.off;
-        if ui.checkbox(&mut off, t("Aussetzen", "Suppress")).changed() {
+        if crate::widgets::tick(ui, &mut off, t("Aussetzen", "Suppress")).changed() {
             change(d, t("Aussetzen", "Suppress"), &|j| j.off = off);
         }
         // Formeln, die nicht aufgehen, färben ihr Feld bereits rot.
@@ -769,9 +769,9 @@ impl App {
             ui.label(RichText::new(t("Dauer", "Duration")).color(k.muted));
             ui.add(DragValue::new(&mut s.len).range(0.2..=120.0).speed(0.05).max_decimals(1).suffix(" s"));
         });
-        ui.checkbox(&mut s.soft, t("Weich anfahren und abbremsen", "Ease in and out"));
-        ui.checkbox(&mut s.swing, t("Hin und zurück", "Back and forth"));
-        ui.checkbox(&mut s.stop, t("An Kontakten anhalten", "Stop at contacts"));
+        crate::widgets::tick(ui, &mut s.soft, t("Weich anfahren und abbremsen", "Ease in and out"));
+        crate::widgets::tick(ui, &mut s.swing, t("Hin und zurück", "Back and forth"));
+        crate::widgets::tick(ui, &mut s.stop, t("An Kontakten anhalten", "Stop at contacts"));
         // Eine Zeile je Gelenk mit seinen Marken
         let joints: Vec<u32> = d.design.model.asm.joints.iter().filter(|j| !j.off && j.follow.is_none() && !j.way.free().is_empty()).map(|j| j.id).collect();
         let mut jump = None;
@@ -821,7 +821,7 @@ impl App {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button(t("Animation ausgeben …", "Export Animation…")).clicked() {
+            if crate::widgets::primary(ui, t("Animation ausgeben …", "Export Animation…")).clicked() {
                 self.dialog = Some(Dialog::Ask(Ask::Cad(super::looks::CadAsk::Film(FilmAsk::default()))));
             }
             if ui.button(t("Studie schließen", "Close Study")).clicked() {
@@ -897,7 +897,7 @@ impl App {
         });
         let all: f64 = list.iter().map(|l| l.weight * l.count as f64).sum();
         section(ui, &format!("{} {} · {}", list.iter().map(|l| l.count).sum::<usize>(), t("Teile", "parts"), super::weight(all)));
-        if ui.checkbox(&mut d.numbers, t("Nummern in der Ansicht zeigen", "Show numbers in the view")).changed() {
+        if crate::widgets::tick(ui, &mut d.numbers, t("Nummern in der Ansicht zeigen", "Show numbers in the view")).changed() {
             d.rev += 1;
         }
         footer(ui, t("Als CSV sichern …", "Save as CSV…"), !list.is_empty())
@@ -944,11 +944,11 @@ impl App {
         if a.format == Format::Gif {
             field(ui, "Dithering", |ui| _ = choice(ui, "film-dither", &mut a.opt.dither, &dithers(), 130.0));
         }
-        ui.checkbox(&mut a.lit, t("Mit Licht und Schatten rendern", "Render with light and shadows"));
+        crate::widgets::tick(ui, &mut a.lit, t("Mit Licht und Schatten rendern", "Render with light and shadows"));
         if a.lit {
             field(ui, t("Qualität", "Quality"), |ui| _ = choice(ui, "film-rays", &mut a.rays, &super::studio::qualities(), 130.0));
         } else {
-            ui.checkbox(&mut a.opt.transparency, t("Hintergrund durchsichtig", "Transparent background"));
+            crate::widgets::tick(ui, &mut a.opt.transparency, t("Hintergrund durchsichtig", "Transparent background"));
         }
         if !a.lit && !a.opt.transparency {
             field(ui, t("Hintergrund", "Background"), |ui| _ = color_button(ui, &mut a.opt.matte, false, t("Hintergrundfarbe", "Background color")));
@@ -1000,7 +1000,7 @@ impl App {
                     ui.end_row();
                 }
                 for (i, v) in list.iter().enumerate() {
-                    let x = ui.radio(now == Some(i), "");
+                    let x = crate::widgets::dot(ui, now == Some(i), "");
                     x.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, now == Some(i), &v.name));
                     if x.clicked() {
                         job = Some(Box::new(move |m| _ = m.use_variant(i)));

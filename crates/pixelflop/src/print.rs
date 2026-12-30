@@ -266,7 +266,7 @@ impl App {
                     Fit::Cover => {}
                 }
                 row(ui, t("Exemplare", "Copies"), &mut |ui| _ = ui.add_sized(vec2(70.0, 24.0), DragValue::new(&mut s.copies).range(1..=99)));
-                ui.checkbox(&mut s.marks, t("Schnittmarken", "Crop marks"));
+                tick(ui, &mut s.marks, t("Schnittmarken", "Crop marks"));
                 let p = s.page();
                 let dpi = s.image.w as f32 / (p.image[2] / 25.4);
                 hint(ui, &format!("{:.1} × {:.1} cm, {dpi:.0} dpi", p.image[2] / 10.0, p.image[3] / 10.0));

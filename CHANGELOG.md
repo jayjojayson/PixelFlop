@@ -20,7 +20,7 @@ Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die N
 - **Zeichnungen mit einem Klick ausmalen und umranden:** Das Füllwerkzeug schließt Lücken in den Linien, zieht die Farbe auf Wunsch ein Stück unter die Linien und kann einen Rand zeichnen.
 
 ### Geändert
-- **Farbige Kästchen in den Einstellungen:** Eingeschaltetes ist in der Akzentfarbe gefüllt.
+- **Kästchen und Hauptknöpfe folgen dem Thema:** in den Einstellungen, in den Boxen der Skizze und des 3D-Bereichs, in Bildbearbeitung, Fotos und Dialogen. Eingeschaltetes ist in der Akzentfarbe gefüllt.
 
 ### Behoben
 - In der perspektivischen Ansicht ließen sich lange Kanten in ihrer Mitte oft nicht anklicken, stattdessen wurde die Fläche gewählt.

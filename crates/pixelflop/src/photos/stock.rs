@@ -280,7 +280,7 @@ impl App {
             let n: usize = t.list.iter().map(|g| g.items.len()).sum();
             ui.label(RichText::new(crate::lang::t("Doppelte Fotos", "Duplicate Photos")).font(semibold(16.0)));
             ui.label(RichText::new(format!("{}: {}  ·  {}: {n}", crate::lang::t("Gruppen", "Groups"), t.list.len(), crate::lang::t("Dateien", "Files"))).color(k.muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.button(crate::lang::t("Fertig", "Done")).clicked());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = primary(ui, crate::lang::t("Fertig", "Done")).clicked());
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -476,12 +476,12 @@ impl App {
         let names = Folders::ALL.map(|f| if f == Folders::Flat { t("Keine Unterordner", "No subfolders").to_string() } else { f.path(day).to_string_lossy().replace('\\', "/") });
         let opts: Vec<(Folders, &str)> = Folders::ALL.into_iter().zip(names.iter().map(String::as_str)).collect();
         field(ui, t("Ordner nach Datum", "Date folders"), |ui| _ = choice(ui, "take-folders", &mut r.folders, &opts, 180.0));
-        ui.checkbox(&mut r.videos, t("Auch Videos übernehmen", "Import videos as well"));
-        ui.checkbox(&mut r.rename, t("Dabei umbenennen", "Rename while importing"));
+        tick(ui, &mut r.videos, t("Auch Videos übernehmen", "Import videos as well"));
+        tick(ui, &mut r.rename, t("Dabei umbenennen", "Rename while importing"));
         if r.rename {
             super::ask::pattern_ui(ui, &mut r.pattern);
         }
-        ui.checkbox(&mut r.twice, t("Zweite Sicherung an einem anderen Ort", "Second backup in another place"));
+        tick(ui, &mut r.twice, t("Zweite Sicherung an einem anderen Ort", "Second backup in another place"));
         if r.twice {
             folder(ui, t("Sicherung nach", "Back up to"), t("Ordner für die zweite Sicherung", "Folder for the Second Backup"), &mut r.backup);
         }

@@ -148,8 +148,8 @@ impl App {
         let Some(d) = self.m().filter(|d| d.uid == a.uid) else { return End::Cancel };
         hint(ui, t("Hier liegen Löcher mehrerer Teile übereinander. Was angehakt ist, wird eingesetzt.", "Holes of several parts line up here. Whatever is ticked will be inserted."));
         field(ui, t("Kopfform", "Head"), |ui| _ = choice(ui, "bolt-head", &mut a.wish.head, &[Stock::Socket, Stock::Hex].map(|s| (s, stock_name(s))), 190.0));
-        ui.checkbox(&mut a.wish.washers, t("Unterlegscheiben, wo Platz ist", "Washers where there is room"));
-        ui.checkbox(&mut a.thread, t("Echtes Gewinde", "Real thread"));
+        crate::widgets::tick(ui, &mut a.wish.washers, t("Unterlegscheiben, wo Platz ist", "Washers where there is room"));
+        crate::widgets::tick(ui, &mut a.thread, t("Echtes Gewinde", "Real thread"));
         if a.wish != a.done {
             let st = &d.world.state;
             for (s, b, on) in &mut a.list {
@@ -165,7 +165,7 @@ impl App {
                 let names = s.bodies().iter().map(|b| d.body_name(*b)).collect::<Vec<_>>().join(" + ");
                 match b {
                     Some(b) => {
-                        ui.checkbox(on, bolt_text(b));
+                        crate::widgets::tick(ui, on, bolt_text(b));
                         ui.indent("bolt", |ui| {
                             ui.label(RichText::new(format!("{names} · {} {} mm · {} {} mm", t("Loch", "hole"), num(s.d()), t("Klemmlänge", "grip"), num(b.grip))).size(11.5).color(k.muted));
                             if b.tight {
@@ -229,7 +229,7 @@ impl App {
         let k = tk();
         section(ui, CadCmd::SweepJoint.name());
         field(ui, t("Mindestabstand", "Minimum Distance"), |ui| _ = ui.add_sized(vec2(90.0, 24.0), DragValue::new(&mut self.cad.air).range(0.0..=50.0).speed(0.05).max_decimals(2).suffix(" mm")));
-        if ui.button(t("Durchfahren", "Sweep")).on_hover_text(t("Bewegt das Gelenk über seinen ganzen Bereich und meldet, wo sich Teile zuerst berühren oder zu nah kommen", "Moves the joint through its whole range and reports where parts first touch or come too close")).clicked() {
+        if crate::widgets::primary(ui, t("Durchfahren", "Sweep")).on_hover_text(t("Bewegt das Gelenk über seinen ganzen Bereich und meldet, wo sich Teile zuerst berühren oder zu nah kommen", "Moves the joint through its whole range and reports where parts first touch or come too close")).clicked() {
             self.sweep_run(id);
             return;
         }

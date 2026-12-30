@@ -109,7 +109,7 @@ impl App {
         if slider_log(ui, t("Skalierung", "Scale"), &mut s, 10.0..=400.0, "%").changed() {
             self.opt.clone_scale = s / 100.0;
         }
-        ui.checkbox(&mut self.opt.aligned, t("Ausgerichtet", "Aligned"));
+        tick(ui, &mut self.opt.aligned, t("Ausgerichtet", "Aligned"));
         if ui.button(t("Quelle zurücksetzen", "Reset Source")).clicked() {
             (self.clone_from, self.clone_off, self.plane_off) = (None, None, None);
             (self.opt.clone_turn, self.opt.clone_scale) = (0.0, 1.0);

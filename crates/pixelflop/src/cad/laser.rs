@@ -127,7 +127,7 @@ fn beam_ui(ui: &mut Ui, b: &mut Beam, image: bool) {
         field(ui, t("Zeilenabstand", "Row spacing"), |ui| drag(ui, &mut b.pitch, 0.02..=2.0, 2, "mm"));
     }
     field(ui, t("Volle Leistung S", "Full power S"), |ui| drag(ui, &mut b.full, 1.0..=100_000.0, 0, ""));
-    ui.checkbox(&mut b.air, t("Druckluft einschalten", "Turn on air assist"));
+    crate::widgets::tick(ui, &mut b.air, t("Druckluft einschalten", "Turn on air assist"));
 }
 /// Zeigt Platte, Bild und Wege in ihrer Reihenfolge.
 fn show(ui: &Ui, r: Rect, a: &LaserAsk, frame: Option<V2>) {
@@ -178,7 +178,7 @@ impl App {
                 ScrollArea::vertical().id_salt("laser-side").max_height(470.0).auto_shrink([false, true]).show(ui, |ui| {
                     if let Some(n) = &mut a.nest {
                         n.side(ui, &mut shop);
-                        ui.checkbox(&mut a.bends, t("Biegelinien anritzen", "Score bend lines"));
+                        crate::widgets::tick(ui, &mut a.bends, t("Biegelinien anritzen", "Score bend lines"));
                     }
                     section(ui, t("Maschine", "Machine"));
                     beam_ui(ui, &mut beam, a.image.is_some());
@@ -238,7 +238,7 @@ impl App {
             ui.add(Label::new(RichText::new(&i.name).size(12.0)).truncate());
             field(ui, t("Lage", "Position"), |ui| i.at.iter_mut().zip(["", "mm"]).for_each(|(v, u)| drag(ui, v, -20_000.0..=20_000.0, 1, u)));
             field(ui, t("Breite", "Width"), |ui| drag(ui, &mut i.width, 1.0..=20_000.0, 1, "mm"));
-            ui.checkbox(&mut i.invert, t("Umkehren", "Invert"));
+            crate::widgets::tick(ui, &mut i.invert, t("Umkehren", "Invert"));
         }
         ui.horizontal(|ui| {
             if ui.button(t("Bild wählen …", "Choose Image…")).clicked() {

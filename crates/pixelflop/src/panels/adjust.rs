@@ -244,7 +244,7 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
             ch |= slider_ex(ui, t("Farbton", "Hue"), &mut r[0], -180.0..=180.0, "°", false, Some(&hue)).changed();
             ch |= s(ui, t("Sättigung", "Saturation"), &mut r[1], -100.0, 100.0, "");
             ch |= s(ui, t("Helligkeit", "Lightness"), &mut r[2], -100.0, 100.0, "");
-            if ui.checkbox(colorize, t("Färben", "Colorize")).changed() {
+            if tick(ui, colorize, t("Färben", "Colorize")).changed() {
                 ranges[0] = if *colorize { [30.0, 25.0, 0.0] } else { [0.0; 3] };
                 ch = true;
             }
@@ -266,7 +266,7 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
             {
                 ch |= slider_ex(ui, n, &mut v[i], -100.0..=100.0, "", false, Some(&[rgb(a), Color32::from_gray(130), rgb(b)])).changed();
             }
-            ch |= ui.checkbox(preserve_luminosity, t("Luminanz erhalten", "Preserve Luminosity")).changed();
+            ch |= tick(ui, preserve_luminosity, t("Luminanz erhalten", "Preserve Luminosity")).changed();
         }
         Adjustment::BlackWhite { weights, tint } => {
             for (i, n) in [t("Rottöne", "Reds"), t("Gelbtöne", "Yellows"), t("Grüntöne", "Greens"), t("Cyantöne", "Cyans"), t("Blautöne", "Blues"), t("Magentatöne", "Magentas")].iter().enumerate() {
@@ -274,7 +274,7 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
             }
             ui.horizontal(|ui| {
                 let mut on = tint.is_some();
-                if ui.checkbox(&mut on, t("Farbton", "Tint")).changed() {
+                if tick(ui, &mut on, t("Farbton", "Tint")).changed() {
                     *tint = on.then_some([225, 211, 179]);
                     ch = true;
                 }
@@ -294,10 +294,10 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
                 }
             });
             ch |= s(ui, t("Dichte", "Density"), density, 1.0, 100.0, "%");
-            ch |= ui.checkbox(preserve_luminosity, t("Luminanz erhalten", "Preserve Luminosity")).changed();
+            ch |= tick(ui, preserve_luminosity, t("Luminanz erhalten", "Preserve Luminosity")).changed();
         }
         Adjustment::ChannelMixer { rows, monochrome } => {
-            if ui.checkbox(monochrome, t("Monochrom", "Monochrome")).changed() {
+            if tick(ui, monochrome, t("Monochrom", "Monochrome")).changed() {
                 if *monochrome {
                     rows[0] = [40.0, 40.0, 20.0, 0.0];
                 } else {
@@ -325,7 +325,7 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
             for (i, n) in ["Cyan", "Magenta", t("Gelb", "Yellow"), t("Schwarz", "Black")].iter().enumerate() {
                 ch |= s(ui, n, &mut r[i], -100.0, 100.0, "%");
             }
-            ch |= ui.checkbox(absolute, t("Absolut", "Absolute")).changed();
+            ch |= tick(ui, absolute, t("Absolut", "Absolute")).changed();
         }
         Adjustment::GradientMap { stops, reverse } => {
             if let Some(g) = crate::library::gradient_row(ui, vec2(36.0, 18.0)) {
@@ -333,7 +333,7 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
                 ch = true;
             }
             ch |= gradient_editor(ui, stops);
-            ch |= ui.checkbox(reverse, t("Umkehren", "Reverse")).changed();
+            ch |= tick(ui, reverse, t("Umkehren", "Reverse")).changed();
         }
         Adjustment::ColorLookup(l) => {
             hint(ui, &l.as_ref().map_or(t("Keine Farbtabelle geladen", "No lookup table loaded").to_string(), |l| l.name.clone()));
@@ -367,7 +367,7 @@ pub fn adjust_ui(ui: &mut Ui, a: &mut Adjustment, hist: Option<&Hist>, st: &mut 
             ch |= s(ui, t("Stärke", "Amount"), amount, 0.0, 100.0, "%");
             ch |= s(ui, t("Korngröße", "Grain Size"), size, 1.0, 20.0, "px");
             ch |= s(ui, t("Unregelmäßigkeit", "Roughness"), roughness, 0.0, 100.0, "%");
-            ch |= ui.checkbox(color, t("Farbiges Korn", "Colored Grain")).changed();
+            ch |= tick(ui, color, t("Farbiges Korn", "Colored Grain")).changed();
         }
         Adjustment::Invert => hint(ui, t("Diese Korrektur hat keine Einstellungen.", "This adjustment has no settings.")),
         Adjustment::Posterize { levels } => ch |= s(ui, t("Stufen", "Levels"), levels, 2.0, 64.0, ""),

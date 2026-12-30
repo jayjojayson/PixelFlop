@@ -395,7 +395,7 @@ impl App {
         if slider(ui, t("Durchsicht", "Transparency"), &mut clear, 0.0..=100.0, "%").changed() {
             change(d, t("Durchsicht", "Transparency"), &|l| l.clear = Some(clear / 100.0));
         }
-        if ui.checkbox(&mut metal, t("Metallisch", "Metallic")).changed() {
+        if crate::widgets::tick(ui, &mut metal, t("Metallisch", "Metallic")).changed() {
             change(d, t("Metallisch", "Metallic"), &|l| l.metal = Some(metal));
         }
         let own = skin.as_ref().map(|s| s.grain).filter(|g| matches!(g, Grain::Image(_)));
@@ -536,7 +536,7 @@ impl App {
             };
             legend(ui, c, s, match w { What::Added => t("neu", "new"), What::Removed => t("entfallen", "removed"), What::Changed => t("geändert", "changed") });
         }
-        if ui.button(t("Vergleich beenden", "End Comparison")).clicked() {
+        if crate::widgets::primary(ui, t("Vergleich beenden", "End Comparison")).clicked() {
             (d.diff, d.rev) = (None, d.rev + 1);
         }
     }
@@ -599,18 +599,18 @@ impl App {
         ui.add_space(4.0);
         ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             if d.path.is_some() {
-                ui.radio_value(&mut c.with, With::Saved, t("Zuletzt gesicherter Stand", "Last saved version"));
+                crate::widgets::dot_value(ui, &mut c.with, With::Saved, t("Zuletzt gesicherter Stand", "Last saved version"));
             }
             for (i, v) in d.past.iter().enumerate().rev() {
-                ui.radio_value(&mut c.with, With::Past(i), stamp_text(v.time, &v.note));
+                crate::widgets::dot_value(ui, &mut c.with, With::Past(i), stamp_text(v.time, &v.note));
             }
             for o in self.cad.docs.iter().filter(|o| o.uid != d.uid) {
-                ui.radio_value(&mut c.with, With::Open(o.uid), &o.title);
+                crate::widgets::dot_value(ui, &mut c.with, With::Open(o.uid), &o.title);
             }
             ui.horizontal(|ui| {
                 let file = matches!(c.with, With::File(_));
                 let name = if let With::File(p) = &c.with { p.file_name().map(|n| n.to_string_lossy().into_owned()) } else { None };
-                if ui.radio(file, name.unwrap_or_else(|| t("Andere Datei", "Another file").into())).clicked() && !file {
+                if crate::widgets::dot(ui, file, name.unwrap_or_else(|| t("Andere Datei", "Another file").into())).clicked() && !file {
                     c.with = With::File(PathBuf::new());
                 }
                 if ui.button(t("Wählen …", "Choose…")).clicked() {
@@ -670,7 +670,7 @@ impl App {
             let e = ui.add(TextEdit::singleline(note).hint_text(t("Name für diesen Stand", "Name for this version")).desired_width(210.0));
             e.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, t("Name für diesen Stand", "Name for this version")));
             ui.add_enabled_ui(!note.trim().is_empty(), |ui| {
-                if ui.button(t("Stand festhalten", "Keep Version")).clicked() {
+                if crate::widgets::primary(ui, t("Stand festhalten", "Keep Version")).clicked() {
                     let m = d.to_save();
                     remember(&mut d.past, &m, crate::update::now(), note.trim().into());
                     note.clear();

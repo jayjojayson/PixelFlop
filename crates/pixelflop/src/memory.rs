@@ -142,7 +142,7 @@ impl App {
                 self.docs.iter_mut().for_each(|d| d.hist.max_steps = n);
             }
         });
-        ui.checkbox(&mut self.set.memory.keep, t("Protokoll gespeicherter Bilder nach dem Schließen behalten", "Keep the history of saved images after closing"));
+        tick(ui, &mut self.set.memory.keep, t("Protokoll gespeicherter Bilder nach dem Schließen behalten", "Keep the history of saved images after closing"));
         hint(ui, t("Gilt für PixelFlop-Projekte und bleibt auf diesem Computer. Wer eine Projektdatei weitergibt, gibt das Protokoll nicht mit.", "Applies to PixelFlop projects and stays on this computer. Sharing a project file does not share its history."));
         ui.horizontal(|ui| {
             ui.add_enabled_ui(self.set.memory.keep, |ui| {

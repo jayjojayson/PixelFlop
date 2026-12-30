@@ -697,7 +697,7 @@ impl App {
                 view::between(d, &a.0, &b.0).iter().for_each(|(n, v)| fact(ui, n, v));
             }
             ui.add_space(6.0);
-            if ui.button(t("Messen beenden", "Stop measuring")).clicked() {
+            if crate::widgets::primary(ui, t("Messen beenden", "Stop measuring")).clicked() {
                 d.mode = Mode::Idle;
                 d.rev += 1;
             }

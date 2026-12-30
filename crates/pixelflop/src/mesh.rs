@@ -255,7 +255,7 @@ impl App {
             vline(ui);
             match &mut m.kind {
                 Kind::Puppet { pins, lines } => {
-                    ui.checkbox(lines, t("Gitter zeigen", "Show Mesh"));
+                    tick(ui, lines, t("Gitter zeigen", "Show Mesh"));
                     if ui.add_enabled(!pins.is_empty(), Button::new(t("Pins entfernen", "Remove Pins"))).clicked() {
                         pins.clear();
                         ch = true;

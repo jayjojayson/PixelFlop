@@ -1042,7 +1042,7 @@ impl App {
                     ch |= slider(ui, t("Qualität", "Quality"), &mut e.quality, 1.0..=100.0, "").changed();
                 }
                 if e.format.has_alpha() {
-                    ch |= ui.checkbox(&mut e.transparency, t("Transparenz erhalten", "Keep transparency")).changed();
+                    ch |= tick(ui, &mut e.transparency, t("Transparenz erhalten", "Keep transparency")).changed();
                 }
                 if !e.format.has_alpha() || !e.transparency {
                     field(ui, t("Hintergrund", "Background"), |ui| ch |= color_button(ui, &mut e.matte, false, t("Hintergrundfarbe", "Background color")));
@@ -1065,18 +1065,18 @@ impl App {
                     } else if e.color.is_cmyk() && !e.format.has_cmyk() {
                         hint(ui, t("Dieses Format kennt kein CMYK, die Farben werden nach sRGB umgerechnet.", "This format has no CMYK, colors are converted to sRGB."));
                     } else {
-                        ch |= ui.checkbox(&mut e.srgb, t("In sRGB umwandeln", "Convert to sRGB")).on_hover_text(format!("{} {}", t("Sonst bleibt es bei:", "Otherwise stays in:"), own.name)).changed();
+                        ch |= tick(ui, &mut e.srgb, t("In sRGB umwandeln", "Convert to sRGB")).on_hover_text(format!("{} {}", t("Sonst bleibt es bei:", "Otherwise stays in:"), own.name)).changed();
                     }
                 }
                 if e.format.has_profile() {
-                    ch |= ui.checkbox(&mut e.embed, t("Farbprofil einbetten", "Embed color profile")).changed();
+                    ch |= tick(ui, &mut e.embed, t("Farbprofil einbetten", "Embed color profile")).changed();
                 }
                 if pixelflop_core::meta::holds(e.format) {
                     if (FileInfo { shot: None, ..e.info.clone() }) != FileInfo::default() {
-                        ch |= ui.checkbox(&mut e.keep[0], t("Datei-Informationen mitschreiben", "Include file info")).on_hover_text(t("Titel, Urheber, Stichwörter und Copyright", "Title, author, keywords and copyright")).changed();
+                        ch |= tick(ui, &mut e.keep[0], t("Datei-Informationen mitschreiben", "Include file info")).on_hover_text(t("Titel, Urheber, Stichwörter und Copyright", "Title, author, keywords and copyright")).changed();
                     }
                     if e.info.shot.is_some() {
-                        ch |= ui.checkbox(&mut e.keep[1], t("Aufnahmedaten mitschreiben", "Include shot data")).on_hover_text(t("Kamera, Zeitpunkt und Ort", "Camera, time and location")).changed();
+                        ch |= tick(ui, &mut e.keep[1], t("Aufnahmedaten mitschreiben", "Include shot data")).on_hover_text(t("Kamera, Zeitpunkt und Ort", "Camera, time and location")).changed();
                     }
                 }
                 ch |= slider_log(ui, t("Skalierung", "Scale"), &mut e.scale, 1.0..=400.0, "%").changed();
@@ -1276,7 +1276,7 @@ impl App {
                         });
                     });
                 });
-                ui.checkbox(&mut show, t("Vorschau", "Preview"));
+                tick(ui, &mut show, t("Vorschau", "Preview"));
                 if *before != *s.style || show != s.show {
                     s.show = show;
                     s.fresh = false;
@@ -1293,7 +1293,7 @@ impl App {
                 let mut ch = false;
                 field(ui, t("Farbe", "Color"), |ui| ch |= color_button(ui, &mut m.color, false, t("Gesuchte Farbe", "Target color")));
                 ch |= slider(ui, t("Toleranz", "Fuzziness"), &mut m.fuzz, 0.0..=200.0, "").changed();
-                ch |= ui.checkbox(&mut m.invert, t("Umkehren", "Invert")).changed();
+                ch |= tick(ui, &mut m.invert, t("Umkehren", "Invert")).changed();
                 m.job.stale |= ch;
                 let v = view_choice(ui, &mut m.show);
                 self.after_view(v, dlg);
@@ -1427,7 +1427,7 @@ impl App {
                     Op::Calc(c) => self.calc_ui(ui, c),
                 };
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut l.show, t("Vorschau", "Preview")).changed() {
+                    if tick(ui, &mut l.show, t("Vorschau", "Preview")).changed() {
                         ch = true;
                         if !l.show {
                             let uid = l.uid;
@@ -1705,7 +1705,7 @@ fn style_ui(ui: &mut Ui, s: &mut LayerStyle, tab: usize) {
             slider(ui, t("Weichzeichnen", "Soften"), soften, 0.0..=16.0, "px");
             slider(ui, t("Winkel", "Angle"), angle, -180.0..=180.0, "°");
             slider(ui, t("Höhe", "Altitude"), altitude, 0.0..=90.0, "°");
-            ui.checkbox(down, t("Nach unten", "Down"));
+            tick(ui, down, t("Nach unten", "Down"));
             ui.horizontal(|ui| {
                 hint(ui, t("Lichter", "Highlight"));
                 color3_button(ui, highlight, t("Lichterfarbe", "Highlight color"));
@@ -1723,7 +1723,7 @@ fn style_ui(ui: &mut Ui, s: &mut LayerStyle, tab: usize) {
             slider(ui, t("Winkel", "Angle"), angle, -180.0..=180.0, "°");
             slider(ui, t("Abstand", "Distance"), distance, 1.0..=250.0, "px");
             slider(ui, t("Größe", "Size"), size, 0.0..=250.0, "px");
-            ui.checkbox(invert, t("Umkehren", "Invert"));
+            tick(ui, invert, t("Umkehren", "Invert"));
         }
         6 => over(ui, &mut s.color),
         7 => over(ui, &mut s.gradient),

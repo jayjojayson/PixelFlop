@@ -749,7 +749,7 @@ impl App {
         }
         if ok {
             let mut show = b.show;
-            if ui.checkbox(&mut show, t("Ergebnis zeigen", "Show result")).changed() {
+            if crate::widgets::tick(ui, &mut show, t("Ergebnis zeigen", "Show result")).changed() {
                 (b.show, b.stale) = (show, true);
             }
         }
@@ -787,10 +787,10 @@ impl App {
             field(ui, t("Zugabe oben", "Extra on top"), |ui| drag(ui, &mut j.stock[1], 0.0..=200.0, 1, "mm"));
             field(ui, t("Zugabe unten", "Extra below"), |ui| drag(ui, &mut j.stock[2], 0.0..=200.0, 1, "mm"));
             field(ui, t("Nullpunkt", "Zero point"), |ui| _ = choice(ui, "mill-zero", &mut j.zero, &[(Zero::Corner, t("Ecke vorn links", "Front left corner")), (Zero::Center, t("Mitte", "Center")), (Zero::Model, t("wie im Modell", "as in the model"))], 112.0));
-            ui.checkbox(&mut j.bed, t("z = 0 unten statt oben", "z = 0 at the bottom instead of the top"));
+            crate::widgets::tick(ui, &mut j.bed, t("z = 0 unten statt oben", "z = 0 at the bottom instead of the top"));
             field(ui, t("Sicherheitshöhe", "Safe height"), |ui| drag(ui, &mut j.safe, 0.5..=100.0, 1, "mm"));
-            ui.checkbox(&mut j.climb, t("Gleichlauf", "Climb milling"));
-            ui.checkbox(&mut j.coolant, t("Kühlung einschalten", "Turn on coolant"));
+            crate::widgets::tick(ui, &mut j.climb, t("Gleichlauf", "Climb milling"));
+            crate::widgets::tick(ui, &mut j.coolant, t("Kühlung einschalten", "Turn on coolant"));
         });
         fold(ui, t("Werkzeugtabelle", "Tool Table"), |ui| tools_ui(ui, &mut j));
         section(ui, t("Arbeitsgänge", "Operations"));
@@ -801,7 +801,7 @@ impl App {
         for (i, o) in j.ops.iter_mut().enumerate() {
             ui.push_id(("op", i), |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut o.on, "").on_hover_text(t("Mitrechnen", "Include"));
+                    crate::widgets::tick(ui, &mut o.on, "").on_hover_text(t("Mitrechnen", "Include"));
                     ui.label(RichText::new(work_name(o.work)).font(semibold(12.5))).on_hover_text(work_tip(o.work));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Trash, 20.0, false, t("Löschen", "Delete")).clicked() {
@@ -911,8 +911,8 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            b.stale |= ui.checkbox(&mut b.paths, t("Bahnen", "Paths")).changed();
-            b.stale |= ui.checkbox(&mut b.air, t("Eilgänge", "Rapid moves")).changed();
+            b.stale |= crate::widgets::tick(ui, &mut b.paths, t("Bahnen", "Paths")).changed();
+            b.stale |= crate::widgets::tick(ui, &mut b.air, t("Eilgänge", "Rapid moves")).changed();
         });
         let minutes: f64 = m.plan.paths.iter().map(cam::Path::minutes).sum();
         let size = m.plan.stock.size();
@@ -936,7 +936,7 @@ impl App {
         let old = j.post;
         let opts: Vec<(Post, &str)> = Post::ALL.iter().map(|p| (p.0, p.1)).collect();
         field(ui, t("Steuerung", "Controller"), |ui| _ = choice(ui, "mill-post", &mut j.post, &opts, 112.0));
-        let save = !m.plan.paths.is_empty() && ui.button(t("G-Code sichern …", "Save G-Code…")).clicked();
+        let save = !m.plan.paths.is_empty() && crate::widgets::primary(ui, t("G-Code sichern …", "Save G-Code…")).clicked();
         hint(ui, t("Vor dem ersten Lauf in der Steuerung prüfen und ohne Material probefahren.", "Check it in the controller and do a dry run without material first."));
         if j.post != old {
             if let Some(d) = self.mm() {
@@ -981,10 +981,10 @@ impl App {
             drag(ui, &mut s.infill, 0.0..=100.0, 0, "%");
             _ = choice(ui, "fill", &mut s.fill, &Fill::ALL.map(|f| (f, fill_name(f))), 70.0);
         });
-        ui.checkbox(&mut s.support, t("Stützen unter Überhängen", "Supports under overhangs"));
+        crate::widgets::tick(ui, &mut s.support, t("Stützen unter Überhängen", "Supports under overhangs"));
         ui.horizontal(|ui| {
             let mut on = s.brim > 0.0;
-            if ui.checkbox(&mut on, t("Rand gegen Ablösen", "Brim against warping")).changed() {
+            if crate::widgets::tick(ui, &mut on, t("Rand gegen Ablösen", "Brim against warping")).changed() {
                 s.brim = if on { 5.0 } else { 0.0 };
             }
         });
@@ -994,7 +994,7 @@ impl App {
                 field(ui, t("Schichten oben", "Top layers"), |ui| whole(ui, &mut s.top, 0..=100));
                 field(ui, t("Schichten unten", "Bottom layers"), |ui| whole(ui, &mut s.bottom, 0..=100));
                 field(ui, t("Naht", "Seam"), |ui| _ = choice(ui, "seam", &mut s.seam, &[(Seam::Back, t("hinten", "at the back")), (Seam::Near, t("am nächsten Punkt", "nearest point")), (Seam::Corner, t("in Ecken", "in corners"))], 112.0));
-                ui.checkbox(&mut s.vase, t("Vase: eine Wand ohne Naht", "Vase: one wall without a seam"));
+                crate::widgets::tick(ui, &mut s.vase, t("Vase: eine Wand ohne Naht", "Vase: one wall without a seam"));
             });
             fold(ui, t("Stützen und Rand", "Supports and Brim"), |ui| {
                 field(ui, t("Stützen ab", "Support from"), |ui| drag(ui, &mut s.limit, 10.0..=89.0, 0, "°"));
@@ -1019,7 +1019,7 @@ impl App {
             fold(ui, t("Drucker", "Printer"), |ui| {
                 up_ui(ui, "print-up", &mut s.up);
                 field(ui, t("Bauraum", "Build volume"), |ui| s.bed.iter_mut().zip(["", "", "mm"]).for_each(|(v, u)| drag(ui, v, 20.0..=3000.0, 0, u)));
-                ui.checkbox(&mut s.round, t("Rundes Druckbett", "Round print bed"));
+                crate::widgets::tick(ui, &mut s.round, t("Rundes Druckbett", "Round print bed"));
                 field(ui, t("Düsenweite", "Nozzle size"), |ui| {
                     let was = s.nozzle;
                     drag(ui, &mut s.nozzle, 0.1..=2.0, 2, "mm");
@@ -1066,7 +1066,7 @@ impl App {
         if let Some(l) = j.layers.get(at - 1) {
             hint(ui, &format!("{} · z = {} mm · {} s", t("Schicht {} von {}", "Layer {} of {}").replacen("{}", &at.to_string(), 1).replacen("{}", &n.to_string(), 1), num((l.z * 1000.0).round() / 1000.0), l.seconds.round()));
         }
-        b.stale |= ui.checkbox(&mut b.below, t("Schichten darunter zeigen", "Show layers below")).changed();
+        b.stale |= crate::widgets::tick(ui, &mut b.below, t("Schichten darunter zeigen", "Show layers below")).changed();
         ui.horizontal_wrapped(|ui| {
             for x in print::Kind::ALL.iter().filter(|x| j.layers.iter().any(|l| l.roads.iter().any(|r| r.kind == **x))) {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
@@ -1139,7 +1139,7 @@ impl App {
                     head(ui, t("Fest", "Fixed"), 0, i, &h.faces, &mut pick, &mut gone, "");
                     ui.horizontal(|ui| {
                         for (a, n) in ["X", "Y", "Z"].into_iter().enumerate() {
-                            ui.checkbox(&mut h.axes[a], n);
+                            crate::widgets::tick(ui, &mut h.axes[a], n);
                         }
                     });
                 });
@@ -1185,7 +1185,7 @@ impl App {
                 }
             });
             let mut g = s.gravity != [0.0; 3];
-            if ui.checkbox(&mut g, t("Eigengewicht", "Own weight")).changed() {
+            if crate::widgets::tick(ui, &mut g, t("Eigengewicht", "Own weight")).changed() {
                 s.gravity = if g { [0.0, 0.0, -9.81] } else { [0.0; 3] };
             }
         }
@@ -1229,7 +1229,7 @@ impl App {
                 }
             });
             if !heat {
-                ui.checkbox(&mut s.grow, t("Wärmedehnung mitrechnen", "Include thermal expansion"));
+                crate::widgets::tick(ui, &mut s.grow, t("Wärmedehnung mitrechnen", "Include thermal expansion"));
             }
         }
         if s.kind == fem::Kind::Save {

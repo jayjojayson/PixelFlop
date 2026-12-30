@@ -59,8 +59,8 @@ pub fn fill_ui(ui: &mut Ui, f: &mut FillSpec) -> bool {
             ch |= slider(ui, t("Winkel", "Angle"), angle, -180.0..=180.0, "°").changed();
             ch |= slider(ui, t("Skalierung", "Scale"), scale, 10.0..=300.0, "%").changed();
             ui.horizontal(|ui| {
-                ch |= ui.checkbox(&mut g.reverse, t("Umkehren", "Reverse")).changed();
-                ch |= ui.checkbox(&mut g.dither, t("Dithering", "Dither")).changed();
+                ch |= tick(ui, &mut g.reverse, t("Umkehren", "Reverse")).changed();
+                ch |= tick(ui, &mut g.dither, t("Dithering", "Dither")).changed();
             });
         }
         FillSpec::Pattern { kind, a, b, size } => {
@@ -90,7 +90,7 @@ pub fn filter_params(ui: &mut Ui, id: &str, v: &mut [f32]) -> bool {
         let n = t(p.de, p.en);
         if p.unit == "bool" {
             let mut on = *v > 0.5;
-            if ui.checkbox(&mut on, n).changed() {
+            if tick(ui, &mut on, n).changed() {
                 *v = f32::from(u8::from(on));
                 ch = true;
             }
@@ -323,7 +323,7 @@ impl App {
                 for (i, f) in s.filters.iter_mut().enumerate() {
                     let n = filters::find(&f.id).map_or(f.id.as_str(), |f| t(f.de, f.en)).to_string();
                     ui.horizontal(|ui| {
-                        ch |= ui.checkbox(&mut f.enabled, n.as_str()).changed();
+                        ch |= tick(ui, &mut f.enabled, n.as_str()).changed();
                         if icon_button(ui, Icon::Trash, 20.0, false, t("Filter entfernen", "Remove filter")).clicked() {
                             del = Some(i);
                         }
@@ -411,7 +411,7 @@ fn shape_ui(ui: &mut Ui, s: &mut ShapeSpec) -> bool {
     }
     if !s.is_line() {
         let mut on = s.fill.is_some();
-        if ui.checkbox(&mut on, t("Fläche", "Fill")).changed() {
+        if tick(ui, &mut on, t("Fläche", "Fill")).changed() {
             s.fill = on.then_some(FillSpec::Solid([79, 140, 255, 255]));
             ch = true;
         }
@@ -421,7 +421,7 @@ fn shape_ui(ui: &mut Ui, s: &mut ShapeSpec) -> bool {
     }
     ui.horizontal(|ui| {
         let mut on = s.stroke.is_some();
-        if ui.checkbox(&mut on, t("Kontur", "Stroke")).changed() {
+        if tick(ui, &mut on, t("Kontur", "Stroke")).changed() {
             s.stroke = on.then_some([0, 0, 0, 255]);
             ch = true;
         }
