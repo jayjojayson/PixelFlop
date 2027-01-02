@@ -27,11 +27,18 @@ pub enum Grain {
     /// Überlappende runde Schliffe.
     Pearled,
     Striped,
+    Leather,
+    Granite,
+    Bricks,
+    Tiles,
+    Planks,
+    /// Reihen von Dachziegeln.
+    Shingles,
     /// Eigenes Bild des Modells.
     Image(u32),
 }
 impl Grain {
-    pub const ALL: [Grain; 12] = [Grain::Wood, Grain::Brushed, Grain::Turned, Grain::Sunburst, Grain::Pearled, Grain::Striped, Grain::Carbon, Grain::Fabric, Grain::Concrete, Grain::Marble, Grain::Checker, Grain::Layers];
+    pub const ALL: [Grain; 18] = [Grain::Wood, Grain::Brushed, Grain::Turned, Grain::Sunburst, Grain::Pearled, Grain::Striped, Grain::Carbon, Grain::Fabric, Grain::Concrete, Grain::Marble, Grain::Checker, Grain::Layers, Grain::Leather, Grain::Granite, Grain::Bricks, Grain::Tiles, Grain::Planks, Grain::Shingles];
     pub fn name(self, de: bool) -> &'static str {
         let (d, e) = match self {
             Grain::Wood => ("Holz", "Wood"),
@@ -46,6 +53,12 @@ impl Grain {
             Grain::Marble => ("Marmor", "Marble"),
             Grain::Checker => ("Schachbrett", "Checkerboard"),
             Grain::Layers => ("Druckschichten", "Print layers"),
+            Grain::Leather => ("Leder", "Leather"),
+            Grain::Granite => ("Granit", "Granite"),
+            Grain::Bricks => ("Mauerziegel", "Bricks"),
+            Grain::Tiles => ("Fliesen", "Tiles"),
+            Grain::Planks => ("Dielen", "Floorboards"),
+            Grain::Shingles => ("Dachziegel", "Roof tiles"),
             Grain::Image(_) => ("Eigenes Bild", "Custom image"),
         };
         if de { d } else { e }
@@ -56,7 +69,18 @@ impl Grain {
     }
     /// Übliche Größe in Millimetern. Holz hat damit Jahresringe in natürlicher Breite.
     pub fn usual(self) -> f64 {
-        if self == Grain::Wood { REAL } else { 40.0 }
+        match self {
+            Grain::Wood => REAL,
+            Grain::Granite => 60.0,
+            Grain::Bricks => 500.0,
+            Grain::Tiles => 600.0,
+            Grain::Planks | Grain::Shingles => 1200.0,
+            _ => 40.0,
+        }
+    }
+    /// Gibt es dieses Muster erst seit Fassung 4 der Modelldatei?
+    pub fn late(self) -> bool {
+        matches!(self, Grain::Leather | Grain::Granite | Grain::Bricks | Grain::Tiles | Grain::Planks | Grain::Shingles)
     }
 }
 const REAL: f64 = 60.0;
@@ -122,6 +146,70 @@ fn noise(x: f32, y: f32, nx: i32, ny: i32, seed: u32) -> f32 {
     a + (b - a) * s(v)
 }
 const SIDE: usize = 256;
+/// Abstand zum nächsten und zum zweitnächsten von zufällig verstreuten Punkten, dazu eine Zahl, die zum nächsten gehört.
+fn cells(x: f32, y: f32, n: i32, seed: u32) -> (f32, f32, f32) {
+    let (i, j) = (x.floor() as i32, y.floor() as i32);
+    let dice = |i: i32, j: i32, s: u32| noise(i.rem_euclid(n) as f32, j.rem_euclid(n) as f32, n, n, seed + s);
+    let mut best = (9.0f32, 9.0f32, 0.0f32);
+    for (a, b) in (-1..=1).flat_map(|a| (-1..=1).map(move |b| (i + a, j + b))) {
+        let d = (a as f32 + 0.15 + 0.7 * dice(a, b, 0) - x).hypot(b as f32 + 0.15 + 0.7 * dice(a, b, 1) - y);
+        if d < best.0 {
+            best = (d, best.0, dice(a, b, 2));
+        } else if d < best.1 {
+            best.1 = d;
+        }
+    }
+    best
+}
+/// Farbe der Fugen zwischen Ziegeln und Fliesen.
+const JOINT: [f32; 3] = [186.0, 182.0, 174.0];
+/// Helligkeit und Anteil der Fuge.
+fn laid(grain: Grain, x: f32, y: f32) -> (f32, f32) {
+    let n = SIDE as f32;
+    let dice = |a: i32, b: i32| noise(a as f32, b as f32, 64, 64, 31);
+    // Abstand zum Rand eines Feldes in Bildpunkten, weich über einen Punkt
+    let gap = |d: f32, w: f32| (1.0 - (d - w)).clamp(0.0, 1.0);
+    let side = |u: f32, w: f32| u.min(w - u);
+    match grain {
+        Grain::Bricks => {
+            let (w, h) = (n / 2.0, n / 6.0);
+            let r = (y / h).floor();
+            let u = x + if r as i32 % 2 == 0 { 0.0 } else { w / 2.0 };
+            let c = (u / w).floor() as i32 % 2;
+            let d = side(u.rem_euclid(w), w).min(side(y - r * h, h));
+            (0.8 + 0.32 * dice(c, r as i32) + 0.16 * (noise(x / 3.0, y / 3.0, 86, 86, 33) - 0.5), gap(d, 2.0))
+        }
+        Grain::Tiles => {
+            let w = n / 2.0;
+            let (c, r) = ((x / w).floor(), (y / w).floor());
+            let d = side(x - c * w, w).min(side(y - r * w, w));
+            (0.96 + 0.06 * dice(c as i32, r as i32), gap(d, 1.0))
+        }
+        Grain::Planks => {
+            let h = n / 8.0;
+            let r = (y / h).floor();
+            let cut = dice(r as i32, 40) * n;
+            let u = (x - cut).rem_euclid(n);
+            let c = (u / (n / 2.0)).floor();
+            let d = side(y - r * h, h).min(side(u - c * n / 2.0, n / 2.0));
+            // Lange, schmale Maserung, in jeder Diele anders.
+            let (s, v) = (r as u32 * 7 + c as u32 * 3, y - r * h);
+            let vein = noise(u / n * 6.0, v * 0.9, 6, 64, 50 + s) * 0.6 + noise(u / n * 24.0, v * 2.0, 24, 128, 90 + s) * 0.4;
+            ((0.78 + 0.26 * dice(c as i32 + 3, r as i32) + 0.24 * (vein - 0.5)) * (1.0 - 0.55 * gap(d, 0.0)), 0.0)
+        }
+        Grain::Shingles => {
+            let (w, h) = (n / 6.0, n / 4.0);
+            let r = (y / h).floor();
+            let u = x + if r as i32 % 2 == 0 { 0.0 } else { w / 2.0 };
+            let c = (u / w).floor() as i32 % 6;
+            // Unten (im Bild groß) hell, darunter liegt der Schatten auf der nächsten Reihe.
+            let (a, b) = (u.rem_euclid(w), (y - r * h) / h);
+            let shade = 0.62 + 0.42 * b.powf(0.6) - 0.5 * (1.0 - b * 7.0).max(0.0);
+            (shade * (0.88 + 0.22 * dice(c, r as i32)) * (0.9 + 0.16 * (a / w * std::f32::consts::PI).sin()) * (1.0 - 0.5 * gap(side(a, w), 0.3)), 0.0)
+        }
+        _ => (1.0, 0.0),
+    }
+}
 impl Tex {
     /// Muster in der Farbe des Körpers oder ein eigenes Bild. Holz richtet sich nach den Maßen des Körpers.
     pub fn new(skin: &Skin, base: [u8; 3], m: &Model, b: &Bounds) -> Option<Tex> {
@@ -185,10 +273,23 @@ impl Tex {
                     let arc = yf + 40.0 * u * (1.0 - u);
                     0.7 + 0.28 * u + 0.12 * (noise(0.5, arc / 2.0, 1, 128, 21) - 0.5)
                 }
+                Grain::Leather => {
+                    // Narben: flache Kissen mit dunklen Rinnen, darüber größere Falten.
+                    let (a, b, c) = cells(xf / n * 26.0, yf / n * 26.0, 26, 41);
+                    let rim = ((b - a) * 3.4).min(1.0);
+                    0.62 + 0.3 * rim.sqrt() + 0.08 * c + 0.14 * (layered(xf, yf, 4, 45) - 0.5)
+                }
+                Grain::Granite => {
+                    let (a, _, c) = cells(xf / n * 44.0, yf / n * 44.0, 44, 51);
+                    let (_, _, big) = cells(xf / n * 18.0, yf / n * 18.0, 18, 57);
+                    let grain = if c < 0.2 { 0.46 } else if c > 0.8 { 1.14 } else { 0.78 + 0.3 * c };
+                    grain * (1.0 - 0.12 * a) * (0.9 + 0.18 * big)
+                }
+                Grain::Bricks | Grain::Tiles | Grain::Planks | Grain::Shingles => laid(skin.grain, xf, yf).0,
                 Grain::Wood | Grain::Turned | Grain::Sunburst | Grain::Image(_) => 1.0,
             }
         };
-        let px = (0..SIDE * SIDE).map(|i| { let k = tone(i % SIDE, i / SIDE); let c = base.map(|c| (c as f32 * k).clamp(0.0, 255.0) as u8); [c[0], c[1], c[2], 255] }).collect();
+        let px = (0..SIDE * SIDE).map(|i| { let (x, y) = (i % SIDE, i / SIDE); let k = tone(x, y); let j = laid(skin.grain, x as f32, y as f32).1; let c: [u8; 3] = std::array::from_fn(|i| (base[i] as f32 * k * (1.0 - j) + JOINT[i] * j).clamp(0.0, 255.0) as u8); [c[0], c[1], c[2], 255] }).collect();
         Some(Tex { w: SIDE, h: SIDE, px: Arc::new(px), size, wood: None })
     }
     fn pick(&self, u: f64, v: f64) -> [f32; 3] {

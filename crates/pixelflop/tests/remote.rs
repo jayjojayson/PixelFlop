@@ -437,3 +437,47 @@ fn making_and_analysis_over_mcp() {
     let v = ok(&mut s, "laser_cut", json!({"model": m, "copies": 2, "sheet": [200, 120], "settings": {"out": "svg", "kerf": 0.2}, "path": d.join("platte.svg")}));
     assert!(v["sheets"][0]["cuts"] == 2 && d.join("platte.svg").exists(), "{v}");
 }
+
+#[test]
+fn labels_surfaces_and_drawings_over_mcp() {
+    let d = dir();
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({}))["model"].clone();
+    let v = ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "primitive", "shape": "box", "on": "xy", "at": [0, 0, 0], "size": [40, 20, 10], "op": "new"}}));
+    let b = v["bodies"][0]["body"].clone();
+    ok(&mut s, "set_body", json!({"model": m, "body": b, "surface": "Oak"}));
+    assert_eq!(call(&mut s, "set_body", json!({"model": m, "body": b, "surface": "Nope"}))["isError"], true);
+    ok(&mut s, "add_label", json!({"model": m, "kind": "text", "at": [20, 10, 10], "text": "Ecke"}));
+    ok(&mut s, "add_label", json!({"model": m, "at": [-20, -10, 10], "to": [20, -10, 10]}));
+    let v = ok(&mut s, "describe_model", json!({"model": m}));
+    let l = v["labels"].as_array().unwrap();
+    assert_eq!((l.len(), l[0]["text"].as_str()), (2, Some("Ecke")), "{v}");
+    ok(&mut s, "add_label", json!({"model": m, "label": l[1]["label"], "delete": true}));
+    assert_eq!(ok(&mut s, "describe_model", json!({"model": m}))["labels"].as_array().unwrap().len(), 1);
+    let v = ok(&mut s, "line_drawing", json!({"model": m, "view": "iso", "pixels": [300, 200]}));
+    let v = ok(&mut s, "describe_image", json!({"document": v["document"]}));
+    assert_eq!((v["width"].as_i64(), v["height"].as_i64()), (Some(300), Some(200)), "{v}");
+    assert!(v["layers"].as_array().unwrap().len() >= 3, "{v}");
+    let v = ok(&mut s, "render_model", json!({"model": m, "view": "iso", "pixels": [96, 64], "quality": 4, "smooth": 0.8, "layers": true}));
+    let v = ok(&mut s, "describe_image", json!({"document": v["document"]}));
+    assert!(v["layers"].as_array().unwrap().len() >= 3, "{v}");
+    let p = d.join("klein.png");
+    ok(&mut s, "render_model", json!({"model": m, "pixels": [64, 48], "quality": 2, "smooth": 0, "path": p}));
+    assert!(p.metadata().unwrap().len() > 100);
+}
+
+#[test]
+fn a_building_over_mcp() {
+    dir();
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({}))["model"].clone();
+    ok(&mut s, "add_sketch", json!({"model": m, "shapes": [{"type": "rectangle", "corner": [0, 0], "width": 7000, "height": 5000}, {"type": "path", "points": [[4000, 0], [4000, 5000]], "closed": false}]}));
+    ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "wall", "sketch": 1, "t": 240, "h": 2500}}));
+    let v = ok(&mut s, "set_building", json!({"model": m, "add_storey": true, "name": "Oben", "rooms": [{"at": [1500, 2500, 100], "name": "Kitchen"}]}));
+    assert_eq!((v["storeys"].as_array().unwrap().len(), v["rooms"].as_array().unwrap().len()), (2, 4), "{v}");
+    assert!(v.to_string().contains("Oben") && v.to_string().contains("Kitchen"), "{v}");
+    for f in [json!({"type": "stairs", "on": "xy", "at": [300, 4300, 0], "rise": 2700, "width": 900, "going": 240}), json!({"type": "furnish", "piece": "sofa", "on": "xy", "at": [1700, 200, 0], "turn": 180}), json!({"type": "roof", "shape": "hip", "pitch": 30, "over": 500, "t": 220})] {
+        ok(&mut s, "add_feature", json!({"model": m, "feature": f}));
+    }
+    assert_eq!(call(&mut s, "set_building", json!({"model": m, "rooms": [{"at": [90000, 0, 0], "name": "x"}]}))["isError"], true);
+}

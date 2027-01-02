@@ -38,6 +38,8 @@ pub enum Group {
     Calc,
     Output,
     View,
+    /// Hinweise, Maße und Nummern am Modell.
+    Mark,
     /// Auswahlhilfen, auch während ein Schritt offen ist.
     Pick,
     /// Nur beim Skizzieren.
@@ -69,6 +71,7 @@ impl Group {
             Group::Insert => t("Einfügen", "Insert"),
             Group::Output => t("Ausgabe", "Output"),
             Group::View => t("Ansicht", "View"),
+            Group::Mark => t("Beschriften", "Label"),
             Group::Draw => t("Zeichnen", "Draw"),
             Group::Change => t("Bearbeiten", "Edit"),
             Group::Rule => t("Bedingungen", "Constraints"),
@@ -142,6 +145,11 @@ cads! {
     Door House CadDoor "" false "Tür" "Door" "Tür mit Rahmen und Blatt in eine Wand setzen" "Put a door with frame and leaf into a wall";
     Window House CadWindow "" false "Fenster" "Window" "Fenster mit Rahmen und Scheibe in eine Wand setzen" "Put a window with frame and pane into a wall";
     Gap House CadGap "" false "Durchbruch" "Wall Opening" "Eine Wand ohne Rahmen öffnen" "Open up a wall without a frame";
+    Slab House CadSlab "" false "Decke" "Floor Slab" "Decke auf die Wände legen oder eine Bodenplatte darunter" "Put a ceiling on the walls or a base slab below them";
+    Roof House CadRoof "" false "Dach" "Roof" "Sattel-, Walm- oder Pultdach auf die Wände setzen" "Put a gable, hip or shed roof on the walls";
+    Stairs House CadStairs "" false "Treppe" "Stairs" "Gerade, mit Podest oder gewendelt, samt Geländer und Öffnung in der Decke" "Straight, with landing or spiral, with railing and the opening in the slab";
+    Furnish House CadFurnish "" false "Einrichten" "Furnish" "Möbel, Küche und Bad als fertige Teile in jeder Größe aufstellen" "Place furniture, kitchen and bathroom parts in any size";
+    Storeys House CadStoreys "" false "Geschosse und Räume" "Storeys and Rooms" "Geschosse aufsetzen und einzeln zeigen, Räume benennen, Flächen ablesen" "Add storeys and show them one by one, name rooms, read their areas";
     FloorPlan House CadFloor "" false "Grundriss" "Floor Plan" "Zeichnungsblatt mit Wänden, Türen, Fenstern und Raumflächen" "Drawing sheet with walls, doors, windows and room areas";
     SkinPull Skin SkinPull "" false "Fläche ziehen" "Pull Surface" "Linien einer Skizze zu einer Fläche ohne Dicke ziehen" "Pull sketch lines into a surface without thickness";
     SkinTurn Skin SkinTurn "" false "Fläche drehen" "Revolve Surface" "Linien um eine Achse zu einer Fläche drehen" "Spin lines around an axis into a surface";
@@ -242,6 +250,7 @@ cads! {
     Drawing Output CadSheet "" false "Technische Zeichnung" "Technical Drawing" "Blatt mit Ansichten, Maßen, Schriftfeld und Stückliste" "Sheet with views, dimensions, title block and parts list";
     ExportSketch Output Curve "" false "Skizze als DXF oder SVG" "Sketch as DXF or SVG" "Für Laser, Fräse oder Plotter" "For laser cutters, mills or plotters";
     Render Output CadRender "" true "Rendern" "Render" "Bild mit Licht, Schatten und Spiegelungen berechnen" "Calculate an image with light, shadows and reflections";
+    Inked Output CadInk "" true "Strichzeichnung" "Line Drawing" "Umriss, Kanten und verdeckte Linien der Ansicht als Vektorebenen, etwa für Anleitungen" "Outline, edges and hidden lines of the view as vector layers, for manuals and the like";
     ToImage Output Image "" true "Ansicht als Bild" "View as Image" "Die Ansicht in der Bildbearbeitung öffnen" "Open the view in the image editor";
     Play View StepPlay "" true "Aufbau abspielen" "Play Construction" "Zeigt, wie das Modell Schritt für Schritt entsteht" "Shows how the model is built step by step";
     Fit View CadFit "" true "Alles zeigen" "Show All" "Ansicht passend zoomen" "Zoom to fit";
@@ -251,6 +260,12 @@ cads! {
     Side View CadTop "" true "Von rechts" "From the Right" "Auf die rechte Seite schauen" "Look at the right side";
     LookAt View Eye "" false "Auf Fläche schauen" "Look at Face" "Senkrecht auf die gewählte Fläche" "Straight at the selected face";
     SaveView View CadViews "" false "Ansicht merken" "Save View" "Blick, Schnitt und Sichtbarkeit unter einem Namen festhalten" "Keep camera, section and visibility under a name";
+    NoteText Mark CadLeader "" true "Hinweis" "Note" "Text mit Hinweislinie, der an seiner Stelle am Modell bleibt" "Text with a leader line that stays at its spot on the model";
+    NoteSize Mark CadNoteSize "" true "Maß am Modell" "Model Dimension" "Abstand zweier Stellen als Maßlinie am Modell" "Distance between two spots as a dimension line on the model";
+    NoteNumber Mark CadNoteNumber "" true "Nummer" "Number" "Fortlaufende Nummern mit Hinweislinie" "Consecutive numbers with a leader line";
+    Labels Mark Eye "" true "Beschriftung zeigen" "Show Labels" "Hinweise, Maße und Nummern zeigen, auch in gerenderten Bildern und Strichzeichnungen" "Show notes, dimensions and numbers, also in rendered images and line drawings";
+    Coats View CadCoats "" true "Oberflächen-Bibliothek" "Surface Library" "Fertige Metalle, Hölzer, Steine, Stoffe, Leder, Lacke und Glas zum Aufziehen auf Körper" "Ready metals, woods, stones, fabrics, leathers, lacquers and glass to drag onto bodies";
+    Live View CadLive "" true "Gerenderte Ansicht" "Rendered View" "Licht, Schatten und Spiegelungen direkt in der Ansicht; das Bild wird feiner, solange sie stillsteht" "Light, shadows and reflections right in the view; the image refines while it stands still";
     Quad View CadQuad "" false "Vier Ansichten" "Four Views" "Schräg, von oben, von vorn und von rechts nebeneinander" "Angled, top, front and right side by side";
     Alike Pick CadAlike "" true "Gleiche wählen" "Select Similar" "Alle Kanten oder Flächen gleicher Art und Größe" "All edges or faces of the same kind and size";
     Chain Pick CadChain "" true "Kantenzug wählen" "Select Edge Chain" "Alle Kanten, die ohne Knick anschließen" "All edges that continue without a kink";
@@ -335,7 +350,7 @@ impl Group {
             Group::Sketch | Group::Draw | Group::Output | Group::Sheet => icons::GREEN,
             Group::Build | Group::Check | Group::Kit | Group::Metal | Group::House | Group::Make | Group::Calc => icons::ORANGE,
             Group::Insert | Group::Rule | Group::Asm | Group::Skin | Group::Pick | Group::Sign => icons::VIOLET,
-            Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View | Group::Note => icons::BLUE,
+            Group::Create | Group::Modify | Group::Repeat | Group::Change | Group::View | Group::Mark | Group::Note => icons::BLUE,
         }
     }
 }
@@ -370,7 +385,7 @@ impl CadCmd {
     /// Fenster und Ansichten, die am Modell nichts bauen.
     pub fn shows(self) -> bool {
         use CadCmd::*;
-        matches!(self, Variants | CutList | FlatOut | Nest | Mass | Bend | Zebra | Reach | Compare | History | Render | SaveView | Quad) || matches!(self.group(), Group::Make | Group::Calc)
+        matches!(self, Variants | CutList | FlatOut | Nest | Mass | Bend | Zebra | Reach | Compare | History | Render | SaveView | Quad | Live | Inked) || matches!(self.group(), Group::Make | Group::Calc)
     }
     pub fn draws(self) -> bool {
         matches!(self.group(), Group::Draw | Group::Change | Group::Rule)
@@ -392,7 +407,7 @@ impl CadCmd {
 pub(super) const MAIN: &[CadCmd] = {
     use CadCmd::*;
     &[
-        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, FreeForm, Sculpt, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, Mill, Slice, Stress, ImportMesh, ImportCloud, ImportBoard, ExportStl, Wall, Door, Window, Gap, FloorPlan, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
+        Sketch, Extrude, Revolve, Box, Cylinder, Hole, PushPull, Fillet, Chamfer, Shell, Combine, Move, FreeForm, Sculpt, Gear, Joint, PatRect, PlaneOffset, Params, Measure, PrintCheck, Mill, Slice, Stress, ImportMesh, ImportCloud, ImportBoard, ExportStl, Wall, Door, Window, Gap, Slab, Roof, Stairs, Furnish, Storeys, FloorPlan, Drawing, SheetNew, ViewBase, ViewSide, ViewCut, ViewZoom, SheetTable, SheetOut, SheetDim, SheetAuto, SheetCross, SheetText, SheetRough, SheetWeld, SheetFrame, SheetDatum, SheetBalloon, SheetBalloons, DrawSelect, DrawLine, DrawRect, DrawCircle, DrawArc,
         DrawPolygon, DrawSlot, DrawText, Dim, Trim, Offset, Round, Aux, RuleFlat, RuleSame, RuleParallel, RulePerp, RuleTangent, RuleEqual,
     ]
 };
@@ -418,7 +433,7 @@ const TABS: [&[Group]; 10] = [
     &[Group::Check, Group::Calc],
     &[Group::Make, Group::Output],
     &[Group::Insert],
-    &[Group::View, Group::Pick],
+    &[Group::View, Group::Mark, Group::Pick],
 ];
 /// Reiter der Leiste mit ihren Gruppen.
 fn tabs() -> [Tab; 10] {
@@ -452,6 +467,10 @@ impl App {
             CadCmd::Reach => d.probe.as_ref().is_some_and(|p| matches!(p.what, Probe::Reach(..))),
             CadCmd::Compare => d.diff.is_some(),
             CadCmd::Quad => d.quad.is_some(),
+            CadCmd::Live => d.live.is_some(),
+            CadCmd::Labels => d.labels,
+            CadCmd::NoteText | CadCmd::NoteSize | CadCmd::NoteNumber => matches!(&d.mode, Mode::Mark(m) if super::mark::note_name(m.sort) == c.name()),
+            CadCmd::Coats => self.cad.shelf.open,
             CadCmd::Drawing => matches!(d.mode, Mode::Sheet(_)),
             CadCmd::SheetTable => match &d.mode {
                 Mode::Sheet(e) => d.design.model.sheets.iter().any(|s| s.id == e.id && s.table),
@@ -799,7 +818,7 @@ impl App {
             });
             sub(ui, t("Hilfe", "Help"), |ui| {
                 ui.set_min_width(200.0);
-                for c in [Palette, X(Extra::Connect), CheckUpdate, Website, X(Extra::Issues), About] {
+                for c in [X(Extra::Help), X(Extra::Intro), Palette, X(Extra::Connect), CheckUpdate, Website, X(Extra::Issues), About] {
                     menu_item(ui, c, c.name(), true, None, &mut go);
                 }
                 crate::custom::line(ui);

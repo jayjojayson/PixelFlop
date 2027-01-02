@@ -14,11 +14,7 @@ use pixelflop_core::ops::AlignTo;
 use pixelflop_core::paint::{Sampling, Tone};
 use pixelflop_core::selection::Combine;
 
-fn num(ui: &mut Ui, label: &str, v: &mut f32, r: std::ops::RangeInclusive<f32>, unit: &str, dec: usize) -> bool {
-    ui.label(RichText::new(label).color(tk().muted).size(11.5));
-    let sp = (*r.end() - *r.start()).min(1000.0) / 300.0;
-    ui.add(DragValue::new(v).range(r).speed(sp).max_decimals(dec).suffix(if unit.is_empty() { String::new() } else { format!(" {unit}") }).update_while_editing(false)).on_hover_text(label).changed()
-}
+use crate::widgets::number as num;
 /// Prozentwert für einen Anteil von 0 bis 1.
 fn pct(ui: &mut Ui, label: &str, v: &mut f32) -> bool {
     let mut p = *v * 100.0;
@@ -76,6 +72,15 @@ impl App {
         vline(ui);
         if self.set.simple && self.simple_options(ui) {
             return;
+        }
+        self.tool_options(ui);
+    }
+
+    /// Einstellungen des Werkzeugs, in der Leiste nebeneinander, im Rechtsklick-Menü untereinander.
+    pub fn tool_options(&mut self, ui: &mut Ui) {
+        let (k, tool) = (tk(), self.tool);
+        if self.warp.is_some() {
+            return self.warp_options(ui);
         }
         match tool {
             Tool::Move => {
@@ -160,11 +165,13 @@ impl App {
             Tool::Count => self.count_options(ui),
             Tool::SelectBrush => {
                 let sub = self.opt.combine == Combine::Subtract;
-                for (c, on, i, n) in [(Combine::Add, !sub, Icon::AddTo, t("Der Auswahl hinzufügen", "Add to selection")), (Combine::Subtract, sub, Icon::Subtract, t("Von der Auswahl abziehen (Alt)", "Subtract from selection (Alt)"))] {
-                    if icon_button(ui, i, 26.0, on, n).clicked() {
-                        self.opt.combine = c;
+                in_row(ui, |ui| {
+                    for (c, on, i, n) in [(Combine::Add, !sub, Icon::AddTo, t("Der Auswahl hinzufügen", "Add to selection")), (Combine::Subtract, sub, Icon::Subtract, t("Von der Auswahl abziehen (Alt)", "Subtract from selection (Alt)"))] {
+                        if icon_button(ui, i, 26.0, on, n).clicked() {
+                            self.opt.combine = c;
+                        }
                     }
-                }
+                });
                 vline(ui);
                 self.brush_options(ui, tool);
                 vline(ui);
@@ -172,7 +179,7 @@ impl App {
                 if self.opt.veil {
                     color_button(ui, &mut self.opt.veil_color, false, t("Farbe der Fläche", "Overlay color"));
                 }
-                if self.d().is_some_and(|d| d.doc.selection.is_some()) {
+                if !is_stacked() && self.d().is_some_and(|d| d.doc.selection.is_some()) {
                     for c in [Cmd::Deselect, Cmd::Inverse] {
                         if ui.button(c.name()).clicked() {
                             self.run(c);
@@ -353,7 +360,7 @@ impl App {
     }
 
     fn select_options(&mut self, ui: &mut Ui, x: Tool) {
-        for (c, i, n) in [
+        in_row(ui, |ui| for (c, i, n) in [
             (Combine::Replace, Icon::MarqueeRect, t("Neue Auswahl", "New selection")),
             (Combine::Add, Icon::AddTo, t("Der Auswahl hinzufügen (Umschalt)", "Add to selection (Shift)")),
             (Combine::Subtract, Icon::Subtract, t("Von der Auswahl abziehen (Alt)", "Subtract from selection (Alt)")),
@@ -362,7 +369,7 @@ impl App {
             if icon_button(ui, i, 26.0, self.opt.combine == c, n).clicked() {
                 self.opt.combine = c;
             }
-        }
+        });
         vline(ui);
         match x {
             Tool::MarqueeRect | Tool::MarqueeEllipse => {
@@ -390,7 +397,7 @@ impl App {
             _ => {}
         }
         num(ui, t("Weiche Kante", "Feather"), &mut self.opt.feather, 0.0..=250.0, "px", 1);
-        if self.d().is_some_and(|d| d.doc.selection.is_some()) {
+        if !is_stacked() && self.d().is_some_and(|d| d.doc.selection.is_some()) {
             vline(ui);
             if ui.button(t("Kante verfeinern …", "Refine Edge…")).clicked() {
                 self.run(Cmd::Refine);
@@ -399,21 +406,10 @@ impl App {
     }
 
     fn brush_options(&mut self, ui: &mut Ui, x: Tool) {
-        let b = self.opt.brush_mut(x);
-        let (size, hard) = (b.size, b.hardness);
-        // Pinselvorschau öffnet die Auswahl.
-        let (r, resp) = ui.allocate_exact_size(vec2(44.0, 26.0), Sense::click());
-        let name = t("Pinsel auswählen", "Choose brush");
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
         let k = tk();
-        ui.painter().rect(r, k.rad(0.6), k.panel3, Stroke::new(1.0, if resp.hovered() { k.accent } else { k.border2 }), StrokeKind::Inside);
-        crate::panels::brush_dot(ui.painter(), r.left_center() + vec2(14.0, 0.0), (size / 6.0).clamp(2.0, 9.0), hard, k.text);
-        icons::paint(ui.painter(), Rect::from_center_size(r.right_center() - vec2(11.0, 0.0), Vec2::splat(13.0)), Icon::Down, k.muted);
-        let resp = resp.on_hover_text(name);
-        Popup::from_toggle_button_response(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_width(270.0);
-            self.brush_picker(ui, x);
-        });
+        if !is_stacked() {
+            self.brush_button(ui, x);
+        }
         let b = self.opt.brush_mut(x);
         num(ui, t("Größe", "Size"), &mut b.size, 1.0..=3000.0, "px", 0);
         if x != Tool::Pencil {
@@ -527,6 +523,24 @@ impl App {
             let channel = matches!(self.d().and_then(|d| d.grey()), Some(crate::doc::Grey::Channel(_)));
             ui.label(RichText::new(if channel { t("Ziel: Kanal", "Target: channel") } else { t("Ziel: Maske", "Target: mask") }).color(k.accent2).font(semibold(12.0)));
         }
+    }
+
+    /// Pinselvorschau, die die Auswahl der Pinsel öffnet.
+    fn brush_button(&mut self, ui: &mut Ui, x: Tool) {
+        let b = self.opt.brush_mut(x);
+        let (size, hard) = (b.size, b.hardness);
+        let (r, resp) = ui.allocate_exact_size(vec2(44.0, 26.0), Sense::click());
+        let name = t("Pinsel auswählen", "Choose brush");
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+        let k = tk();
+        ui.painter().rect(r, k.rad(0.6), k.panel3, Stroke::new(1.0, if resp.hovered() { k.accent } else { k.border2 }), StrokeKind::Inside);
+        crate::panels::brush_dot(ui.painter(), r.left_center() + vec2(14.0, 0.0), (size / 6.0).clamp(2.0, 9.0), hard, k.text);
+        icons::paint(ui.painter(), Rect::from_center_size(r.right_center() - vec2(11.0, 0.0), Vec2::splat(13.0)), Icon::Down, k.muted);
+        let resp = resp.on_hover_text(name);
+        Popup::from_toggle_button_response(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(270.0);
+            self.brush_picker(ui, x);
+        });
     }
 
     fn area_options(&mut self, ui: &mut Ui, slice: bool) {
@@ -690,7 +704,7 @@ impl App {
     fn shape_options(&mut self, ui: &mut Ui, x: Tool) {
         choice(ui, "shape-mode", &mut self.opt.shape_mode, &[(ShapeMode::Layer, t("Form", "Shape")), (ShapeMode::Path, t("Pfad", "Path")), (ShapeMode::Pixels, t("Pixel", "Pixels"))], 74.0);
         if self.opt.shape_mode != ShapeMode::Pixels {
-            self.op_buttons(ui, if self.opt.shape_mode == ShapeMode::Layer { t("Neue Ebene", "New Layer") } else { t("Eigener Teilpfad", "Separate Subpath") });
+            in_row(ui, |ui| self.op_buttons(ui, if self.opt.shape_mode == ShapeMode::Layer { t("Neue Ebene", "New Layer") } else { t("Eigener Teilpfad", "Separate Subpath") }));
         }
         vline(ui);
         if x != Tool::ShapeLine {
@@ -735,11 +749,11 @@ impl App {
     }
 
     pub fn path_options(&mut self, ui: &mut Ui) {
-        for x in [Tool::Pen, Tool::PenCurve, Tool::PenFree, Tool::PathSelect] {
+        in_row(ui, |ui| for x in [Tool::Pen, Tool::PenCurve, Tool::PenFree, Tool::PathSelect] {
             self.tool_button(ui, x);
-        }
+        });
         vline(ui);
-        self.op_buttons(ui, t("Eigener Teilpfad", "Separate Subpath"));
+        in_row(ui, |ui| self.op_buttons(ui, t("Eigener Teilpfad", "Separate Subpath")));
         vline(ui);
         let on = self.d().is_some_and(|d| !d.path_work.is_empty());
         for (i, n, tip) in [

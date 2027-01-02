@@ -146,6 +146,12 @@ impl Bulb {
         };
         (k > 0.0).then(|| (l, t, self.c.map(|v| v * k / d2.max(self.near))))
     }
+    /// Zwanzig Zahlen für die Grafikkarte.
+    pub fn pack(&self) -> [u32; 20] {
+        let v = |a: F3, b: f32| [a[0].to_bits(), a[1].to_bits(), a[2].to_bits(), b.to_bits()];
+        let all = [v(self.at, self.half), v(self.n, self.near), v(self.u, self.cone[0]), v(self.v, self.cone[1]), v(self.c, self.form as u8 as f32)];
+        std::array::from_fn(|i| all[i / 4][i % 4])
+    }
     /// Die Leuchte selbst, wie sie sich in glatten Flächen spiegelt.
     pub fn seen(&self, o: F3, d: F3, far: f32) -> F3 {
         let w = add3(self.at, o, -1.0);
@@ -258,6 +264,13 @@ impl Pano {
         let (i, j) = (x.floor() as i64, y as usize);
         let mix = |a: F3, b: F3, k: f32| add3(a.map(|v| v * (1.0 - k)), b, k);
         mix(mix(at(i, j), at(i + 1, j), fx), mix(at(i, j + 1), at(i + 1, j + 1), fx), fy)
+    }
+    /// Bildpunkte, dann Anteile und Summen des Felds, dazu beide Maße.
+    pub(crate) fn pack(&self, color: impl Fn(F3) -> u32 + Sync) -> (Vec<u32>, [u32; 2], [u32; 2]) {
+        let mut v: Vec<u32> = self.px.iter().map(|p| color(*p)).collect();
+        v.extend(self.part.iter().map(|p| p.to_bits()));
+        v.extend(self.sum.iter().map(|p| (*p as f32).to_bits()));
+        (v, [self.w as u32, self.h as u32], [self.grid[0] as u32, self.grid[1] as u32])
     }
     /// Wie wahrscheinlich `pick` eine Richtung liefert, je Raumwinkel.
     pub(crate) fn odds(&self, d: F3) -> f32 {

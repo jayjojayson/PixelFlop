@@ -84,14 +84,7 @@ impl App {
         }
         steps.extend(c.steps());
         steps.push(t("In der KI-App ausprobieren, etwa mit: „Lege in PixelFlop ein neues Bild an und male einen roten Kreis.“", "Try it in the AI app, for example: “Create a new image in PixelFlop and paint a red circle.”"));
-        for (i, s) in steps.iter().enumerate() {
-            ui.horizontal_top(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 9.0, k.soft);
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, (i + 1).to_string(), semibold(11.0), k.accent2);
-                ui.add(Label::new(RichText::new(*s).size(12.5)).wrap());
-            });
-        }
+        crate::guide::steps(ui, &steps);
         let entry = c.entry();
         Frame::new().fill(k.panel2).stroke(Stroke::new(1.0, k.border)).corner_radius(k.rad(0.7)).inner_margin(9.0).show(ui, |ui| {
             ui.set_width(ui.available_width());

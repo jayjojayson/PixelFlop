@@ -376,8 +376,42 @@ pub fn gradient_editor(ui: &mut Ui, stops: &mut Vec<GradientStop>) -> bool {
     changed
 }
 
+thread_local! {
+    static STACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Solange `f` läuft, stehen die Felder der Optionsleiste untereinander, Zahlen als Schieberegler.
+pub fn stacked<R>(f: impl FnOnce() -> R) -> R {
+    let old = STACKED.replace(true);
+    let r = f();
+    STACKED.set(old);
+    r
+}
+pub fn is_stacked() -> bool {
+    STACKED.get()
+}
+/// Zahlenfeld der Optionsleiste. Im Rechtsklick-Menü ein Schieberegler, außer bei Bereichen, die dafür zu weit sind.
+pub fn number(ui: &mut Ui, label: &str, v: &mut f32, r: std::ops::RangeInclusive<f32>, unit: &str, dec: usize) -> bool {
+    let (lo, hi) = (*r.start(), *r.end());
+    if is_stacked() && hi - lo <= 4000.0 {
+        return slider_ex(ui, label, v, r, unit, lo >= 0.0 && hi >= 300.0, None).changed();
+    }
+    let speed = (hi - lo).min(1000.0) / 300.0;
+    let add = |ui: &mut Ui| {
+        ui.label(RichText::new(label).color(tk().muted).size(11.5));
+        ui.add(DragValue::new(v).range(r).speed(speed).max_decimals(dec).suffix(if unit.is_empty() { String::new() } else { format!(" {unit}") }).update_while_editing(false)).on_hover_text(label).changed()
+    };
+    if is_stacked() { ui.horizontal(add).inner } else { add(ui) }
+}
+/// Knöpfe, die auch im Rechtsklick-Menü nebeneinander stehen.
+pub fn in_row<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    if is_stacked() { ui.horizontal_wrapped(f).inner } else { f(ui) }
+}
+
 /// Auswahlfeld für kleine Aufzählungen.
 pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, id: &str, v: &mut T, opts: &[(T, &str)], width: f32) -> bool {
+    if is_stacked() {
+        return crate::quick::chips(ui, v, opts);
+    }
     let cur = opts.iter().find(|o| o.0 == *v).map_or("", |o| o.1);
     let mut changed = false;
     ComboBox::from_id_salt(id).width(width).selected_text(cur).show_ui(ui, |ui| {
@@ -427,6 +461,10 @@ pub fn hint(ui: &mut Ui, text: &str) {
 
 /// Kleine senkrechte Trennlinie für Leisten.
 pub fn vline(ui: &mut Ui) {
+    if is_stacked() {
+        ui.add_space(3.0);
+        return;
+    }
     let (r, _) = ui.allocate_exact_size(vec2(9.0, 20.0), Sense::hover());
     ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, tk().border));
 }

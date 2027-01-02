@@ -137,20 +137,18 @@ fn parts_csv(list: &[Line]) -> String {
     }
     o
 }
-/// Nummern der Stückliste über den Teilen.
-pub fn numbers_ui(d: &CadDoc, eye: &view::Eye, p: &Painter) {
-    let k = tk();
+/// Nummern der Stückliste mit der Mitte ihrer Teile.
+pub fn part_spots(d: &CadDoc) -> Vec<(usize, V3)> {
     let st = d.world.drawn.clone();
+    let mut out = vec![];
     for (i, l) in parts_list(d).iter().enumerate() {
         for ids in &l.at {
             let mut b = Bounds::default();
             ids.iter().filter_map(|b| st.body(*b).ok()).for_each(|x| b.join(&x.solid.bounds()));
-            if let Some(q) = b.min[0].is_finite().then(|| eye.to(b.center())).flatten() {
-                p.circle(q, 11.0, k.panel2.gamma_multiply(0.95), Stroke::new(1.5, k.accent));
-                p.text(q, Align2::CENTER_CENTER, (i + 1).to_string(), semibold(12.0), k.text);
-            }
+            out.extend(b.min[0].is_finite().then(|| (i + 1, b.center())));
         }
     }
+    out
 }
 fn moved(f: &Axes, m: &Map) -> Axes {
     Axes { o: m.at(f.o), x: m.dir(f.x), y: m.dir(f.y) }
@@ -1127,10 +1125,10 @@ pub fn variants_write(m: &Model, name: &str, dir: &Path, ext: &str) -> Result<us
 }
 /// Zeichnet den Film Bild für Bild und schreibt ihn.
 pub fn film_write(d: CadDoc, a: &FilmAsk, shot: &Shot, p: &Path, name: &str) -> io::Result<()> {
-    film_make(d, a, shot, None, p, name, &|_| true).map(|_| ())
+    film_make(None, d, a, shot, None, p, name, &|_| true).map(|_| ())
 }
 /// Wie `film_write`; `go` bekommt den fertigen Anteil und kann abbrechen, dann kommt `false` zurück.
-pub fn film_make(mut d: CadDoc, a: &FilmAsk, shot: &Shot, rect: Option<Rect>, p: &Path, name: &str, go: &(dyn Fn(f32) -> bool + Sync)) -> io::Result<bool> {
+pub fn film_make(beam: Option<&super::beam::Beam>, mut d: CadDoc, a: &FilmAsk, shot: &Shot, rect: Option<Rect>, p: &Path, name: &str, go: &(dyn Fn(f32) -> bool + Sync)) -> io::Result<bool> {
     let bad = |e: String| io::Error::Io(std::io::Error::other(e));
     let mut shot = shot.clone();
     if a.lit && shot.sky.is_none() && let Some(p) = &shot.pano {
@@ -1160,7 +1158,7 @@ pub fn film_make(mut d: CadDoc, a: &FilmAsk, shot: &Shot, rect: Option<Rect>, p:
         let part = |x: f32| (i as f32 + x) / reel.count as f32;
         let b = if a.lit {
             let parts = parts.get_or_insert_with(|| d.render_parts());
-            pixelflop_cad::trace::render(parts, &cam, &shot, &|x| go(part(x))).and_then(|p| PixelBuf::from_raw(size[0] as u32, size[1] as u32, p))
+            super::beam::render(beam, parts, &cam, &shot, &|x| go(part(x))).and_then(|p| PixelBuf::from_raw(size[0] as u32, size[1] as u32, p))
         } else {
             go(part(1.0)).then(|| pixels(d.picture(size[0], size[1], &cam))).flatten()
         };
@@ -1171,6 +1169,7 @@ pub fn film_make(mut d: CadDoc, a: &FilmAsk, shot: &Shot, rect: Option<Rect>, p:
             }
             return Ok(false);
         };
+        let b = super::mark::stamp(b, d.note_layer(&cam, size[0] as u32, size[1] as u32, a.lit.then(|| shot.lens.far())));
         let b = if clear && film.is_none() { b } else { backed(&b, a.opt.matte) };
         if let Some(f) = &mut film {
             f.push(&b.data).map_err(bad)?;

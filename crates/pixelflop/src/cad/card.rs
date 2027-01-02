@@ -133,7 +133,7 @@ impl Card {
             return None;
         }
         let scopes = [ErrorFilter::Validation, ErrorFilter::Internal].map(|f| d.push_error_scope(f));
-        let module = d.create_shader_module(ShaderModuleDescriptor { label: Some("3D-Ansicht"), source: ShaderSource::Wgsl(include_str!("card.wgsl").into()) });
+        let module = d.create_shader_module(ShaderModuleDescriptor { label: Some("3D-Ansicht"), source: ShaderSource::Wgsl(concat!(include_str!("card.wgsl"), include_str!("grain.wgsl")).into()) });
         let group = |visibility: ShaderStages, ty: BufferBindingType| {
             d.create_bind_group_layout(&BindGroupLayoutDescriptor { label: None, entries: &[BindGroupLayoutEntry { binding: 0, visibility, ty: BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None }] })
         };

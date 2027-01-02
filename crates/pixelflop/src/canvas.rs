@@ -1472,6 +1472,8 @@ impl App {
         if !fingers {
             self.pointer(ui, rect, &resp, map.moved(self.ui.fold));
             self.mouse_taps(&resp);
+            let fold = map.moved(self.ui.fold);
+            self.quick_menu(ui, &resp, &|p| fold.doc(p));
         }
 
         // Bild
@@ -1599,7 +1601,8 @@ impl App {
         });
         let typing = ctx.text_edit_focused();
         let free = self.dialog.is_none();
-        let over = resp.contains_pointer() && free;
+        // Bei offenem Menü schließt ein Klick nur das Menü.
+        let over = resp.contains_pointer() && free && self.ui.quick.is_none();
         let Some(pos) = pos else { return };
         let mut p = map.doc(pos);
         let mut map = map;
@@ -2513,7 +2516,7 @@ impl App {
         }
 
         // Laufende Ameisen
-        let hide = matches!(self.act, Act::Paint(_)) || self.xf.as_ref().is_some_and(|x| x.sel.is_none()) || self.warp.is_some() || quick;
+        let hide = self.xf.as_ref().is_some_and(|x| x.sel.is_none()) || self.warp.is_some() || quick;
         if d.shown().selection.is_some() && !hide {
             let phase = (ctx.time() * 12.0) as f32 % 8.0;
             let ants = d.ants();

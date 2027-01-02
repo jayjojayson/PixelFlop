@@ -9,6 +9,7 @@ use crate::theme::{semibold, tk};
 use crate::widgets::{choice, hint, icon_button, primary, section};
 use eframe::egui::*;
 use pixelflop_cad::expr::{Num, Vars, show};
+use pixelflop_cad::furnish::Piece;
 use pixelflop_cad::gears::{Belt, GearKind, SPLINES, THREADS};
 use pixelflop_cad::house::Fit;
 use pixelflop_cad::joints::{Cell, Wrap};
@@ -20,7 +21,8 @@ use pixelflop_cad::warp::Warp;
 use pixelflop_cad::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef, PointRef};
 use pixelflop_cad::region::RegionRef;
 use pixelflop_cad::solid::{Op, Surf};
-use pixelflop_cad::{Error, frame, metal};
+use pixelflop_cad::roof::Shape;
+use pixelflop_cad::{Error, frame, metal, stairs};
 
 /// Was eine Auswahlzeile annimmt.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -163,10 +165,11 @@ pub fn slots(k: &Kind) -> Vec<(Part, &'static str, Want)> {
         Kind::Revolve { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::Axis, t("Achse", "Axis"), Want::Axis)],
         Kind::Sweep { .. } => vec![(Part::Main, t("Profile", "Profiles"), Want::Profile), (Part::Axis, t("Weg", "Path"), Want::Path)],
         Kind::Loft { .. } => vec![(Part::Main, t("Profile der Reihe nach", "Profiles in order"), Want::Profile)],
-        Kind::Primitive { .. } | Kind::Coil { .. } | Kind::Relief { .. } | Kind::Canvas { .. } | Kind::Gear { .. } | Kind::Pulley { .. } | Kind::Splined { .. } | Kind::Brick { .. } => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
+        Kind::Primitive { .. } | Kind::Coil { .. } | Kind::Relief { .. } | Kind::Canvas { .. } | Kind::Gear { .. } | Kind::Pulley { .. } | Kind::Splined { .. } | Kind::Brick { .. } | Kind::Stairs { .. } | Kind::Furnish { .. } => vec![(Part::Plane, t("Ebene oder Fläche", "Plane or face"), Want::Plane)],
         Kind::Hole { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot)],
         Kind::Opening { .. } => vec![(Part::Main, t("Stellen an der Wand", "Positions on the wall"), Want::Spot)],
         Kind::Wall { .. } => vec![(Part::Main, t("Linien", "Lines"), Want::Path)],
+        Kind::Slab { .. } | Kind::Roof { .. } => vec![(Part::Main, t("Wände", "Walls"), Want::Body)],
         Kind::Part { .. } | Kind::Boss { .. } => vec![(Part::Main, t("Stellen", "Positions"), Want::Spot), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Rib { .. } => vec![(Part::Main, t("Linien", "Lines"), Want::Path), (Part::Targets, t("Betroffene Körper", "Affected bodies"), Want::Body)],
         Kind::Thread { .. } => vec![(Part::Main, t("Runde Flächen", "Round faces"), Want::Round)],
@@ -340,6 +343,7 @@ fn bodies_of(k: &mut Kind, p: Part) -> Option<&mut Vec<BodyId>> {
         (Kind::Extrude { targets, .. } | Kind::Sheet { targets, .. } | Kind::Revolve { targets, .. } | Kind::Sweep { targets, .. } | Kind::Loft { targets, .. } | Kind::Primitive { targets, .. } | Kind::Coil { targets, .. } | Kind::Rib { targets, .. } | Kind::Part { targets, .. } | Kind::Boss { targets, .. } | Kind::Snap { targets, .. } | Kind::Grid { targets, .. } | Kind::Gear { targets, .. } | Kind::Pulley { targets, .. } | Kind::Splined { targets, .. } | Kind::Brick { targets, .. } | Kind::Thicken { targets, .. } | Kind::Cage { targets, .. }, Part::Targets) => Some(targets),
         (Kind::Snap { into, .. }, Part::Into) => Some(into),
         (Kind::Split { bodies, .. } | Kind::Move { bodies, .. } | Kind::Scale { bodies, .. } | Kind::Warp { bodies, .. } | Kind::Remove { bodies } | Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::Struts { bodies, .. } | Kind::MeshFix { bodies, .. } | Kind::Stitch { bodies, .. } | Kind::Thicken { bodies, .. } | Kind::Trim { bodies, .. }, Part::Main) => Some(bodies),
+        (Kind::Slab { walls, .. } | Kind::Roof { walls, .. }, Part::Main) => Some(walls),
         (k, Part::Main) => items_of(k).map(|i| &mut i.bodies),
         _ => None,
     }
@@ -352,7 +356,7 @@ fn faces_of(k: &mut Kind) -> Option<&mut Vec<FaceRef>> {
 }
 fn plane_of(k: &mut Kind, p: Part) -> Option<&mut PlaneRef> {
     match (k, p) {
-        (Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Relief { on, .. } | Kind::Canvas { on, .. } | Kind::Gear { on, .. } | Kind::Pulley { on, .. } | Kind::Splined { on, .. } | Kind::Brick { on, .. }, Part::Plane) => Some(on),
+        (Kind::Primitive { on, .. } | Kind::Coil { on, .. } | Kind::Relief { on, .. } | Kind::Canvas { on, .. } | Kind::Gear { on, .. } | Kind::Pulley { on, .. } | Kind::Splined { on, .. } | Kind::Brick { on, .. } | Kind::Stairs { on, .. } | Kind::Furnish { on, .. }, Part::Plane) => Some(on),
         (Kind::Draft { plane, .. } | Kind::Mirror { plane, .. } | Kind::Split { by: plane, .. } | Kind::SplitFace { by: plane, .. } | Kind::ReplaceFace { by: plane, .. } | Kind::Trim { by: plane, .. }, Part::Plane) => Some(plane),
         (Kind::Plane { def: PlaneDef::Offset(p, _) | PlaneDef::Angle(p, ..) | PlaneDef::Middle(p, _) } | Kind::Axis { def: AxisRef::Planes(p, _) } | Kind::Point { def: PointDef::Meet(_, p) }, Part::Plane) => Some(p),
         (Kind::Plane { def: PlaneDef::Middle(_, p) } | Kind::Axis { def: AxisRef::Planes(_, p) }, Part::Plane2) => Some(p),
@@ -561,9 +565,19 @@ fn take_up(k: &mut Kind, part: Part, p: &Pick, at: V3, st: &State) {
             }
         }
         Pick::Plane(n) => {
+            // Ein Klick an die Wand stellt das Stück davor, ein Klick auf den Boden legt die Ebene fest.
+            if let (Kind::Furnish { on, at: a, turn, .. }, Ok(w)) = (&mut *k, st.plane(n)) {
+                if matches!(n, PlaneRef::Face(_)) && w.n()[2].abs() < 0.02 {
+                    if let Ok(f) = st.plane(on) {
+                        let (q, r) = super::building::lean(&f, at, w.n());
+                        (a[0], a[1], *turn) = (q[0].round().into(), q[1].round().into(), r.round().into());
+                    }
+                    return;
+                }
+            }
             let Some(r) = plane_of(k, part) else { return };
             *r = n.clone();
-            if let (Kind::Primitive { at: a, on, .. } | Kind::Coil { at: a, on, .. } | Kind::Gear { at: a, on, .. } | Kind::Pulley { at: a, on, .. } | Kind::Splined { at: a, on, .. } | Kind::Brick { at: a, on, .. }, Ok(f)) = (k, st.plane(n)) {
+            if let (Kind::Primitive { at: a, on, .. } | Kind::Coil { at: a, on, .. } | Kind::Gear { at: a, on, .. } | Kind::Pulley { at: a, on, .. } | Kind::Splined { at: a, on, .. } | Kind::Brick { at: a, on, .. } | Kind::Stairs { at: a, on, .. } | Kind::Furnish { at: a, on, .. }, Ok(f)) = (k, st.plane(n)) {
                 let q = f.to2(at);
                 if matches!(on, PlaneRef::Face(_)) {
                     (a[0], a[1]) = (q[0].round().into(), q[1].round().into());
@@ -727,6 +741,10 @@ pub fn fresh(c: CadCmd, st: &State) -> Option<Kind> {
     Some(match c {
         CadCmd::Rib => Kind::Rib { sketch: open(), curves: vec![], t: n("2"), side: 0, flip: false, web: false, targets: vec![] },
         CadCmd::Wall => Kind::Wall { sketch: open(), curves: vec![], t: n("240"), h: n("2500"), side: 0 },
+        CadCmd::Slab => Kind::Slab { walls: vec![], t: n("200"), over: n("0"), below: false },
+        CadCmd::Roof => Kind::Roof { walls: vec![], shape: Shape::Gable, pitch: n("38"), over: n("500"), t: n("220"), turn: 0, ends: true },
+        CadCmd::Stairs => Kind::Stairs { on: PlaneRef::Xy, at: z(), turn: n("0"), plan: stairs::Plan::Straight, rise: n("2700"), width: n("900"), going: n("270"), n: n("0"), solid: false, right: false, rail: stairs::Rail::Both, cut: true },
+        CadCmd::Furnish => Kind::Furnish { piece: Piece::default(), on: PlaneRef::Xy, at: z(), turn: n("0"), size: Piece::default().size().map(Num::from) },
         CadCmd::Door => Kind::Opening { spots: on_face(), fit: Fit::Door, w: n("885"), h: n("2010"), sill: n("0"), panes: n("1"), left: false, away: false, open: n("0") },
         CadCmd::Window => Kind::Opening { spots: on_face(), fit: Fit::Window, w: n("1200"), h: n("1200"), sill: n("900"), panes: n("2"), left: false, away: false, open: n("0") },
         CadCmd::Gap => Kind::Opening { spots: on_face(), fit: Fit::Gap, w: n("1000"), h: n("2100"), sill: n("0"), panes: n("1"), left: false, away: false, open: n("0") },
@@ -847,7 +865,7 @@ pub fn handles(k: &Kind, st: &State, v: &Vars) -> Vec<Handle> {
         }
         Kind::PushPull { faces, d } | Kind::Dome { faces, h: d } | Kind::SkinCopy { faces, d } => faces.first().and_then(face).map(|(o, dir)| Handle { o, dir, v: get(d) }).into_iter().collect(),
         Kind::Emboss { face: f, h, .. } if set(f) => face(f).map(|(o, dir)| Handle { o, dir, v: get(h) }).into_iter().collect(),
-        Kind::Gear { on, at, .. } | Kind::Pulley { on, at, .. } | Kind::Splined { on, at, .. } | Kind::Brick { on, at, .. } => {
+        Kind::Gear { on, at, .. } | Kind::Pulley { on, at, .. } | Kind::Splined { on, at, .. } | Kind::Brick { on, at, .. } | Kind::Stairs { on, at, .. } | Kind::Furnish { on, at, .. } => {
             let Ok(f) = st.plane(on) else { return vec![] };
             let a = at.each_ref().map(get);
             vec![Handle { o: f.up([0.0, a[1]], a[2]), dir: f.x, v: a[0] }, Handle { o: f.up([a[0], 0.0], a[2]), dir: f.y, v: a[1] }, Handle { o: f.at([a[0], a[1]]), dir: f.n(), v: a[2] }]
@@ -940,7 +958,7 @@ pub fn pull(k: &mut Kind, i: usize, v: f64) {
             }
         }
         Kind::SkinPull { a: d, .. } | Kind::SkinCopy { d, .. } | Kind::PushPull { d, .. } | Kind::Dome { h: d, .. } | Kind::Emboss { h: d, .. } | Kind::Plane { def: PlaneDef::Offset(_, d) } => *d = v.into(),
-        Kind::Gear { at, .. } | Kind::Pulley { at, .. } | Kind::Splined { at, .. } | Kind::Brick { at, .. } | Kind::Point { def: PointDef::At(at) } => at[i] = v.into(),
+        Kind::Gear { at, .. } | Kind::Pulley { at, .. } | Kind::Splined { at, .. } | Kind::Brick { at, .. } | Kind::Stairs { at, .. } | Kind::Furnish { at, .. } | Kind::Point { def: PointDef::At(at) } => at[i] = v.into(),
         Kind::Fillet { r, .. } | Kind::Chamfer { a: r, .. } => *r = pos(),
         Kind::Primitive { shape, at, size, .. } => match (i, tall(*shape)) {
             (0 | 1, _) => at[i] = v.into(),
@@ -972,7 +990,8 @@ pub fn mark_all(ui: &Ui, x: &Response, text: &str) {
 pub fn num_edit(ui: &mut Ui, name: &str, n: &mut Num, vars: &Vars, unit: &str, focus: bool) -> Response {
     let k = tk();
     ui.horizontal(|ui| {
-        let (r, x) = ui.allocate_exact_size(vec2(112.0, 24.0), Sense::hover());
+        // In schmalen Boxen rückt das Feld näher, statt über den Rand zu ragen.
+        let (r, x) = ui.allocate_exact_size(vec2(112.0f32.min((ui.available_width() - 100.0).max(44.0)), 24.0), Sense::hover());
         x.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
         ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(12.5), k.muted);
         let val = n.get(vars);
@@ -1011,6 +1030,7 @@ impl App {
         d.film_close();
         let st = d.design.state();
         let Some(mut kind) = fresh(c, &st) else { return };
+        d.seat_new(&mut kind);
         let sel = std::mem::take(&mut d.sel);
         let mut part = None;
         for (p, at) in &sel {
@@ -1525,6 +1545,83 @@ fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64
             num_field(ui, t("Höhe", "Height"), h, v, mm, &mut false);
             side_ui(ui, side);
             hint(ui, t("Wände, die sich treffen, verbinden sich von selbst.", "Walls that meet are joined automatically."));
+        }
+        Kind::Slab { t: w, over, below, .. } => {
+            ui.horizontal(|ui| {
+                ui.selectable_value(below, false, t("Decke", "Ceiling")).on_hover_text(t("Liegt auf den Wänden", "Rests on the walls"));
+                ui.selectable_value(below, true, t("Bodenplatte", "Base slab")).on_hover_text(t("Liegt unter den Wänden", "Lies below the walls"));
+            });
+            num_field(ui, t("Dicke", "Thickness"), w, v, mm, fo);
+            num_field(ui, t("Überstand", "Overhang"), over, v, mm, &mut false);
+            hint(ui, t("Ohne Auswahl gelten die obersten Wände.", "Without a selection the topmost walls count."));
+        }
+        Kind::Roof { shape, pitch, over, t: w, turn, ends, .. } => {
+            choice(ui, "roof", shape, &[(Shape::Gable, t("Satteldach", "Gable roof")), (Shape::Hip, t("Walmdach", "Hip roof")), (Shape::Shed, t("Pultdach", "Shed roof"))], 200.0);
+            num_field(ui, t("Neigung", "Pitch"), pitch, v, "°", fo);
+            num_field(ui, t("Überstand", "Overhang"), over, v, mm, &mut false);
+            num_field(ui, t("Dicke", "Thickness"), w, v, mm, &mut false);
+            match shape {
+                Shape::Gable => {
+                    let mut across = *turn % 2 == 1;
+                    if crate::widgets::tick(ui, &mut across, t("First quer zur langen Seite", "Ridge across the long side")).changed() {
+                        *turn = u8::from(across);
+                    }
+                }
+                Shape::Shed => {
+                    if ui.button(t("Hohe Seite wechseln", "Change the high side")).clicked() {
+                        *turn = (*turn + 1) % 4;
+                    }
+                }
+                Shape::Hip => {}
+            }
+            crate::widgets::tick(ui, ends, t("Wände bis unter das Dach ziehen", "Extend the walls up to the roof"));
+            hint(ui, t("Ohne Auswahl gelten die obersten Wände.", "Without a selection the topmost walls count."));
+        }
+        Kind::Stairs { at, turn, plan, rise, width, going, n, solid, right, rail, cut, .. } => {
+            use stairs::{Plan, Rail};
+            choice(ui, "stairs", plan, &[(Plan::Straight, t("Gerade", "Straight")), (Plan::Corner, t("Über Eck mit Podest", "Quarter turn with landing")), (Plan::Back, t("Gegenläufig mit Podest", "Half turn with landing")), (Plan::Spiral, t("Wendeltreppe", "Spiral"))], 200.0);
+            num_field(ui, t("Höhe", "Height"), rise, v, mm, fo);
+            num_field(ui, t("Laufbreite", "Stair width"), width, v, mm, &mut false);
+            num_field(ui, t("Auftritt", "Tread depth"), going, v, mm, &mut false);
+            num_field(ui, t("Steigungen", "Risers"), n, v, "", &mut false);
+            if let (Ok(h), Ok(g), Ok(k)) = (rise.get(v), going.get(v), n.get(v)) {
+                let (k, r) = stairs::Stairs { plan: *plan, rise: h, width: 1.0, going: g, n: k.round().clamp(0.0, 999.0) as usize, solid: *solid, right: *right, rail: *rail }.steps();
+                let walk = g + 2.0 * r;
+                hint(ui, &format!("{k} × {} mm, {} {}", super::num((r * 10.0).round() / 10.0), t("Schrittmaß", "stride"), super::num(walk.round())));
+                if !(590.0..=650.0).contains(&walk) {
+                    hint(ui, t("Bequem ist ein Schrittmaß von 590 bis 650 mm.", "A stride of 590 to 650 mm is comfortable."));
+                }
+            }
+            crate::widgets::tick(ui, solid, t("Massiv statt Holzstufen", "Solid instead of wooden treads"));
+            if *plan != Plan::Straight {
+                crate::widgets::tick(ui, right, t("Rechts herum", "Turn right"));
+            }
+            choice(ui, "stairs-rail", rail, &[(Rail::None, t("Ohne Geländer", "No railing")), (Rail::Left, t("Geländer links", "Railing on the left")), (Rail::Right, t("Geländer rechts", "Railing on the right")), (Rail::Both, t("Geländer beidseitig", "Railing on both sides"))], 200.0);
+            crate::widgets::tick(ui, cut, t("Decke darüber öffnen", "Open the slab above"));
+            seat_ui(ui, at, turn, v);
+        }
+        Kind::Furnish { piece, on, at, turn, size } => {
+            if let Some(p) = super::building::pieces_ui(ui, *piece) {
+                (*piece, *size) = (p, p.size().map(Num::from));
+            }
+            for (i, n) in [t("Breite", "Width"), t("Tiefe", "Depth"), t("Höhe", "Height")].into_iter().enumerate() {
+                num_field(ui, n, &mut size[i], v, mm, &mut false);
+            }
+            seat_ui(ui, at, turn, v);
+            ui.horizontal(|ui| {
+                if ui.button(t("Viertel drehen", "Quarter turn")).clicked() {
+                    *turn = ((turn.get(v).unwrap_or(0.0) + 90.0) % 360.0).into();
+                }
+                if ui.button(t("An die nächste Wand", "To the nearest wall")).clicked() {
+                    if let (Ok(seat), Ok(x), Ok(y)) = (st.plane(on), at[0].get(v), at[1].get(v)) {
+                        if let Some((p, n)) = super::building::beside(st, &f.old, seat.at([x, y])) {
+                            let (q, r) = super::building::lean(&seat, p, n);
+                            (at[0], at[1], *turn) = (q[0].round().into(), q[1].round().into(), r.round().into());
+                        }
+                    }
+                }
+            });
+            hint(ui, t("Ein Klick auf eine Wand stellt das Stück davor, ein Klick auf einen Boden stellt es dorthin.", "Click a wall to put the piece in front of it, click a floor to put it there."));
         }
         Kind::Opening { fit, w, h, sill, panes, left, away, open, .. } => {
             choice(ui, "fit", fit, &[(Fit::Door, t("Tür", "Door")), (Fit::Window, t("Fenster", "Window")), (Fit::Gap, t("Durchbruch", "Wall Opening"))], 200.0);

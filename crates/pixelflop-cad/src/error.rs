@@ -36,6 +36,7 @@ macro_rules! errors {
 errors! {
     NoSection = "Die Ebene der Skizze schneidet keinen sichtbaren Körper.", "The sketch plane does not cut any visible body.";
     Empty = "Hier ist nichts, woraus ein Körper entstehen könnte.", "There is nothing here to make a body from.";
+    Inside = "Die Kamera steckt im Modell. Bitte etwas herauszoomen.", "The camera is inside the model. Please zoom out a little.";
     Squeezed = "Diese GLB-Datei ist gepackt (Draco oder Meshopt) und lässt sich so nicht lesen. Bitte ohne diese Verkleinerung ausgeben.", "This GLB file is compressed (Draco or Meshopt) and cannot be read. Please export it without that compression.";
     NotClosed = "Das Netz ist nicht geschlossen und ergibt keinen Körper.", "The mesh is not closed and does not form a body.";
     OpenSheet = "Das ist eine offene Fläche und kein Volumen. Erst verdicken oder rundum vernähen.", "This is an open surface, not a solid. Thicken it or stitch it closed first.";
@@ -81,6 +82,11 @@ errors! {
     Foreign = "Das ist keine Datei von PixelFlop. Andere Programme nutzen dieselbe Endung, vermutlich gehört sie zu einem davon.", "This is not a PixelFlop file. Other programs use the same extension, so it probably belongs to one of them.";
     Newer = "Die Datei stammt aus einer neueren Version von PixelFlop.", "This file was made with a newer version of PixelFlop.";
     NoWall = "Dort steht keine senkrechte Wand.", "There is no upright wall there.";
+    NoOutline = "Dafür braucht es Wände mit gleicher Oberkante.", "This needs walls with a common top edge.";
+    Outline = "Diese Dachform braucht rechtwinklige Außenwände.", "This roof shape needs outer walls at right angles.";
+    Pitch = "Die Neigung muss zwischen 3° und 75° liegen, die Dicke über 0.", "The pitch must be between 3° and 75° and the thickness above 0.";
+    NoWalls = "Zuerst Wände bauen.", "Build walls first.";
+    Stairs = "Diese Maße ergeben keine Treppe.", "These sizes do not make a staircase.";
     NoCloud = "Aus diesen Punkten ergibt sich keine Oberfläche. Eine gröbere Feinheit wählen.", "These points do not form a surface. Choose a coarser detail.";
     NoRoom = "An der Schnittfläche ist kein Platz für die Verbinder. Durchmesser oder Tiefe verkleinern.", "There is no room for the connectors on the cut face. Reduce the diameter or the depth.";
     OpenRib = "Die Linie führt nicht bis an den Körper. Andere Seite wählen oder die Linie anders legen.", "The line does not lead to the body. Choose the other side or draw the line differently.";

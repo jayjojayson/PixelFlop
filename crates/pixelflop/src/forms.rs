@@ -283,8 +283,7 @@ impl App {
             let mut ch = choice(ui, "warp-kind", &mut w.bend, &list, 120.0);
             if w.bend.is_some() {
                 let mut v = w.amount * 100.0;
-                ui.label(RichText::new(t("Stärke", "Bend")).size(11.5).color(tk().muted));
-                ch |= ui.add(DragValue::new(&mut v).range(-100.0..=100.0).suffix(" %").max_decimals(0).speed(0.5)).on_hover_text(t("Stärke", "Bend")).changed();
+                ch |= number(ui, t("Stärke", "Bend"), &mut v, -100.0..=100.0, "%", 0);
                 w.amount = v / 100.0;
             }
             if let (true, Some(b)) = (ch, w.bend) {

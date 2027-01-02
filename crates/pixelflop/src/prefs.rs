@@ -109,6 +109,39 @@ pub fn part(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
         ui.add_space(8.0);
     }
 }
+/// Kacheln zur Wahl des Themes; gibt das angeklickte zurück.
+pub fn theme_tiles(ui: &mut Ui, now: Theme) -> Option<Theme> {
+    let k = tk();
+    let mut hit = None;
+    ui.horizontal(|ui| {
+        for th in Theme::ALL {
+            let c = Tokens::of(th);
+            let (r, s) = ui.allocate_exact_size(vec2(114.0, 92.0), Sense::click());
+            let on = now == th;
+            s.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, th.name()));
+            // Kleine Vorschau des Fensters in den Farben des Themes.
+            let p = ui.painter();
+            let v = Rect::from_min_size(r.min, vec2(114.0, 68.0));
+            p.rect(v, k.rad(0.8), c.bg, Stroke::new(if on { 2.0 } else { 1.0 }, if on || s.hovered() { k.accent } else { k.border2 }), StrokeKind::Outside);
+            let g = if c.gap > 0.0 { 3.0 } else { 0.0 };
+            let q = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(v.min + vec2(x0 + g, y0 + g), v.min + vec2(x1 - g, y1 - g));
+            let cr = if g > 0.0 { 3.0 } else { 1.0 };
+            p.rect_filled(q(1.0, 1.0, 113.0, 12.0), cr, c.bar1);
+            p.rect_filled(q(1.0, 13.0, 12.0, 67.0), cr, c.panel);
+            p.rect_filled(q(80.0, 13.0, 113.0, 67.0), cr, c.panel);
+            p.rect_filled(Rect::from_min_size(v.min + vec2(28.0, 26.0), vec2(38.0, 26.0)), 1.0, c.panel3);
+            let bar = Rect::from_min_size(v.min + vec2(88.0, 24.0), vec2(18.0, 4.0));
+            if c.gradient { brand_rect(p, bar, CornerRadius::same(2), 1.0) } else { p.rect_filled(bar, 2.0, c.accent); }
+            p.rect_filled(Rect::from_min_size(v.min + vec2(88.0, 32.0), vec2(16.0, 2.5)), 1.0, c.muted);
+            p.rect_filled(Rect::from_min_size(v.min + vec2(88.0, 37.0), vec2(12.0, 2.5)), 1.0, c.muted);
+            p.text(r.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, th.name(), if on { semibold(12.0) } else { FontId::proportional(12.0) }, k.text);
+            if s.clicked() {
+                hit = Some(th);
+            }
+        }
+    });
+    hit
+}
 /// Zeile mit breiterer Beschriftung.
 fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
@@ -380,35 +413,10 @@ impl App {
         });
     }
     fn prefs_design(&mut self, ui: &mut Ui) {
-        let k = tk();
         part(ui, t("Theme", "Theme"), |ui| {
-            ui.horizontal(|ui| {
-                for th in Theme::ALL {
-                    let c = Tokens::of(th);
-                    let (r, s) = ui.allocate_exact_size(vec2(114.0, 92.0), Sense::click());
-                    let on = self.set.theme == th;
-                    s.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, th.name()));
-                    // Kleine Vorschau des Fensters in den Farben des Themes.
-                    let p = ui.painter();
-                    let v = Rect::from_min_size(r.min, vec2(114.0, 68.0));
-                    p.rect(v, k.rad(0.8), c.bg, Stroke::new(if on { 2.0 } else { 1.0 }, if on || s.hovered() { k.accent } else { k.border2 }), StrokeKind::Outside);
-                    let g = if c.gap > 0.0 { 3.0 } else { 0.0 };
-                    let q = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(v.min + vec2(x0 + g, y0 + g), v.min + vec2(x1 - g, y1 - g));
-                    let cr = if g > 0.0 { 3.0 } else { 1.0 };
-                    p.rect_filled(q(1.0, 1.0, 113.0, 12.0), cr, c.bar1);
-                    p.rect_filled(q(1.0, 13.0, 12.0, 67.0), cr, c.panel);
-                    p.rect_filled(q(80.0, 13.0, 113.0, 67.0), cr, c.panel);
-                    p.rect_filled(Rect::from_min_size(v.min + vec2(28.0, 26.0), vec2(38.0, 26.0)), 1.0, c.panel3);
-                    let bar = Rect::from_min_size(v.min + vec2(88.0, 24.0), vec2(18.0, 4.0));
-                    if c.gradient { brand_rect(p, bar, CornerRadius::same(2), 1.0) } else { p.rect_filled(bar, 2.0, c.accent); }
-                    p.rect_filled(Rect::from_min_size(v.min + vec2(88.0, 32.0), vec2(16.0, 2.5)), 1.0, c.muted);
-                    p.rect_filled(Rect::from_min_size(v.min + vec2(88.0, 37.0), vec2(12.0, 2.5)), 1.0, c.muted);
-                    p.text(r.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, th.name(), if on { semibold(12.0) } else { FontId::proportional(12.0) }, k.text);
-                    if s.clicked() {
-                        self.set_theme(th);
-                    }
-                }
-            });
+            if let Some(th) = theme_tiles(ui, self.set.theme) {
+                self.set_theme(th);
+            }
             ui.horizontal(|ui| {
                 crate::widgets::tick(ui, &mut self.set.follow_system, t("Hell und dunkel wie im System", "Light and dark like the system"));
                 if self.set.follow_system {

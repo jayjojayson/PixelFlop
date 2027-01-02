@@ -326,3 +326,101 @@ fn large_brushes_match_the_processor() {
         assert!(max <= 1.01 && bad == 0.0);
     }
 }
+
+/// Dasselbe Modell auf beiden Wegen gerendert: Helligkeit und Anteile müssen im Mittel übereinstimmen.
+#[test]
+fn rendering_matches_the_processor() {
+    use pixelflop::cad::beam::{Beam, Studio};
+    use pixelflop_cad::light::{Form, Lamp, Lens, Pano};
+    use pixelflop_cad::make::{Prim, primitive};
+    use pixelflop_cad::math::{Bounds, Frame, Map};
+    use pixelflop_cad::skin::{Finish, Grain, Skin, Tex};
+    use pixelflop_cad::trace::{Env, Film, Part, Shot};
+    use pixelflop_cad::view::{Camera, Item};
+    static DIR: std::sync::Once = std::sync::Once::new();
+    DIR.call_once(|| pixelflop::settings::use_home(std::env::temp_dir().join(format!("pixelflop-gpu-{}", std::process::id()))));
+    let h: Harness<'_, App> = Harness::builder().wgpu().build_eframe(|cc| {
+        let mut a = App::new(&cc.egui_ctx, Settings::default());
+        a.use_gpu(cc.wgpu_render_state.as_ref());
+        a
+    });
+    let Some(beam): Option<Arc<Beam>> = h.state().cad.beam.clone() else { return println!("Keine geeignete Grafikkarte, übersprungen.") };
+    let at = |x: f64, y: f64, z: f64| Frame { o: [x, y, z], ..Frame::XY };
+    let solid = |p, s, f: Frame, n| Arc::new(primitive(p, s, &f, n).unwrap());
+    let list = [
+        (solid(Prim::Box, [30.0, 30.0, 20.0], at(500.0, 0.0, 0.0), 1), Some(Grain::Wood), [0.8, 0.6, 0.4], Finish { gloss: 0.5, metal: false, clear: 0.0 }),
+        (solid(Prim::Sphere, [22.0, 0.0, 0.0], at(530.0, -12.0, 11.0), 2), None, [0.9, 0.7, 0.3], Finish { gloss: 0.7, metal: true, clear: 0.0 }),
+        (solid(Prim::Torus, [30.0, 8.0, 0.0], at(465.0, -12.0, 4.0), 3), Some(Grain::Marble), [0.8, 0.1, 0.1], Finish { gloss: 0.9, metal: false, clear: 0.0 }),
+        (solid(Prim::Cylinder, [14.0, 24.0, 0.0], at(500.0, -32.0, 0.0), 4), None, [0.6, 0.8, 0.9], Finish { gloss: 0.95, metal: false, clear: 0.8 }),
+        (solid(Prim::Cylinder, [20.0, 6.0, 0.0], at(535.0, -42.0, 0.0), 5), Some(Grain::Turned), [0.7, 0.7, 0.72], Finish { gloss: 0.6, metal: true, clear: 0.0 }),
+    ];
+    let mut all = Bounds::default();
+    let parts: Vec<Part> = list
+        .iter()
+        .map(|(s, grain, color, finish)| {
+            all.join(&s.bounds());
+            let mut item = Item::new(s.clone(), *color);
+            item.tex = grain.map(|g| (Arc::new(Tex::new(&Skin { grain: g, size: 40.0 }, color.map(|c| (c * 255.0) as u8), &Default::default(), &s.bounds()).unwrap()), Map::shift([3.0, 0.0, 0.0])));
+            if grain.is_none() {
+                item.tint = vec![(0, [0.2, 0.3, 0.9], 1.0)];
+            }
+            Part { item, finish: *finish }
+        })
+        .collect();
+    let mut cam = Camera::default();
+    cam.fit(&all, 1.25);
+    let (w, hh) = (200, 160);
+    let base = Shot { w, h: hh, clean: 0.0, ..Default::default() };
+    let px = (0..64 * 32).map(|i| if i == 8 * 64 + 40 { [300.0; 3] } else { [0.3, 0.35, 0.4] }).collect();
+    let sky = Some(Arc::new(Pano::new(64, 32, px).unwrap()));
+    let lamps = Form::ALL.map(|f| Lamp { way: [[-120.0, 45.0], [-20.0, 25.0], [90.0, 55.0]][f as usize], power: 0.8, ..Lamp::new(f) }).to_vec();
+    for (name, shot, persp) in [
+        ("Studio", base.clone(), true),
+        ("Abend durchsichtig", Shot { env: Env::Sunset, transparent: true, turn: 40.0, ..base.clone() }, true),
+        ("Himmel, Boden", Shot { env: Env::Sky, back: None, ..base.clone() }, false),
+        ("Leuchten", Shot { env: Env::Dark, power: 0.0, lamps, ..base.clone() }, true),
+        ("Rundumbild", Shot { sky, power: 0.0, back: None, ..base.clone() }, true),
+        ("Unschärfe", Shot { lens: Lens { mm: 30.0, blur: 0.6, focus: Some([500.0, -15.0, 20.0]) }, ..base.clone() }, true),
+    ] {
+        let cam = Camera { persp, ..cam };
+        let mut fast = Studio::new(Some(&beam), &parts, &cam, &shot);
+        assert!(fast.fast(), "{name}: nicht auf der Grafikkarte");
+        let mut a = Film::new(w, hh, true);
+        let start = std::time::Instant::now();
+        // In zwei Schritten, wie in der laufenden Vorschau.
+        assert!(fast.expose(&mut a, 100, &|_| true) && fast.expose(&mut a, 156, &|_| true) && fast.fast(), "{name}");
+        let quick = start.elapsed();
+        let mut b = Film::new(w, hh, true);
+        let start = std::time::Instant::now();
+        assert!(Studio::new(None, &parts, &cam, &shot).expose(&mut b, 256, &|_| true));
+        println!("{name}: Grafikkarte {quick:?}, Prozessor {:?}", start.elapsed());
+        if let Ok(d) = std::env::var("PIXELFLOP_SHOTS") {
+            std::fs::write(format!("{d}/beam-{}-a.rgba", name.len()), fast.job.develop(&a)).unwrap();
+            std::fs::write(format!("{d}/beam-{}-b.rgba", name.len()), fast.job.develop(&b)).unwrap();
+        }
+        // Kacheln von 8 mal 8 Bildpunkten vergleichen, dort hebt sich das Rauschen weitgehend auf.
+        let tile = |f: &Film, x: usize, y: usize| -> [f32; 16] {
+            let mut s = [0.0; 16];
+            for i in 0..64 {
+                let (d, m) = (&f.dots[(y + i / 8) * w + x + i % 8], &f.more[(y + i / 8) * w + x + i % 8]);
+                let v = [d.c[0], d.c[1], d.c[2], d.a, d.n[0], d.n[1], d.n[2], d.k[0], d.k[1], d.k[2], m.glow[0], m.shine[0], m.body[1], m.shade, m.cover, m.wide];
+                (0..16).for_each(|k| s[k] += v[k] / (64.0 * f.rays as f32));
+            }
+            s
+        };
+        let (mut sum, mut most) = ([0.0f32; 16], 0.0f32);
+        for y in (0..hh).step_by(8) {
+            for x in (0..w).step_by(8) {
+                let (p, q) = (tile(&a, x, y), tile(&b, x, y));
+                for k in 0..16 {
+                    sum[k] += p[k] - q[k];
+                    most = most.max((p[k] - q[k]).abs() / (0.25 + q[k].abs()));
+                }
+            }
+        }
+        let n = (w * hh / 64) as f32;
+        println!("  {:?} {most}", sum.map(|v| (v / n * 1e4).round() / 1e4));
+        assert!(sum.iter().all(|v| (v / n).abs() < 0.006), "{name}: im Mittel verschieden {:?}", sum.map(|v| v / n));
+        assert!(most < 0.3, "{name}: {most}");
+    }
+}

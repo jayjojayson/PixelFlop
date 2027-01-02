@@ -362,6 +362,21 @@ Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohn
 | Verformen | Körper biegen, verdrehen, verjüngen und strecken, auch nur in einem Bereich |
 | Füllwerkzeug | Lücken in Linien schließen, Farbe unter die Linien ziehen, Rand zeichnen |
 
+### Seit 0.3.8: Rendern, Beschriften, Häuser und Hilfe
+
+| Bereich | Umfang |
+|---|---|
+| Rechtsklick im Bild | Menü passend zum Werkzeug, mit Schiebereglern für Pinsel und andere Malwerkzeuge |
+| Hilfe | Einführung beim ersten Start, Anleitungen mit Suche, passenden Befehlen und fünf Beispielen |
+| Rendern | auf der Grafikkarte, laufend in der Ansicht, Rauschen glätten, Übergabe in Ebenen mit einer Auswahl je Körper; realistische Hintergründe rechnet der Prozessor |
+| Strichzeichnung | Umriss, Kanten und verdeckte Linien als Vektorebenen |
+| Beschriftung am Modell | Hinweise, Maße und Nummern, auch im gerenderten Bild |
+| Oberflächen | 60 fertige mit Vorschaubild; das Gewicht richtet sich weiter nach dem Material, nicht nach der Oberfläche |
+| Dächer | Sattel-, Walm- und Pultdach; Sattel- und Walmdach brauchen rechtwinklige Außenwände |
+| Decken und Treppen | Decke oder Bodenplatte, Treppe gerade, mit Podest oder gewendelt; die Decke muss vor der Treppe da sein, damit sie sich öffnet |
+| Geschosse und Räume | einzeln zeigen, Grundriss je Geschoss, Raumliste mit Flächen auch als CSV |
+| Einrichtung | 25 Möbel, Küchen- und Badteile in jeder Größe |
+
 ### KI-App auf diesem Rechner verbinden
 
 Unter Einstellungen › KI Assistent oder Hilfe › „KI-App verbinden (MCP)“ die App auswählen, den Befehl oder Eintrag kopieren und den Schritten folgen.

@@ -14,6 +14,7 @@ use pixelflop_cad::extra::Variant;
 use pixelflop_cad::io as cad_io;
 use pixelflop_cad::light::{Form, Lamp, Lens, NORMAL};
 use pixelflop_cad::math::{Bounds, V2, V3, add2, dist, dist2, mul2};
+use pixelflop_cad::coats::Coat;
 use pixelflop_cad::model::{Kind, MATERIALS, State};
 use pixelflop_cad::outline;
 use pixelflop_cad::refs::{BodyId, PlaneRef};
@@ -31,12 +32,18 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const NAMES: [&str; 35] = [
-    "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "check_model", "to_relief", "undo_model", "save_model", "close_model",
-    "set_component", "add_joint", "set_joint", "sweep_joint", "bolt_holes", "parts_list", "set_variant", "render_model", "save_animation", "add_drawing", "describe_drawing", "view_drawing", "edit_drawing",
+pub const NAMES: [&str; 38] = [
+    "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "set_building", "check_model", "to_relief", "undo_model", "save_model", "close_model",
+    "set_component", "add_joint", "set_joint", "sweep_joint", "bolt_holes", "parts_list", "set_variant", "render_model", "line_drawing", "add_label", "save_animation", "add_drawing", "describe_drawing", "view_drawing", "edit_drawing",
     "cut_list", "flat_pattern", "nest_parts", "mill_part", "slice_model", "laser_cut", "analyze_part",
 ];
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoomName {
+    at: V3,
+    name: String,
+}
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Args {
@@ -69,6 +76,7 @@ struct Args {
     metal: Option<bool>,
     transparency: Option<f32>,
     texture: Option<Option<Grain>>,
+    surface: Option<String>,
     texture_size: Option<f64>,
     component: Option<u32>,
     bodies: Vec<BodyId>,
@@ -138,6 +146,23 @@ struct Args {
     render: bool,
     cameras: Vec<String>,
     back_to_start: bool,
+    smooth: Option<f32>,
+    layers: bool,
+    line_width: Option<f32>,
+    hidden: Option<bool>,
+    soft: bool,
+    kind: Option<pixelflop_cad::notes::Sort>,
+    at: Option<V3>,
+    to: Option<V3>,
+    text: Option<String>,
+    offset: Option<V3>,
+    label: Option<u32>,
+    add_storey: bool,
+    copy_walls: Option<bool>,
+    slab: Option<Num>,
+    storey: Option<u32>,
+    rooms: Vec<RoomName>,
+    size: Option<f32>,
 }
 /// Leuchte zum Rendern.
 #[derive(Deserialize)]
@@ -189,6 +214,7 @@ impl Args {
             power: self.sunlight.unwrap_or(if own { 0.0 } else { 1.0 }).clamp(0.0, 100.0),
             back: if own { None } else { base.back },
             sky,
+            clean: self.smooth.unwrap_or(base.clean).clamp(0.0, 1.0),
             ..base
         })
     }
@@ -235,6 +261,11 @@ fn plane(v: &Value) -> Value {
 }
 fn feature(mut v: Value) -> Res<Kind> {
     let o = v.as_object_mut().ok_or("The feature must be an object with a type.")?;
+    // Ohne Maße kommt ein Möbel in seiner üblichen Größe.
+    if o.get("type").is_some_and(|t| t == "furnish") && !o.contains_key("size") {
+        let p: pixelflop_cad::furnish::Piece = read(o.get("piece").cloned().unwrap_or_default())?;
+        o.insert("size".into(), json!(p.size()));
+    }
     for k in ["on", "plane", "by"] {
         if let Some(x) = o.get_mut(k) {
             *x = plane(x);
@@ -303,6 +334,12 @@ const FEATURES: &str = r#"[
     {"type": "wall", "sketch": 3, "t": 240, "h": 2500},
     {"type": "opening", "spots": {"on": {"plane": {"face": {"at": [1000, -120, 1000]}}, "at": [[1000, 0]]}}, "fit": "door", "w": 885, "h": 2010},
     {"type": "opening", "spots": {"on": {"plane": {"face": {"at": [1000, -120, 1000]}}, "at": [[1000, 0]]}}, "fit": "window", "w": 1200, "h": 1200, "sill": 900, "panes": 2},
+    {"type": "slab", "walls": [[4, 0]], "t": 200, "over": 0, "below": false},
+    {"type": "roof", "walls": [], "shape": "gable", "pitch": 38, "over": 500, "t": 220, "turn": 0, "ends": true},
+    {"type": "roof", "shape": "hip", "pitch": 30, "over": 500, "t": 220},
+    {"type": "stairs", "on": "xy", "at": [1000, 1000, 0], "turn": 90, "plan": "straight", "rise": 2700, "width": 900, "going": 270, "n": 0, "solid": false, "right": false, "rail": "both", "cut": true},
+    {"type": "stairs", "plan": "spiral", "rise": 2700, "width": 800, "going": 240, "rail": "left"},
+    {"type": "furnish", "piece": "sofa", "on": "xy", "at": [2000, 4800, 0], "turn": 0, "size": [2100, 950, 820]},
     {"type": "fingers", "a": [2, 0], "b": [3, 0], "n": 5, "play": 0.1},
     {"type": "tabs", "face": {"at": [20, 0, 5]}, "into": [3, 0], "n": 2, "w": 10, "len": 0, "play": 0.1},
     {"type": "dogbone", "edges": [{"at": [10, 10, 5]}], "d": 3, "side": false},
@@ -622,7 +659,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
     let i = app.cad.docs.iter().position(|d| d.uid == a.model).ok_or_else(|| format!("There is no open model with the number {}. See list_models.", a.model))?;
     app.set_space(true);
     app.cad.cur = i;
-    let (limits, work) = (app.set.print3d, app.set.shop);
+    let (limits, work, beam) = (app.set.print3d, app.set.shop, app.cad.beam.clone());
     let d = &mut app.cad.docs[i];
     if matches!(d.mode, Mode::Form(_) | Mode::Sketch(_)) {
         return Err("The user is editing a sketch or a step in this model. It has to be finished first.".into());
@@ -732,11 +769,15 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             d.design.state().body(b).map_err(say)?;
             let c = a.color.as_deref().map(crate::mcp::color).transpose()?;
             let m = a.material.map(|m| MATERIALS.iter().position(|x| x.1.eq_ignore_ascii_case(&m) || x.0.eq_ignore_ascii_case(&m)).ok_or_else(|| format!("Unknown material {m}. Known: {}", MATERIALS.map(|m| m.1).join(", ")))).transpose()?;
+            let coat = a.surface.map(|s| Coat::find(&s).ok_or_else(|| format!("Unknown surface {s}. See list_options with kind surfaces."))).transpose()?;
             d.design.edit(t("Körper ändern", "Change Body"), |x| {
                 let l = x.look_mut(b);
                 l.name = a.name.unwrap_or_else(|| l.name.clone());
                 if let Some(m) = m {
                     l.dress(m);
+                }
+                if let Some(c) = coat {
+                    c.put(l);
                 }
                 l.color = c.map(|c| [c[0], c[1], c[2]]).or(l.color);
                 l.hidden = a.visible.map_or(l.hidden, |v| !v);
@@ -981,7 +1022,18 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                     shot.lens = Lens { mm: a.focal_length.unwrap_or(l.mm), blur: a.blur.unwrap_or(l.blur), focus: a.focus.or(l.focus) };
                 }
             }
-            let b = pixelflop_cad::trace::render(&d.render_parts(), &c, &shot, &|_| true).and_then(|p| PixelBuf::from_raw(w as u32, h as u32, p)).ok_or("The model could not be rendered.")?;
+            let bad = "The model could not be rendered.";
+            let parts = d.render_parts();
+            if a.layers {
+                let (names, title) = (d.part_names(), super::cad_stem(&d.title));
+                let mut doc = super::studio::picture(beam.as_deref(), &parts, &c, &shot, &title, Some(&names), &|_| true).ok_or(bad)?;
+                doc.layers.extend(d.note_layer(&c, w as u32, h as u32, Some(shot.lens.far())));
+                app.add_doc(doc, title, None, t("Gerendert", "Rendered"));
+                let d = app.docs.last().ok_or(bad)?;
+                return Ok(Out::Json(json!({"document": d.uid, "layers": d.doc.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), "saved_selections": d.doc.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()})));
+            }
+            let b = super::beam::render(beam.as_deref(), &parts, &c, &shot, &|_| true).and_then(|p| PixelBuf::from_raw(w as u32, h as u32, p)).ok_or(bad)?;
+            let b = super::mark::stamp(b, d.note_layer(&c, w as u32, h as u32, Some(shot.lens.far())));
             let o = flat::ExportOptions { format: flat::Format::Png, ..Default::default() };
             let b = flat::encode(&b, &Default::default(), &o).map_err(|e| msg(e.message(de())).to_string())?;
             if a.path.as_os_str().is_empty() {
@@ -990,6 +1042,83 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
             let p = target(a.path, a.overwrite)?;
             write_atomic(&p, &b).map_err(|e| format!("{}: {}", p.display(), msg(e.message(de()))))?;
             return Ok(Out::Json(json!({"saved": p.display().to_string(), "bytes": b.len()})));
+        }
+        "line_drawing" => {
+            let mut c = d.cam;
+            if let Some(v) = a.view.as_deref().filter(|v| *v != "current") {
+                c.look(side(v)?);
+            }
+            let size = a.pixels.unwrap_or([1920, 1280]).map(|v| v.clamp(64, 8000));
+            d.pose();
+            c.fit(&d.extent(), size[0] as f64 / size[1] as f64);
+            if let Some(n) = &a.camera {
+                c = d.design.model.views[camera(d, n)?].cam;
+            }
+            let ask = super::inked::InkAsk { size, wide: a.line_width.unwrap_or(2.5).clamp(0.2, 50.0), hidden: a.hidden.unwrap_or(true), soft: a.soft, paper: !a.transparent, ..Default::default() };
+            let (doc, title) = (d.inked(&ask, &c).map_err(say)?, super::cad_stem(&d.title));
+            app.add_doc(doc, title, None, super::cmd::CadCmd::Inked.name());
+            let d = app.docs.last().ok_or("The drawing could not be made.")?;
+            return Ok(Out::Json(json!({"document": d.uid, "layers": d.doc.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>()})));
+        }
+        "set_building" => {
+            if a.add_storey {
+                let usual = super::building::Plan::default();
+                let plan = super::building::Plan { slab: a.slab.as_ref().is_none_or(|t| t.0.trim() != "0"), t: a.slab.clone().filter(|t| t.0.trim() != "0").unwrap_or(usual.t), copy: a.copy_walls.unwrap_or(true) };
+                let id = d.floor_add(&plan).map_err(say)?;
+                if let Some(n) = &a.name {
+                    d.floor_name(id, n);
+                }
+            } else if let Some(n) = &a.name {
+                let p = a.storey.ok_or("Missing argument: storey")?;
+                if !d.floors().iter().any(|f| f.plane == p) {
+                    return Err(format!("There is no storey {p}."));
+                }
+                d.floor_name(p, n);
+            }
+            for r in &a.rooms {
+                let st = d.design.state();
+                let row = d.rooms().into_iter().find(|x| {
+                    st.signs.iter().any(|s| matches!(s, pixelflop_cad::house::Sign::Room { wall, room, .. } if wall.0 == x.wall && room.at == x.at && (r.at[2] - x.at[2]).abs() < x.h && pixelflop_cad::make::inside(&room.rim, d.room_spot(x.wall, r.at))))
+                });
+                d.room_name(&row.ok_or(format!("There is no room at {:?}.", r.at))?, &r.name);
+            }
+            d.touch();
+            return Ok(Out::Json(building(d)));
+        }
+        "add_label" => {
+            use pixelflop_cad::notes::Sort;
+            let color = a.color.as_deref().map(crate::mcp::color).transpose()?.map(|c| [c[0], c[1], c[2]]);
+            d.pose();
+            if let Some(id) = a.label.filter(|_| a.delete) {
+                if !d.design.model.notes.iter().any(|n| n.id == id) {
+                    return Err(format!("There is no label {id}."));
+                }
+                d.note = Some(id);
+                d.note_drop();
+            } else {
+                let sort = a.kind.unwrap_or(if a.to.is_some() { Sort::Size } else { Sort::Text });
+                let id = match a.label {
+                    Some(id) if d.design.model.notes.iter().any(|n| n.id == id) => id,
+                    Some(id) => return Err(format!("There is no label {id}.")),
+                    None => {
+                        let spot = |p: Option<V3>, n: &str| p.ok_or(format!("Missing argument: {n}")).and_then(|p| d.note_near(p).ok_or_else(|| "There is no visible body.".into()));
+                        let first = spot(a.at, "at")?;
+                        let second = if sort == Sort::Size { Some(spot(a.to, "to")?) } else { None };
+                        let cam = d.cam;
+                        d.note_add(sort, first, second, a.text.clone(), &cam)
+                    }
+                };
+                d.design.edit(super::mark::note_name(sort), |m| {
+                    if let Some(n) = m.notes.iter_mut().find(|n| n.id == id) {
+                        n.text = a.text.unwrap_or_else(|| n.text.clone());
+                        n.off = a.offset.unwrap_or(n.off);
+                        n.color = color.unwrap_or(n.color);
+                        n.size = a.size.map_or(n.size, |v| v.clamp(0.3, 5.0));
+                        n.hidden = a.visible.map_or(n.hidden, |v| !v);
+                    }
+                });
+                d.touch();
+            }
         }
         "save_animation" => {
             let shot = a.shot()?;
@@ -1204,6 +1333,14 @@ fn dims(k: &mut Kind, c: &Map<String, Value>) -> Res<()> {
     Ok(())
 }
 
+/// Geschosse und Räume.
+fn building(d: &super::CadDoc) -> Value {
+    let floors = d.floors();
+    json!({
+        "storeys": floors.iter().map(|f| json!({"storey": f.plane, "name": f.name, "z": r1(f.z), "bodies": f.bodies})).collect::<Vec<_>>(),
+        "rooms": d.rooms().iter().map(|r| json!({"name": r.name, "at": r3(r.at), "square_meters": r1(r.area / 1e6), "perimeter": r1(r.round), "height": r1(r.h), "storey": floors[r.floor].plane})).collect::<Vec<_>>(),
+    })
+}
 pub fn describe(app: &App, details: bool) -> Res<Value> {
     let d = app.m().ok_or("")?;
     let g = &d.design;
@@ -1292,6 +1429,8 @@ pub fn describe(app: &App, details: bool) -> Res<Value> {
     let variants: Vec<Value> = g.model.variants.iter().enumerate().map(|(i, v)| json!({"name": v.name, "values": v.values, "current": g.model.variant() == Some(i)})).collect();
     Ok(json!({
         "components": comps, "joints": joints, "variants": variants,
+        "labels": g.model.notes.iter().map(|n| json!({"label": n.id, "kind": n.sort, "text": n.text, "length": d.note_length(n).map(r1), "visible": !n.hidden})).collect::<Vec<_>>(),
+        "building": if st.signs.is_empty() && g.model.storeys.is_empty() { Value::Null } else { building(d) },
         "drawings": g.model.sheets.iter().map(|s| json!({"drawing": s.id, "name": s.name, "views": s.views.len()})).collect::<Vec<_>>(),
         "model": d.uid, "name": d.title, "units": "mm", "size": if b.is_empty() { Value::Null } else { json!(r3(b.size())) }, "parameters": params, "steps": steps, "bodies": bodies,
         "unsaved_changes": d.dirty(), "can_undo": g.can_undo().is_some(),

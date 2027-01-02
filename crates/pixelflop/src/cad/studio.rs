@@ -1,5 +1,6 @@
 //! Rendern: Fenster mit Vorschau, Kamera, Licht und Umgebung, dazu Filme mit Drehteller und Kamerafahrt.
 
+use super::beam::{self, Beam, Studio};
 use super::assembly::{FilmAsk, film_make};
 use super::{CadDoc, cad_stem};
 use crate::app::App;
@@ -16,13 +17,14 @@ use pixelflop_cad::light::{Form, Lamp, Lens, NORMAL, Pano};
 use pixelflop_cad::math::{V3, mad};
 use pixelflop_cad::ride;
 use pixelflop_cad::scene::{Photo, Place};
-use pixelflop_cad::trace::{self, Env, Part, Shot, Tree};
+use pixelflop_cad::trace::{Env, Film, Job as Exposure, Part, Plates, Shot, Tree};
 use pixelflop_cad::view::Camera;
 use pixelflop_cad::skin::Finish;
 use pixelflop_cad::refs::BodyId;
-use pixelflop_core::buffer::PixelBuf;
+use pixelflop_core::buffer::{Mask, PixelBuf};
 use pixelflop_core::color::decode_srgb;
-use pixelflop_core::document::{Document, Layer};
+use pixelflop_core::blend::BlendMode;
+use pixelflop_core::document::{Channel, Document, Layer};
 use pixelflop_core::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,6 +94,7 @@ struct Small {
     lens: Lens,
     /// Strahlen je Sekunde; ein grobes Bild misst sie nicht.
     speed: Option<f64>,
+    last: bool,
 }
 /// Fenster zum Rendern mit einer kleinen Vorschau, die im Hintergrund nachkommt.
 pub struct RenderAsk {
@@ -109,6 +112,8 @@ pub struct RenderAsk {
     moved: Option<Instant>,
     /// Ein grobes Bild ist noch in Arbeit.
     rough: bool,
+    /// Ergebnis in Ebenen aufteilen.
+    pub layers: bool,
     pub film: FilmAsk,
     /// Gezeigte Stelle des Films, 0 bis 1.
     pub at: f32,
@@ -133,7 +138,7 @@ impl RenderAsk {
     pub fn new(shot: Shot) -> Self {
         let ((tx, rx), (sky_tx, sky_rx), (photo_tx, photo_rx)) = (channel(), channel(), channel());
         let film = FilmAsk { way: Ride::Turn, lit: true, ..Default::default() };
-        RenderAsk { shot, page: Page::Picture, cam: None, look: None, still: false, from: None, moved: None, rough: false, film, at: 0.0, lamp: 0, seen: None, tex: None, view: None, turn: Default::default(), tx, rx, sky_tx, sky_rx, loading: false, photo_tx, photo_rx, fetching: false, before: None }
+        RenderAsk { shot, page: Page::Picture, cam: None, look: None, still: false, from: None, moved: None, rough: false, layers: false, film, at: 0.0, lamp: 0, seen: None, tex: None, view: None, turn: Default::default(), tx, rx, sky_tx, sky_rx, loading: false, photo_tx, photo_rx, fetching: false, before: None }
     }
     fn key(&self) -> Key {
         let f = &self.film;
@@ -212,6 +217,10 @@ impl CadDoc {
         let ids: Vec<BodyId> = st.bodies.iter().map(|b| b.id).filter(|b| !self.hidden(*b)).collect();
         s.items.into_iter().zip(ids).map(|(mut item, b)| { item.ghost = false; Part { item, finish: Finish::of(self.look(b)) } }).collect()
     }
+    /// Namen dazu, in derselben Reihenfolge.
+    pub fn part_names(&self) -> Vec<String> {
+        self.here().bodies.iter().map(|b| b.id).filter(|b| !self.hidden(*b)).map(|b| self.body_name(b)).collect()
+    }
     /// Kamera so, dass der gezeigte Ausschnitt ins Bild passt.
     fn shot_cam(&self, mut c: Camera, [w, h]: [usize; 2], r: Option<Rect>) -> Camera {
         if let Some(r) = r {
@@ -250,6 +259,58 @@ impl CadDoc {
         self.design.tweak(t("Licht und Kamera", "Light and Camera"), |m| m.shot = Some(Box::new(s)));
         self.touch();
     }
+}
+
+/// Rendert in ein neues Dokument, mit den Namen der Körper in Ebenen aufgeteilt. `None` nach einem Abbruch.
+pub fn picture(beam: Option<&Beam>, parts: &[Part], cam: &Camera, shot: &Shot, title: &str, names: Option<&[String]>, go: &(dyn Fn(f32) -> bool + Sync)) -> Option<Document> {
+    let (w, h) = (shot.w as u32, shot.h as u32);
+    let Some(names) = names else {
+        let b = PixelBuf::from_raw(w, h, beam::render(beam, parts, cam, shot, go)?)?;
+        return Some(Document::from_layers(w, h, 144.0, vec![Layer::raster(title, b, 0, 0)]));
+    };
+    let mut s = Studio::new(beam, parts, cam, shot);
+    let bare = s.job.bare();
+    let (rays, share) = (shot.rays.max(1), if bare.is_some() { 0.7 } else { 1.0 });
+    let mut film = Film::new(shot.w, shot.h, true);
+    if !s.expose(&mut film, rays, &|p| go(p * share)) {
+        return None;
+    }
+    let empty = match &bare {
+        Some(b) => {
+            let mut film = Film::new(shot.w, shot.h, false);
+            if !Exposure::new(&[], cam, b).expose(&mut film, rays, &|p| go(share + p * (1.0 - share))) {
+                return None;
+            }
+            Some(film)
+        }
+        None => None,
+    };
+    layered(s.job.plates(&film, empty.as_ref()), w, h, names)
+}
+fn layered(p: Plates, w: u32, h: u32, names: &[String]) -> Option<Document> {
+    let layer = |n: &str, px: Vec<u8>| PixelBuf::from_raw(w, h, px).map(|b| Layer::raster(n, b, 0, 0));
+    let mut list = vec![];
+    if let Some(b) = p.back {
+        list.push(layer(t("Hintergrund", "Background"), b)?);
+    }
+    // Was es in diesem Bild nicht gibt, wird auch keine Ebene.
+    let any = |px: &[u8]| px.chunks_exact(4).any(|p| p[3] > 0);
+    for (n, px) in [(t("Schatten", "Shadow"), p.shadow), (t("Spiegelung", "Reflection"), p.mirror)] {
+        if any(&px) {
+            list.push(layer(n, px)?);
+        }
+    }
+    let color = layer(t("Farbe", "Color"), p.color)?;
+    let main = color.id;
+    let mut shine = layer(t("Glanz", "Gloss"), p.shine)?;
+    shine.blend = BlendMode::LinearDodge;
+    let mut depth = layer(t("Tiefe", "Depth"), p.depth)?;
+    depth.visible = false;
+    list.extend([color, shine, depth]);
+    let mut doc = Document::from_layers(w, h, 144.0, list);
+    (doc.active, doc.selected) = (main, vec![main]);
+    doc.channels = p.masks.into_iter().zip(names).filter(|(m, _)| m.iter().any(|v| *v > 0)).map(|(m, n)| Channel { name: n.clone(), spot: None, data: Arc::new(Mask { w, h, data: m.into() }) }).collect();
+    Some(doc)
 }
 
 /// Bereitet einen Film vor: Kameras und Grenzen des Modells über die ganze Zeit.
@@ -326,7 +387,7 @@ impl App {
             if s.turn == r.turn.load(Ordering::Relaxed) {
                 r.tex = Some(ctx.load_texture("render", ColorImage::from_rgba_unmultiplied([s.w, s.h], &s.px), TextureOptions::LINEAR));
                 r.view = Some((s.cam, s.lens));
-                r.rough = false;
+                r.rough &= !s.last;
                 if let Some(s) = s.speed {
                     self.cad.speed = s;
                 }
@@ -497,8 +558,12 @@ impl App {
         let size = if r.page == Page::Film { r.film.size } else { [r.shot.w, r.shot.h] };
         let (cam, parts) = (d.shot_cam(base, size, rect), if film.is_some() { vec![] } else { d.render_parts() });
         let n = r.turn.fetch_add(1, Ordering::Relaxed) + 1;
-        let k = (400.0 / size[0] as f64).min(300.0 / size[1] as f64) * if rough { 0.5 } else { 1.0 };
-        let rays = if rough { 4 } else { 14 };
+        let beam = self.cad.beam.clone();
+        // Auf der Grafikkarte reicht es auch für die volle Schärfe des Schirms.
+        let fine = if beam.as_ref().is_some_and(|b| b.alive()) { f64::from(ctx.pixels_per_point().clamp(1.0, 2.0)) } else { 1.0 };
+        let k = (400.0 / size[0] as f64).min(300.0 / size[1] as f64) * if rough { 0.5 } else { fine };
+        let steps: &[usize] = if rough { &[4] } else { &[6, 18, 48, 120] };
+        let rays = steps[steps.len() - 1];
         let shot = Shot { rays, ..r.shot.clone() };
         let (turn, tx, ctx) = (r.turn.clone(), r.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -513,12 +578,17 @@ impl App {
                 None => (parts, cam, shot),
             };
             (shot.w, shot.h) = (((size[0] as f64 * k) as usize).max(1), ((size[1] as f64 * k) as usize).max(1));
-            let start = Instant::now();
-            if let Some(px) = trace::render(&parts, &cam, &shot, &|_| turn.load(Ordering::Relaxed) == n) {
-                let speed = (!rough).then(|| (shot.w * shot.h * shot.rays) as f64 / start.elapsed().as_secs_f64().max(1e-3));
-                // Vor einer Kulisse rechnet das Bild immer mit Perspektive.
-                let cam = Camera { persp: cam.persp || shot.scene.place.is_some() && !shot.transparent, ..cam };
-                let _ = tx.send(Small { turn: n, w: shot.w, h: shot.h, px, cam, lens: shot.lens, speed });
+            let mut s = Studio::new(beam.as_deref(), &parts, &cam, &shot);
+            let mut film = Film::new(shot.w, shot.h, false);
+            // Vor einer Kulisse rechnet das Bild immer mit Perspektive.
+            let cam = Camera { persp: cam.persp || shot.scene.place.is_some() && !shot.transparent, ..cam };
+            for (i, rays) in steps.iter().enumerate() {
+                let (start, more) = (Instant::now(), rays - film.rays);
+                if !s.expose(&mut film, more, &|_| turn.load(Ordering::Relaxed) == n) {
+                    return;
+                }
+                let speed = (!rough && i > 0).then(|| (shot.w * shot.h * more) as f64 / start.elapsed().as_secs_f64().max(1e-3));
+                let _ = tx.send(Small { turn: n, w: shot.w, h: shot.h, px: s.job.develop(&film), cam, lens: shot.lens, speed, last: i + 1 == steps.len() });
                 ctx.request_repaint();
             }
         });
@@ -556,6 +626,9 @@ impl App {
             return stage_help(ui, r);
         };
         let (w, h) = (q.width() as f64, q.height() as f64);
+        if let Some(d) = self.m() {
+            super::mark::preview(d, &cam, lens.far(), q, ui.painter());
+        }
         if let Some((p, _)) = mark.and_then(|p| cam.project_from(p, w, h, lens.far())) {
             let c = q.min + vec2(p[0] as f32, p[1] as f32);
             if q.contains(c) {
@@ -602,6 +675,7 @@ impl App {
             field(ui, n, |ui| _ = ui.add_sized(vec2(110.0, 24.0), DragValue::new(v).range(64..=8000).suffix(" px")));
         }
         field(ui, t("Qualität", "Quality"), |ui| _ = choice(ui, "render-rays", &mut s.rays, &qualities(), 130.0));
+        percent(ui, t("Rauschen glätten", "Smooth noise"), &mut s.clean, 100.0);
         percent(ui, t("Helligkeit", "Brightness"), &mut s.bright, 300.0);
         let set = s.scene.place.is_some() && !s.transparent;
         if !set {
@@ -624,9 +698,17 @@ impl App {
                 }
             });
         }
+        ui.add_space(4.0);
+        crate::widgets::tick(ui, &mut r.layers, t("In Ebenen übergeben", "Hand over as layers")).on_hover_text(t("Hintergrund, Schatten, Spiegelung, Farbe, Glanz und Tiefe einzeln, dazu je Körper eine gespeicherte Auswahl", "Background, shadow, reflection, color, gloss and depth separately, plus a saved selection for each body"));
+        let s = &r.shot;
         if self.cad.speed > 0.0 {
             ui.add_space(4.0);
             hint(ui, &format!("{} {}", t("Dauer:", "Duration:"), span((s.w * s.h * s.rays) as f64 / self.cad.speed)));
+        }
+        let set = s.scene.place.is_some() && !s.transparent;
+        match self.cad.beam.as_ref().filter(|b| b.alive() && !set) {
+            Some(b) => hint(ui, &format!("{} {}", t("Rechnet auf:", "Calculated on:"), b.name)),
+            None => hint(ui, t("Rechnet auf dem Prozessor.", "Calculated on the processor.")),
         }
     }
     fn page_camera(&mut self, ui: &mut Ui, r: &mut RenderAsk, views: &[Saved]) {
@@ -900,12 +982,14 @@ impl App {
         }
         let (parts, cam, title) = (d.render_parts(), d.shot_cam(base, [shot.w, shot.h], rect), cad_stem(&d.title));
         let work = self.work(t("Rendere", "Rendering"));
+        let label = self.m().and_then(|d| d.note_layer(&cam, shot.w as u32, shot.h as u32, Some(shot.lens.far())));
+        let (beam, names) = (self.cad.beam.clone(), r.layers.then(|| self.m().map(CadDoc::part_names).unwrap_or_default()));
         self.spawn(t("Rendere", "Rendering"), move || {
-            let px = trace::render(&parts, &cam, &shot, &|p| work.go(p));
+            let doc = picture(beam.as_deref(), &parts, &cam, &shot, &title, names.as_deref(), &|p| work.go(p));
             Box::new(move |a: &mut App| {
                 a.work_end(&work);
-                let Some(b) = px.and_then(|p| PixelBuf::from_raw(shot.w as u32, shot.h as u32, p)) else { return };
-                let doc = Document::from_layers(b.w, b.h, 144.0, vec![Layer::raster(title.clone(), b, 0, 0)]);
+                let Some(mut doc) = doc else { return };
+                doc.layers.extend(label);
                 a.set_space(false);
                 a.add_doc(doc, title, None, t("Gerendert", "Rendered"));
             })
@@ -924,9 +1008,10 @@ impl App {
             self.picker().add_filter(ext.to_uppercase(), &[ext]).set_file_name(format!("{name}.{ext}")).save_file().map(|p| crate::files::with_ext(p, ext))
         };
         let Some(p) = p else { return };
+        let beam = self.cad.beam.clone();
         let work = self.work(t("Film wird berechnet", "Calculating movie"));
         self.spawn(t("Exportiere", "Exporting"), move || {
-            let r = film_make(twin, &a, &shot, rect, &p, &name, &|x| work.go(x));
+            let r = film_make(beam.as_deref(), twin, &a, &shot, rect, &p, &name, &|x| work.go(x));
             Box::new(move |a: &mut App| {
                 a.work_end(&work);
                 match r {

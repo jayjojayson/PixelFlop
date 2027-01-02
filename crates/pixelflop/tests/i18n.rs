@@ -94,6 +94,11 @@ fn texts() -> Texts {
     pixelflop_cad::model::MATERIALS.iter().for_each(|x| add(x.0, x.1));
     pixelflop_cad::asm::Way::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     pixelflop_cad::skin::Grain::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
+    pixelflop_cad::coats::COATS.iter().for_each(|x| add(x.de, x.en));
+    pixelflop_cad::coats::Sort::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
+    pixelflop_cad::furnish::Piece::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
+    pixelflop_cad::furnish::Room::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
+    pixelflop_cad::furnish::Stuff::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     add(pixelflop_cad::skin::Grain::Image(0).name(true), pixelflop_cad::skin::Grain::Image(0).name(false));
     pixelflop_cad::scene::Place::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
     pixelflop_cad::trace::Env::ALL.iter().for_each(|x| add(x.name(true), x.name(false)));
@@ -217,6 +222,21 @@ fn french_and_spanish_interface() {
         for (i, x) in [Tool::Brush, Tool::Text, Tool::MarqueeRect, Tool::Liquify].into_iter().enumerate() {
             h.state_mut().set_tool(x);
             shot(&mut h, format!("{l:?}-werkzeug{i}"));
+        }
+        // Die Beispiele benennen ihre Maße in der eingestellten Sprache.
+        h.state_mut().open_intro();
+        shot(&mut h, format!("{l:?}-einfuehrung"));
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        for (i, x) in pixelflop::samples::Sample::ALL.into_iter().enumerate() {
+            h.state_mut().sample(x);
+            assert!(h.state().toasts.is_empty(), "{l:?} {x:?}");
+            if let Some(d) = h.state().m() {
+                assert!(d.design.errors.iter().all(Option::is_none), "{l:?} {x:?}: {:?}", d.design.errors);
+            }
+            let at = pixelflop::guide::topics().iter().position(|t| t.sample == Some(x));
+            h.state_mut().open_guide(at);
+            shot(&mut h, format!("{l:?}-beispiel{i}"));
         }
     }
     set_lang(Lang::De);

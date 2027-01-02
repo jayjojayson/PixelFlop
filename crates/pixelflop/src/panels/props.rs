@@ -104,6 +104,9 @@ pub fn filter_params(ui: &mut Ui, id: &str, v: &mut [f32]) -> bool {
 }
 
 fn drag(ui: &mut Ui, label: &str, v: &mut f32, r: std::ops::RangeInclusive<f32>, unit: &str, dec: usize) -> bool {
+    if crate::widgets::is_stacked() {
+        return crate::widgets::number(ui, label, v, r, unit.trim(), dec);
+    }
     ui.label(RichText::new(label).color(tk().muted).size(11.5));
     let speed = ((*r.end() - *r.start()) / 400.0).min(1.0);
     ui.add(DragValue::new(v).range(r).speed(speed).max_decimals(dec).suffix(unit)).on_hover_text(label).changed()
@@ -151,7 +154,7 @@ impl App {
             s.family = f;
             ch = true;
         }
-        let row = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui)| if bar { f(ui) } else { _ = ui.horizontal_wrapped(|ui| f(ui)) };
+        let row = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui)| if bar && !crate::widgets::is_stacked() { f(ui) } else { _ = ui.horizontal_wrapped(|ui| f(ui)) };
         row(ui, &mut |ui| {
             ch |= drag(ui, t("Größe", "Size"), &mut s.size, 1.0..=3000.0, " px", 1);
             ch |= color_button(ui, &mut s.color, true, t("Textfarbe", "Text color"));

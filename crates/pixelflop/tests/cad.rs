@@ -525,7 +525,7 @@ fn boxes_make_room_for_each_other() {
     let view = h.state().ui.canvas.unwrap();
     let mid = |h: &H| {
         let a = h.get_by_role_and_label(egui::accesskit::Role::Button, CadCmd::Home.name()).rect();
-        let b = h.get_by_role_and_label(egui::accesskit::Role::Button, CadCmd::Quad.name()).rect();
+        let b = h.get_by_role_and_label(egui::accesskit::Role::Button, CadCmd::Live.name()).rect();
         (a.min.x + b.max.x) / 2.0
     };
     assert!((mid(&h) - view.center().x).abs() < 2.0, "{} {view:?}", mid(&h));
@@ -1658,7 +1658,7 @@ fn rendering_has_lights_cameras_and_movies() {
         assert_eq!(read(&p).len(), 8, "{way:?}");
         // Abbrechen lässt nichts zurück
         std::fs::remove_file(&p).unwrap();
-        assert!(!pixelflop::cad::assembly::film_make(model(&h).twin(), &a, &shot0, None, &p, "", &|x| x < 0.3).unwrap());
+        assert!(!pixelflop::cad::assembly::film_make(None, model(&h).twin(), &a, &shot0, None, &p, "", &|x| x < 0.3).unwrap());
         assert!(!p.exists());
     }
     // Dasselbe als Video, soweit das System eines schreiben kann
@@ -3518,4 +3518,294 @@ fn fields_never_swallow_the_next_point() {
         tool(&mut h, CadCmd::DrawCircle, &pts);
         assert_eq!(sketch(&h).centers(), 12);
     }
+}
+
+// ---- 0.3.8 ----
+
+/// Drei Körper nebeneinander, mit Glanz und Metall.
+fn stand(h: &mut H) {
+    use pixelflop_cad::make::Prim;
+    h.state_mut().cad_new();
+    let d = h.state_mut().mm().unwrap();
+    for (i, (shape, size, at)) in [(Prim::Box, [30.0, 30.0, 20.0], [0.0; 3]), (Prim::Sphere, [22.0, 0.0, 0.0], [32.0, -12.0, 11.0]), (Prim::Cylinder, [20.0, 30.0, 0.0], [-32.0, -6.0, 0.0])].into_iter().enumerate() {
+        d.design.add("Körper", Kind::Primitive { shape, on: Default::default(), at: at.map(Into::into), size: size.map(Into::into), turn: 0.0.into(), op: pixelflop_cad::solid::Op::New, targets: vec![] }).unwrap();
+        let b = d.design.state().bodies.last().unwrap().id;
+        d.design.model.look_mut(b).color = Some([[210, 210, 205], [230, 170, 60], [60, 110, 220]][i]);
+    }
+    d.touch();
+    d.cam.fit(&d.bounds(), 1.6);
+    h.run_steps(3);
+    assert_eq!(model(h).design.state().bodies.len(), 3);
+}
+#[test]
+fn the_rendered_view_refines_and_follows_the_camera() {
+    let mut h = app(Theme::Dark);
+    stand(&mut h);
+    h.state_mut().cad.shot = pixelflop_cad::trace::Shot { rays: 48, ..Default::default() };
+    h.state_mut().cad_run(CadCmd::Live);
+    let done = |h: &mut H| {
+        for _ in 0..3000 {
+            h.step();
+            if model(h).live.as_ref().is_some_and(|l| l.rays >= 48) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("Das Bild wird nicht fertig");
+    };
+    done(&mut h);
+    shot(&mut h, "live");
+    // Drehen beginnt von vorn, ohne dass die Ansicht leer wird.
+    h.state_mut().mm().unwrap().cam.yaw += 0.6;
+    h.run_steps(2);
+    assert!(model(&h).live.as_ref().unwrap().tex.is_some());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    h.run_steps(2);
+    assert!(model(&h).live.as_ref().unwrap().rays < 48 || cfg!(target_os = "macos"));
+    done(&mut h);
+    let b = model(&h).design.state().bodies[0].id;
+    h.state_mut().mm().unwrap().sel = vec![(Pick::Body(b), [0.0; 3])];
+    shot(&mut h, "live-turned");
+    // Beim Skizzieren gilt das gewohnte Bild, danach geht es weiter.
+    h.state_mut().mm().unwrap().mode = Mode::Place;
+    h.run_steps(2);
+    assert!(!model(&h).lit());
+    h.state_mut().mm().unwrap().mode = Mode::Idle;
+    h.run_steps(2);
+    assert!(model(&h).lit());
+    h.state_mut().cad_run(CadCmd::Live);
+    h.run_steps(2);
+    assert!(model(&h).live.is_none());
+}
+#[test]
+fn a_rendered_picture_comes_in_layers() {
+    let mut h = app(Theme::Light);
+    stand(&mut h);
+    h.state_mut().cad_run(CadCmd::Render);
+    for _ in 0..150 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    shot(&mut h, "render-layers-ask");
+    key(&mut h, Key::Escape);
+    let shot0 = pixelflop_cad::trace::Shot { w: 480, h: 360, rays: 24, ..Default::default() };
+    let mut r = pixelflop::cad::studio::RenderAsk::new(shot0);
+    r.layers = true;
+    h.state_mut().cad_ask_done(pixelflop::cad::looks::CadAsk::Render(Box::new(r)));
+    calm(&mut h);
+    let d = &h.state().docs.last().unwrap().doc;
+    let names: Vec<&str> = d.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Hintergrund", "Schatten", "Spiegelung", "Farbe", "Glanz", "Tiefe"]);
+    assert!(!d.layers[5].visible);
+    assert_eq!(d.channels.len(), 3);
+    shot(&mut h, "render-layers");
+}
+#[test]
+fn a_view_becomes_a_line_drawing() {
+    use pixelflop_core::document::LayerKind;
+    let mut h = app(Theme::Modern);
+    stand(&mut h);
+    h.state_mut().cad_run(CadCmd::Inked);
+    h.run_steps(3);
+    shot(&mut h, "ink-ask");
+    h.get_by_label("Als Bild öffnen").click();
+    h.run_steps(4);
+    let d = &h.state().docs.last().unwrap().doc;
+    assert_eq!(d.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Papier", "Verdeckte Linien", "Kanten", "Umriss"]);
+    assert!(d.layers[1..].iter().all(|l| matches!(l.kind, LayerKind::Shape(_)) && l.pixels.w > 200));
+    shot(&mut h, "ink");
+}
+#[test]
+fn a_surface_from_the_library_lands_on_the_body() {
+    let mut h = app(Theme::Modern);
+    stand(&mut h);
+    h.state_mut().cad_run(CadCmd::Coats);
+    h.run_steps(70);
+    shot(&mut h, "shelf");
+    let doc = |h: &Harness<App>| h.state().m().unwrap().design.model.looks.clone();
+    let before = doc(&h);
+    // Ziehen: von der Box auf den Quader in der Mitte
+    let from = h.get_by_label("Edelstahl gebürstet").rect().center();
+    let d = h.state().m().unwrap();
+    let id = d.here().bodies[0].id;
+    let to = pixelflop::cad::view::screen(h.state(), d.here().body(id).unwrap().solid.bounds().center()).unwrap();
+    h.event(egui::Event::PointerMoved(from));
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    for i in 1..=6 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 6.0)));
+        h.run_steps(1);
+    }
+    shot(&mut h, "shelf-drag");
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    let c = pixelflop_cad::coats::Coat::find("Brushed stainless steel").unwrap();
+    let now = doc(&h);
+    assert!(now != before && now.iter().filter(|l| c.on(l)).count() == 1);
+    // Anklicken: gilt für das, was gewählt ist
+    let d = h.state_mut().mm().unwrap();
+    d.sel = vec![(Pick::Body(id), [0.0; 3])];
+    d.rev += 1;
+    h.run_steps(2);
+    h.get_by_label("Chrom").click();
+    h.run_steps(3);
+    assert!(pixelflop_cad::coats::Coat::find("Chrome").unwrap().on(h.state().m().unwrap().look(id).unwrap()));
+    shot(&mut h, "shelf-chrome");
+}
+#[test]
+fn labels_stay_on_the_model_and_reach_the_picture() {
+    use pixelflop_core::document::LayerKind;
+    let mut h = app(Theme::Modern);
+    stand(&mut h);
+    let corner = |h: &Harness<App>, f: &dyn Fn(&pixelflop_cad::math::Bounds) -> [f64; 3]| {
+        let d = h.state().m().unwrap();
+        pixelflop::cad::view::screen(h.state(), f(&d.here().bodies[0].solid.bounds())).unwrap()
+    };
+    let click = |h: &mut Harness<App>, p: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(p));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+    };
+    // Maß über die vordere Oberkante: Der Zeiger liegt knapp daneben und rastet an den Ecken ein.
+    h.state_mut().cad_run(CadCmd::NoteSize);
+    h.run_steps(2);
+    let (a, b) = (corner(&h, &|b| [b.min[0], b.min[1], b.max[2]]), corner(&h, &|b| [b.max[0], b.min[1], b.max[2]]));
+    let into = (b - a).normalized() * 3.0 + egui::vec2(0.0, 3.0);
+    click(&mut h, a + into);
+    click(&mut h, b - into + egui::vec2(0.0, 6.0));
+    let n = h.state().m().unwrap().design.model.notes.clone();
+    assert_eq!(n.len(), 1);
+    assert!((h.state().m().unwrap().note_length(&n[0]).unwrap() - 30.0).abs() < 1e-6);
+    h.state_mut().cad_run(CadCmd::NoteNumber);
+    h.run_steps(2);
+    for i in 0..2 {
+        let p = corner(&h, &|b| [b.min[0] + 8.0 + 12.0 * f64::from(i), b.min[1], b.min[2] + 8.0]);
+        click(&mut h, p);
+    }
+    h.state_mut().cad_run(CadCmd::NoteText);
+    h.run_steps(2);
+    let p = corner(&h, &|b| [b.max[0], b.max[1] - 4.0, b.max[2] - 4.0]);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Sichtseite".into()));
+    h.run_steps(3);
+    let all: Vec<String> = h.state().m().unwrap().design.model.notes.iter().map(|n| n.text.clone()).collect();
+    assert_eq!(all, ["", "1", "2", "Sichtseite"]);
+    shot(&mut h, "labels");
+    // Gedreht hängen sie an denselben Stellen, und das gerenderte Bild trägt sie als eigene Gruppe.
+    let d = h.state_mut().mm().unwrap();
+    d.cam.yaw += 0.7;
+    d.note = None;
+    h.run_steps(3);
+    shot(&mut h, "labels-turned");
+    let d = h.state().m().unwrap();
+    let ask = pixelflop::cad::inked::InkAsk::default();
+    let doc = d.inked(&ask, &d.cam).unwrap();
+    let g = doc.layers.last().unwrap();
+    assert!(matches!(&g.kind, LayerKind::Group { children, .. } if children.iter().filter(|l| matches!(l.kind, LayerKind::Text(_))).count() == 4));
+    h.state_mut().add_doc(doc, "Beschriftet".into(), None, "");
+    h.run_steps(4);
+    shot(&mut h, "labels-ink");
+    // Nach dem Sichern ist alles noch da.
+    let m = &h.state().cad.docs[0].design.model;
+    let back = pixelflop_cad::io::load(&pixelflop_cad::io::save(m, None).unwrap()).unwrap();
+    assert_eq!(back.notes, m.notes);
+}
+
+#[test]
+fn a_house_with_storeys_roof_stairs_and_furniture() {
+    use pixelflop_cad::furnish::Piece;
+    use pixelflop_cad::model::Kind;
+    use pixelflop_cad::refs::PlaneRef;
+    let mut h = new_model(Theme::Dark);
+    rooms(&mut h);
+    pick(&mut h, CadCmd::Window, &[[5500.0, -120.0, 1500.0]], "cad-geschoss-fenster");
+    h.state_mut().cad_run(CadCmd::Storeys);
+    calm(&mut h);
+    h.get_by_label("Geschoss darüber").click();
+    calm(&mut h);
+    sound(&h);
+    let d = h.state_mut().mm().unwrap();
+    let f = d.floors();
+    assert_eq!(f.iter().map(|f| (f.name.as_str(), f.z)).collect::<Vec<_>>(), [("Erdgeschoss", 0.0), ("1. Obergeschoss", 2700.0)]);
+    assert_eq!(d.rooms().iter().map(|r| r.floor).collect::<Vec<_>>(), [0, 0, 1, 1]);
+    let row = d.rooms()[0].clone();
+    d.room_name(&row, "Wohnzimmer");
+    assert_eq!(d.rooms()[0].name, "Wohnzimmer");
+    // Der Name bleibt am Raum, auch wenn der sich ändert.
+    let wall = row.wall;
+    d.design.edit("x", |m| if let Some(s) = m.steps.iter_mut().find(|s| s.id == wall) { if let Kind::Wall { t, .. } = &mut s.kind { *t = "200".into(); } });
+    d.touch();
+    assert_eq!(d.rooms()[0].name, "Wohnzimmer");
+    // Die Treppe öffnet die Decke und reicht bis zum nächsten Geschoss.
+    d.floor = 0;
+    let deck = |h: &H| h.state().m().unwrap().design.state().bodies.iter().find(|b| h.state().m().unwrap().body_name(b.id) == "Decke").unwrap().solid.mass().volume;
+    let was = deck(&h);
+    h.state_mut().cad_run(CadCmd::Stairs);
+    if let Mode::Form(f) = &mut h.state_mut().mm().unwrap().mode {
+        let Kind::Stairs { at, rise, .. } = &mut f.kind else { panic!() };
+        assert_eq!(rise.0, "2700");
+        *at = ["300".into(), "4300".into(), "0".into()];
+        f.stale = true;
+    }
+    calm(&mut h);
+    shot(&mut h, "cad-treppe");
+    key(&mut h, Key::Enter);
+    calm(&mut h);
+    sound(&h);
+    assert!(deck(&h) < was);
+    // Möbel an die Wand klicken.
+    h.state_mut().cad_run(CadCmd::Furnish);
+    for _ in 0..30 {
+        h.step();
+    }
+    shot(&mut h, "cad-moebel");
+    key(&mut h, Key::Enter);
+    calm(&mut h);
+    let d = h.state_mut().mm().unwrap();
+    for (p, at, turn) in [(Piece::Sofa, [6880.0, 2000.0], 270.0), (Piece::DoubleBed, [5400.0, 4850.0], 0.0), (Piece::Stove, [700.0, 150.0], 180.0)] {
+        d.design.add("x", Kind::Furnish { piece: p, on: PlaneRef::Xy, at: [at[0].into(), at[1].into(), 0.0.into()], turn: Into::into(turn), size: p.size().map(Into::into) }).unwrap();
+    }
+    d.touch();
+    let ground = d.floors()[0].bodies.len();
+    assert!(ground > 10, "{ground}");
+    d.floor_solo(0);
+    calm(&mut h);
+    h.state_mut().cad_run(CadCmd::Home);
+    calm(&mut h);
+    shot(&mut h, "cad-erdgeschoss");
+    // Ein Klick auf die Innenseite einer Wand stellt das Stück mit dem Rücken daran.
+    h.state_mut().cad_run(CadCmd::Furnish);
+    h.run_steps(3);
+    click(&mut h, [2500.0, 4900.0, 2000.0]);
+    calm(&mut h);
+    let Mode::Form(f) = &h.state().m().unwrap().mode else { panic!() };
+    let Kind::Furnish { at, turn, .. } = &f.kind else { panic!() };
+    let v = [&at[0], &at[1], turn].map(|n| n.plain().unwrap());
+    assert!((v[0] - 2500.0).abs() < 30.0 && (v[1] - 4900.0).abs() < 1.0 && v[2] == 0.0, "{v:?}");
+    shot(&mut h, "cad-moebel-wand");
+    h.state_mut().cad_rest();
+    calm(&mut h);
+    h.state_mut().mm().unwrap().floor_solo(0);
+    h.state_mut().cad_run(CadCmd::Roof);
+    calm(&mut h);
+    shot(&mut h, "cad-dach");
+    key(&mut h, Key::Enter);
+    calm(&mut h);
+    sound(&h);
+    assert!(h.state().m().unwrap().design.state().bounds().max[2] > 7000.0);
+    // Je Geschoss ein Blatt, mit dem Namen des Raums.
+    h.state_mut().cad_run(CadCmd::FloorPlan);
+    calm(&mut h);
+    shot(&mut h, "cad-grundriss-geschoss");
+    let d = h.state().m().unwrap();
+    assert_eq!(d.design.model.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Grundriss: Erdgeschoss", "Grundriss: 1. Obergeschoss"]);
+    let svg = String::from_utf8(pixelflop::cad::tools::encode(d, "svg", &[], Some(d.design.model.sheets[0].id)).unwrap()).unwrap();
+    assert!(svg.contains("m²"));
+    // Alles übersteht das Speichern.
+    let m = pixelflop_cad::io::load(&pixelflop_cad::io::save(&d.design.model, None).unwrap()).unwrap();
+    assert_eq!((m.storeys.len(), m.rooms.len(), m.steps.len()), (1, 1, d.design.model.steps.len()));
 }

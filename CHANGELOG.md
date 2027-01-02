@@ -3,6 +3,28 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.8] – 2027-01-02
+
+### Neu
+- **Rechtsklick-Menü für jedes Werkzeug im Bildbereich:** Pinsel, Radierer, Stempel und andere zeigen Größe, Härte, Deckkraft und Fluss als Schieberegler. Bei einer Auswahl stehen dort Kopieren, Ausschneiden, Einfügen und neue Ebenen durch Kopie oder Ausschneiden. Text, Formen, Verlauf, Zuschneiden und Transformieren haben eigene Menüs.
+- **Einführung beim ersten Start:** Sprache, Theme und Anzeige wählen, die drei Bereiche kennenlernen und mit einem Beispiel beginnen. Unter „Hilfe“ lässt sie sich jederzeit wieder öffnen.
+- **Eingebaute Hilfe mit Beispielen** unter Hilfe › „Hilfe und Beispiele“ und auf der Startseite: kurze Anleitungen mit Suche, passenden Befehlen und fünf fertigen Beispielen, vom Plakat mit Ebenen bis zum Haus.
+- **Rendern auf der Grafikkarte:** deutlich schneller als bisher. Modelle mit realistischem Hintergrund rechnet weiterhin der Prozessor, ebenso Rechner ohne passende Grafikkarte.
+- **Gerenderte Ansicht:** Licht, Schatten und Spiegelungen laufend direkt im 3D-Fenster. Das Bild wird feiner, solange die Ansicht stillsteht.
+- **Rauschen glätten:** Gerenderte Bilder sind mit weniger Rechenzeit sauber, die Stärke lässt sich einstellen.
+- **Gerendertes Bild in Ebenen übergeben:** Hintergrund, Schatten, Spiegelung, Farbe, Glanz und Tiefe getrennt, dazu eine gespeicherte Auswahl je Körper.
+- **Strichzeichnung:** Umriss, Kanten und verdeckte Linien der Ansicht als Vektorebenen, etwa für Anleitungen.
+- **Beschriftung am Modell:** Hinweise, Maße und Nummern bleiben beim Drehen an ihrer Stelle und kommen mit in gerenderte Bilder und Strichzeichnungen.
+- **Oberflächen-Bibliothek:** 60 fertige Metalle, Hölzer, Steine, Stoffe, Leder, Lacke, Gläser und Baustoffe mit Vorschaubild, zum Anklicken oder Daraufziehen.
+- **Dächer, Decken und Treppen:** Sattel-, Walm- und Pultdach mit Überstand und Giebelwänden, Decken und Bodenplatten, Treppen gerade, mit Podest oder gewendelt, mit Geländer und Öffnung in der Decke.
+- **Mehrere Geschosse:** ein neues Geschoss auf die obersten Wände setzen, auf Wunsch mit denselben Wänden, einzeln zeigen und für jedes einen eigenen Grundriss zeichnen.
+- **Einrichtung und Sanitär:** 25 Möbel, Küchen- und Badteile in jeder Größe. Ein Klick auf eine Wand stellt sie mit dem Rücken daran.
+- **Raumliste:** alle Räume mit Namen, Fläche, Umfang und Höhe, auch als CSV. Die Namen stehen im Grundriss.
+- **MCP:** neue Werkzeuge für Strichzeichnung, Beschriftung und Gebäude, dazu Ebenen und Glätten beim Rendern sowie fertige Oberflächen.
+
+### Behoben
+- Der gestrichelte Rand einer Auswahl verschwand, solange man darin malte. Er bleibt jetzt sichtbar.
+
 ## [0.3.7] – 2026-12-30
 
 ### Neu

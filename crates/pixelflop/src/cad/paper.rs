@@ -165,7 +165,7 @@ pub fn facts(d: &CadDoc, id: u32) -> Facts {
         parts: list.into_iter().map(|l| Item { name: l.name, count: l.count, material: l.material, grams: l.weight, bodies: l.at.into_iter().flatten().collect() }).collect(),
         words: page::WORDS.iter().map(|w| loc(if de() { w.0 } else { w.1 }).to_string()).collect(),
         comma: de(),
-        signs: d.design.state().signs.clone(),
+        signs: super::building::signs(&d.design.model, &d.design.state()),
     }
 }
 /// Heutiges Datum, im Deutschen mit Punkten.
@@ -197,26 +197,40 @@ pub fn sheet_new(d: &mut CadDoc, setup: &Setup, scale: Option<f64>) -> u32 {
     d.paper_touch();
     id
 }
-/// Neues Blatt mit einem Grundriss, in 1 m Höhe geschnitten.
+/// Ein Blatt mit Grundriss je Geschoss, in 1 m Höhe geschnitten. Gibt das unterste zurück.
 pub fn sheet_floor(d: &mut CadDoc, setup: &Setup) -> u32 {
-    let mut b = math::Bounds::default();
-    d.bodies().iter().for_each(|x| b.join(&x.1.bounds()));
-    let mut setup = setup.clone();
-    setup.fields.date = today();
-    let name = CadCmd::FloorPlan.name().to_string();
-    let id = d.design.edit(CadCmd::FloorPlan.name(), |m| {
-        let id = m.id();
-        let v = m.id();
-        let views = vec![page::floor(&mut setup, &b, (b.size()[2] * 0.45).min(1000.0), v)];
-        m.sheets.push(Sheet { id, name, setup, center: b.center(), views, marks: vec![], table: false });
-        id
-    });
-    d.paper_touch();
-    if let Some(s) = d.design.model.sheets.iter().find(|s| s.id == id).cloned() {
-        let shown = show_all(d, &s);
-        auto_marks(d, id, None, &[Auto::Size], &shown);
+    let floors = d.floors();
+    let several = floors.iter().filter(|f| !f.bodies.is_empty()).count() > 1;
+    let mut first = None;
+    for f in floors.iter().filter(|f| !several || !f.bodies.is_empty()) {
+        let only = if several { f.bodies.clone() } else { vec![] };
+        let mut b = math::Bounds::default();
+        d.bodies().iter().filter(|x| only.is_empty() || only.contains(&x.0)).for_each(|x| b.join(&x.1.bounds()));
+        if b.is_empty() && several {
+            continue;
+        }
+        let mut setup = setup.clone();
+        setup.fields.date = today();
+        let base = CadCmd::FloorPlan.name().to_string();
+        let name = if several { format!("{base}: {}", f.name) } else { base };
+        // Die Höhe zählt ab dem Boden des Geschosses, nicht ab der Platte darunter.
+        let foot = (f.z - b.min[2]).clamp(0.0, 1000.0);
+        let id = d.design.edit(CadCmd::FloorPlan.name(), |m| {
+            let id = m.id();
+            let v = m.id();
+            let mut view = page::floor(&mut setup, &b, foot + ((b.size()[2] - foot) * 0.45).min(1000.0), v);
+            view.only = only;
+            m.sheets.push(Sheet { id, name, setup, center: b.center(), views: vec![view], marks: vec![], table: false });
+            id
+        });
+        d.paper_touch();
+        if let Some(s) = d.design.model.sheets.iter().find(|s| s.id == id).cloned() {
+            let shown = show_all(d, &s);
+            auto_marks(d, id, None, &[Auto::Size], &shown);
+        }
+        first = first.or(Some(id));
     }
-    id
+    first.unwrap_or(0)
 }
 /// Neues Blatt mit allen Maßen, die von selbst entstehen.
 pub fn sheet_ready(d: &mut CadDoc) {

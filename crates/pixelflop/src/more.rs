@@ -101,6 +101,8 @@ extras! {
     Simple, false, "Einfache Anzeige", "Simple View";
     Expert, false, "Expertenanzeige", "Expert View";
     Assistant, false, "Assistent und Befehlszeile", "Assistant and Command Line";
+    Help, false, "Hilfe und Beispiele", "Help and Examples";
+    Intro, false, "Einführung", "Introduction";
     Connect, false, "KI-App verbinden (MCP) …", "Connect an AI App (MCP)…";
     Scripts, false, "Skripte", "Scripts";
     Extensions, false, "Erweiterungen verwalten …", "Manage Extensions…";
@@ -262,11 +264,11 @@ impl Extra {
     }
     /// Lässt laufende Modi in Ruhe.
     pub fn quiet(self) -> bool {
-        matches!(self, Extra::Timeline | Extra::Onion | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Connect | Extra::Scripts | Extra::Extensions | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Timeline | Extra::Onion | Extra::PlayFrames | Extra::FitLayer | Extra::TurnCw | Extra::TurnCcw | Extra::TurnReset | Extra::MirrorView | Extra::Repeat | Extra::Vision(_) | Extra::LinkViews | Extra::PrintSize | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Help | Extra::Intro | Extra::Connect | Extra::Scripts | Extra::Extensions | Extra::Styles | Extra::Glyphs | Extra::FindText | Extra::Spelling | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
     /// Geht auch ohne offenes Bild.
     pub fn free(self) -> bool {
-        matches!(self, Extra::Issues | Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsTake | Extra::PicsTwins | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Connect | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
+        matches!(self, Extra::Issues | Extra::Templates | Extra::Photos | Extra::PicsFolder | Extra::PicsTake | Extra::PicsTwins | Extra::PicsReload | Extra::PicsGrid | Extra::PicsSingle | Extra::PicsCompare | Extra::PicsShow | Extra::PicsBefore | Extra::PicsSplit | Extra::PicsEdit | Extra::PicsRename | Extra::PicsOutput | Extra::PicsCollect | Extra::PicsCopy | Extra::PicsPut | Extra::PicsPaste | Extra::PicsReset | Extra::PicsBest | Extra::PicsHdr | Extra::PicsPano | Extra::Processor | Extra::ContactSheet | Extra::Droplet | Extra::Condition | Extra::ClipNew | Extra::OpenSmart | Extra::Simple | Extra::Expert | Extra::Assistant | Extra::Help | Extra::Intro | Extra::Connect | Extra::Scripts | Extra::Extensions | Extra::Ext(_) | Extra::NewModel | Extra::MakeImage | Extra::LoadStack | Extra::Panorama | Extra::Hdr | Extra::Pane(_) | Extra::Workspace(_) | Extra::WorkspaceDelete(_) | Extra::WorkspaceSave | Extra::Customize | Extra::LoadPresets)
     }
 }
 
@@ -763,6 +765,8 @@ impl App {
             Extra::Simple => self.set_simple(true),
             Extra::Expert => self.set_simple(false),
             Extra::Assistant => self.open_assist(0),
+            Extra::Help => self.open_guide(None),
+            Extra::Intro => self.open_intro(),
             Extra::Connect => self.open_connect(),
             Extra::Scripts => self.open_assist(1),
             Extra::Extensions => self.ext_manage(),

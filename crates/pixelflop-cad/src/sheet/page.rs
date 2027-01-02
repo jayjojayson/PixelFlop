@@ -377,10 +377,13 @@ fn signs(p: &mut Pad, x: &Shown, f: &Facts, on: &dyn Fn(V2) -> V2) {
                 p.draw(Path::Poly(arc), Pen::Dim);
                 p.draw(Path::line(on(c), on(add2(c, mul2(b, *w)))), Pen::Seen);
             }
-            Sign::Room { wall, at, area } if there(*wall) => {
-                let t = format!("{:.2} m²", area / 1e6);
-                let q = on(x.frame.to2(*at));
+            Sign::Room { wall, room, name } if there(*wall) => {
+                let t = format!("{:.2} m²", room.area / 1e6);
+                let q = on(x.frame.to2(room.at));
                 p.text([q[0], q[1] - p.h / 2.0], &if f.comma { t.replace('.', ",") } else { t }, p.h, 0.0, 0);
+                if !name.is_empty() {
+                    p.text([q[0], q[1] + p.h], name, p.h * 1.2, 0.0, 0);
+                }
             }
             _ => {}
         }

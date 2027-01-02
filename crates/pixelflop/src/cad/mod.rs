@@ -2,12 +2,14 @@
 
 pub mod assembly;
 pub mod band;
+pub mod beam;
 pub mod card;
 pub mod cmd;
 pub mod fasten;
 pub mod form;
 pub mod free;
 pub mod looks;
+pub mod mark;
 pub mod menu;
 pub mod panels;
 pub mod paper;
@@ -15,8 +17,12 @@ pub mod ribbon;
 pub mod rings;
 pub mod sketch;
 pub mod bench;
+pub mod inked;
 pub mod laser;
+pub mod live;
 pub mod make;
+pub mod building;
+pub mod shelf;
 pub mod shop;
 pub mod slicer;
 pub mod studio;
@@ -75,6 +81,8 @@ pub enum Mode {
     Sketch(Box<sketch::SketchEdit>),
     Form(Box<form::Form>),
     Measure(Vec<(Pick, V3)>),
+    /// Beschriftung setzen.
+    Mark(mark::Marking),
     /// Gelenk zwischen zwei Bauteilen setzen.
     Join(Box<assembly::Joining>),
     /// Zeichnungsblatt.
@@ -148,6 +156,8 @@ pub struct CadDoc {
     pub flux: u64,
     /// Körper, die beim Isolieren nur in der Ansicht weichen. Neue Körper bleiben so immer zu sehen.
     pub solo: Vec<BodyId>,
+    /// Ebene des Geschosses, auf dem gerade gebaut wird; 0 ist das Erdgeschoss.
+    pub floor: u32,
     pub world: world::World,
     /// Stellungen, die gerade gezeigt werden statt der gespeicherten, und das Gelenk, das in Schleifen führt.
     pub set: pixelflop_cad::asm::Values,
@@ -163,10 +173,17 @@ pub struct CadDoc {
     pub apart: bool,
     pub quad: Option<world::Quad>,
     pub zebra: bool,
+    /// Gerenderte Ansicht, solange sie eingeschaltet ist.
+    pub live: Option<Box<live::Live>>,
     /// Schwerpunkt im Bild.
     pub mass: bool,
     /// Nummern der Stückliste im Bild.
     pub numbers: bool,
+    /// Beschriftung zeigen, auch in gerenderten Bildern.
+    pub labels: bool,
+    /// Gewählte Beschriftung, und ob ihr Textfeld den Cursor bekommen soll.
+    pub note: Option<u32>,
+    pub write: bool,
     pub probe: Option<world::Probed>,
     pub diff: Option<world::Diff>,
     pub skins: world::Skins,
@@ -210,6 +227,7 @@ impl CadDoc {
             tex: Default::default(),
             flux: 0,
             solo: vec![],
+            floor: 0,
             world: Default::default(),
             set: Default::default(),
             lead: None,
@@ -221,8 +239,12 @@ impl CadDoc {
             apart: false,
             quad: None,
             zebra: false,
+            live: None,
             mass: false,
             numbers: false,
+            labels: true,
+            note: None,
+            write: false,
             probe: None,
             diff: None,
             skins: Default::default(),
@@ -486,8 +508,11 @@ pub struct Cad {
     pub cards: Vec<eframe::egui::Rect>,
     /// Zeichnet die Ansicht auf der Grafikkarte, wenn sie dafür taugt.
     pub card: Option<Box<card::Card>>,
+    /// Rendert auf der Grafikkarte.
+    pub beam: Option<std::sync::Arc<beam::Beam>>,
     /// Umbenennen im Browser: was, Text, eben erst begonnen.
     pub rename: Option<(Pick, String, bool)>,
+    pub shelf: shelf::Shelf,
     pub search: String,
     /// Einstellungen des letzten gerenderten Bildes.
     pub shot: pixelflop_cad::trace::Shot,
@@ -705,6 +730,9 @@ impl App {
             s.delete();
             return;
         }
+        if matches!(d.mode, Mode::Idle) && d.sel.is_empty() && d.note_drop() {
+            return;
+        }
         if matches!(d.mode, Mode::Sheet(_)) {
             self.paper_delete();
             return;
@@ -789,7 +817,7 @@ impl App {
                 self.form_end(ok);
             }
             Mode::Sketch(_) => self.sketch_done(true),
-            Mode::Measure(_) | Mode::Place | Mode::Join(_) | Mode::Sheet(_) => {
+            Mode::Measure(_) | Mode::Mark(_) | Mode::Place | Mode::Join(_) | Mode::Sheet(_) => {
                 d.mode = Mode::Idle;
                 d.rev += 1;
             }
@@ -822,7 +850,7 @@ impl App {
         }
         // Reine Ansichtsbefehle lassen offene Schritte in Ruhe.
         if !matches!(c.group(), cmd::Group::View) && !matches!(c, CadCmd::Section | CadCmd::Params) {
-            let same = matches!((&d.mode, c), (Mode::Measure(_), CadCmd::Measure) | (Mode::Place, CadCmd::Sketch) | (Mode::Join(_), CadCmd::Joint));
+            let same = matches!((&d.mode, c), (Mode::Measure(_), CadCmd::Measure) | (Mode::Mark(mark::Marking { sort: pixelflop_cad::notes::Sort::Text, .. }), CadCmd::NoteText) | (Mode::Mark(mark::Marking { sort: pixelflop_cad::notes::Sort::Size, .. }), CadCmd::NoteSize) | (Mode::Mark(mark::Marking { sort: pixelflop_cad::notes::Sort::Number, .. }), CadCmd::NoteNumber) | (Mode::Place, CadCmd::Sketch) | (Mode::Join(_), CadCmd::Joint));
             self.cad_rest();
             if same {
                 return;
@@ -883,7 +911,30 @@ impl App {
                 }
             }
             CadCmd::Params => self.cad.unfold = Some(1),
+            CadCmd::Coats => {
+                let s = &mut self.cad.shelf;
+                (s.open, s.rooms) = (!s.open || s.rooms, false);
+            }
+            CadCmd::Storeys => {
+                let s = &mut self.cad.shelf;
+                (s.open, s.rooms) = (false, !s.rooms);
+            }
             CadCmd::Play => self.cad_play(),
+            CadCmd::NoteText | CadCmd::NoteSize | CadCmd::NoteNumber => {
+                if st.bodies.is_empty() {
+                    return self.toast(t("Es gibt noch keinen Körper.", "There is no body yet."));
+                }
+                let sort = match c {
+                    CadCmd::NoteText => pixelflop_cad::notes::Sort::Text,
+                    CadCmd::NoteSize => pixelflop_cad::notes::Sort::Size,
+                    _ => pixelflop_cad::notes::Sort::Number,
+                };
+                d.sel.clear();
+                (d.note, d.labels) = (None, true);
+                d.mode = Mode::Mark(mark::Marking { sort, first: None });
+                d.rev += 1;
+            }
+            CadCmd::Labels => d.labels = !d.labels,
             CadCmd::Measure => {
                 let v = std::mem::take(&mut d.sel).into_iter().filter(|p| view::measurable(&p.0)).take(2).collect();
                 d.mode = Mode::Measure(v);

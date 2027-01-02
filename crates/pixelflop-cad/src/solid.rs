@@ -579,6 +579,13 @@ impl Solid {
         }
         s
     }
+    /// Jede Ecke einzeln versetzt, die Kanten bleiben dieselben. Nur zum Zeichnen, die Flächen stimmen danach nicht mehr.
+    pub fn bent(&self, f: impl Fn(V3) -> V3) -> Solid {
+        let mut s = self.clone();
+        s.verts.iter_mut().for_each(|p| *p = f(*p));
+        _ = s.edges.set(self.edges().to_vec());
+        s
+    }
     /// Starr bewegt. Kanten und Normalen wandern mit, statt neu gesucht zu werden.
     pub fn moved(&self, m: &Map) -> Solid {
         let s = self.mapped(m, |n| n);

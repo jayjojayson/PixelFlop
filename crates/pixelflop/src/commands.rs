@@ -445,7 +445,7 @@ impl App {
     }
     /// Tastenkürzel, sofern kein Dialog offen ist.
     pub fn shortcuts(&mut self, ctx: &Context) {
-        if self.dialog.is_some() || ctx.any_popup_open() {
+        if self.dialog.is_some() || ctx.any_popup_open() || self.ui.quick.is_some() {
             return;
         }
         if self.pics.on {
@@ -1631,6 +1631,8 @@ impl App {
             });
             sub(ui, t("Hilfe", "Help"), |ui| {
                 wide(ui);
+                items!(ui, X(Extra::Help), X(Extra::Intro));
+                crate::custom::line(ui);
                 items!(ui, Palette, Shortcuts, X(Extra::Connect));
                 crate::custom::line(ui);
                 items!(ui, CheckUpdate, Website, X(Extra::Issues), About);

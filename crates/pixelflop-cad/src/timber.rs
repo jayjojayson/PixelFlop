@@ -1,11 +1,11 @@
 //! Holz als durchgehender Stoff: Jahresringe um ein Mark, das neben dem Körper liegt. Längsseiten zeigen dadurch von selbst
-//! Fladern und Streifen, Stirnseiten Ringe, und über runde Kanten läuft die Maserung ohne Naht. `card.wgsl` rechnet dasselbe.
+//! Fladern und Streifen, Stirnseiten Ringe, und über runde Kanten läuft die Maserung ohne Naht. `grain.wgsl` rechnet dasselbe.
 
 use crate::math::*;
 
 type F3 = [f32; 3];
 
-/// Was gerechnet wird: Holz oder Spuren der Bearbeitung auf Metall. Die Nummer steht auch in `card.wgsl`.
+/// Was gerechnet wird: Holz oder Spuren der Bearbeitung auf Metall. Die Nummer steht auch in `grain.wgsl`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Trace {
     #[default]

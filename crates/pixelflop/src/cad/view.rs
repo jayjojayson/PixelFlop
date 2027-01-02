@@ -67,6 +67,12 @@ impl Eye {
     }
 }
 /// Runder Schritt aus 1, 2 oder 5, der mindestens `v` groß ist.
+impl CadDoc {
+    /// Ist gerade das gerenderte Bild zu sehen?
+    pub fn lit(&self) -> bool {
+        self.live.is_some() && matches!(self.mode, Mode::Idle | Mode::Measure(_) | Mode::Mark(_)) && self.play.is_none() && self.diff.is_none() && self.section.is_none() && self.probe.is_none() && self.check.is_none() && self.bench.as_ref().is_none_or(|b| b.drawn().is_none()) && !self.extent().is_empty()
+    }
+}
 pub fn nice(v: f64) -> f64 {
     let e = 10f64.powf(v.max(1e-9).log10().floor());
     [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * e).find(|s| *s >= v * 0.999_999).unwrap_or(e * 10.0)
@@ -566,9 +572,12 @@ impl App {
             self.sheet_view(ui, &resp, whole);
             return self.mouse_taps(&resp);
         }
+        self.shelf_drag(ui.ctx(), r);
+        let carried = self.cad.shelf.drag.is_some();
         let mut card = self.cad.card.take();
         let fast = self.set.gpu;
         let printer = self.set.printer.clone();
+        let (beam, last) = (self.cad.beam.clone(), self.cad.shot.clone());
         let Some(d) = self.mm() else { return };
         let ctx = ui.ctx().clone();
         d.play_tick(ctx.input(|i| i.time), &ctx);
@@ -642,7 +651,9 @@ impl App {
             _ => shown.clone(),
         };
         let pointer = resp.hover_pos().filter(|p| r.contains(*p) && d.diff.is_none() && d.bench.as_ref().is_none_or(|b| b.drawn().is_none())).filter(|_| !on_cube && !blocked && !moving && !playing && !on_card && d.band.is_none());
-        if !sketching {
+        if carried {
+            // Den Körper unter einer gezogenen Oberfläche hat sie selbst schon bestimmt.
+        } else if !sketching {
             let found = pointer.map(|p| hits(d, &base, &eye, p)).unwrap_or_default();
             let want = active_want(d);
             let pick = match &d.mode {
@@ -650,7 +661,7 @@ impl App {
                 Mode::Form(_) => want.and_then(|w| found.into_iter().find(|h| adapt(&h.0, w, &base).is_some())),
                 Mode::Place => found.into_iter().find(|h| adapt(&h.0, Want::Plane, &base).is_some() && !matches!(h.0, Pick::Region(..))),
                 Mode::Measure(_) => found.into_iter().find(|h| measurable(&h.0)),
-                Mode::Join(_) => found.into_iter().find(|h| matches!(h.0, Pick::Face(..) | Pick::Edge(..))),
+                Mode::Join(_) | Mode::Mark(_) => found.into_iter().find(|h| matches!(h.0, Pick::Face(..) | Pick::Edge(..))),
                 _ => found.into_iter().next(),
             };
             d.hover = pick.map(|(p, w)| match (&d.mode, p) {
@@ -711,6 +722,7 @@ impl App {
                 }
             }
             Mode::Idle if clicked => {
+                d.note = None;
                 let more = ui.input(|i| i.modifiers.shift || i.modifiers.command);
                 match hover {
                     Some(h) => {
@@ -775,11 +787,20 @@ impl App {
             _ => vec![],
         };
         views.push((at, r, d.cam));
+        let mut signs = vec![];
         for (pane, r, cam) in views {
         let size = [(r.width() as f64 * ppp).round().max(1.0) as usize, (r.height() as f64 * ppp).round().max(1.0) as usize];
         let key = Shown { cam, size, fine, rev: d.rev, flux: d.flux, hover: d.hover.as_ref().map(|h| h.0.clone()), sel: shades.clone(), look: k, section: d.section, play: d.play.map(|p| p.at) };
         let mut image = None;
-        if let Some(c) = card.as_mut().filter(|_| quick) {
+        // Die gerenderte Ansicht gilt für das Modell selbst. Beim Bauen und Prüfen zählt das gewohnte Bild.
+        let mut lit = false;
+        if pane == at && d.lit() && let Some(mut l) = d.live.take() {
+            l.look(d, beam.as_ref(), d.last_shot(&last), cam, size, &ctx);
+            image = l.tex.as_ref().map(|t| t.id());
+            lit = image.is_some();
+            d.live = Some(l);
+        }
+        if let Some(c) = card.as_mut().filter(|_| quick && !lit) {
             // Ohne Blick und Bildgröße: davon hängt nicht ab, was auf der Grafikkarte liegt.
             let still = Shown { cam: Camera::default(), size: [0; 2], ..key.clone() };
             let now = Some((d.uid, key.clone()));
@@ -814,8 +835,19 @@ impl App {
         if let Some(t) = image {
             p.image(t, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
+        if lit {
+            // Gewähltes ist im gerenderten Bild nicht zu erkennen, darum liegt es als Umriss darüber.
+            let mut s = Scene::default();
+            shades.iter().for_each(|x| outline(&mut s, x, &shown, &k, 2.0));
+            d.hover.iter().for_each(|h| outline(&mut s, &h.0, &shown, &k, 1.5));
+            p.extend(s.lines.iter().filter_map(|l| Some(Shape::line_segment([eye.to(l.a)?, eye.to(l.b)?], Stroke::new(l.width, k.accent2)))));
+        }
         overlays(d, &base, &eye, &p, &shades);
         extras_ui(d, &eye, &p);
+        let list = super::mark::paint(d, &|v| eye.to(v), &p, 1.0, d.note, None);
+        if pane == at {
+            signs = list;
+        }
         if panes.is_some() {
             let on = pane == at;
             p.rect_stroke(r, 0.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { k.accent } else { k.border2 }), StrokeKind::Inside);
@@ -827,6 +859,9 @@ impl App {
         }
         let p = ui.painter().with_clip_rect(r);
         handles_ui(d, &base, &eye, &p, &resp, ui);
+        if !blocked && !playing {
+            super::mark::work(d, &eye, &p, ui, &signs, clicked);
+        }
         let vars = d.design.vars.clone();
         if let (Mode::Form(f), false, false) = (&mut d.mode, moving, blocked || playing) {
             form::spot_ui(f, &base, &eye, &vars, &ctx);
@@ -888,6 +923,7 @@ impl App {
         let hint = match &d.mode {
             Mode::Place => Some(t("Ebene oder ebene Fläche für die Skizze anklicken", "Click a plane or flat face for the sketch").to_string()),
             Mode::Form(f) => super::free::help(f, &d.design.before(f.id)).or_else(|| active_want(d).map(form::want_text)).map(Into::into),
+            Mode::Mark(m) => Some(super::mark::marking_hint(m).to_string()),
             Mode::Measure(_) => Some(t("Eine oder zwei Flächen, Kanten oder Körper anklicken", "Click one or two faces, edges or bodies").to_string()),
             Mode::Sketch(s) => Some(s.hint()),
             Mode::Join(j) => Some(match j.first {
@@ -904,7 +940,7 @@ impl App {
             ui.painter().rect(b, k.rad(1.2), k.panel2.gamma_multiply(0.94), Stroke::new(1.0, k.border2), StrokeKind::Inside);
             ui.painter().galley(b.min + vec2(12.0, 6.0), g, k.text);
         }
-        let icons: Vec<CadCmd> = [CadCmd::Home, CadCmd::Fit, CadCmd::Top, CadCmd::LookAt, CadCmd::Persp, CadCmd::Edges, CadCmd::Wire, CadCmd::Origin, CadCmd::Section, CadCmd::Explode, CadCmd::Quad].into_iter().filter(|c| !simple || c.simple()).collect();
+        let icons: Vec<CadCmd> = [CadCmd::Home, CadCmd::Fit, CadCmd::Top, CadCmd::LookAt, CadCmd::Persp, CadCmd::Edges, CadCmd::Wire, CadCmd::Origin, CadCmd::Section, CadCmd::Explode, CadCmd::Quad, CadCmd::Live].into_iter().filter(|c| !simple || c.simple()).collect();
         let w = icons.len() as f32 * 30.0 + 12.0;
         let b = Rect::from_center_size(pos2(r.center().x, r.max.y - 28.0), vec2(w, 36.0));
         let show = |ui: &mut Ui, b: Rect, f: &mut dyn FnMut(&mut Ui)| {
@@ -922,6 +958,7 @@ impl App {
             CadCmd::Section => d.section.is_some(),
             CadCmd::Explode => d.apart,
             CadCmd::Quad => d.quad.is_some(),
+            CadCmd::Live => d.live.is_some(),
             _ => false,
         };
         show(ui, b, &mut |ui| {
@@ -976,8 +1013,25 @@ impl App {
                 d.section = Some(s);
             }
         }
+        let mut up = if d.section.is_some() { 112.0 } else { 70.0 };
+        if let Some(l) = &d.live {
+            let text = if d.lit() { l.state() } else { t("Gerenderte Ansicht ruht, solange du baust oder prüfst", "The rendered view pauses while you build or check").into() };
+            let name = t("Licht und Kamera …", "Light and Camera…");
+            let wide = |s: &str| ui.painter().layout_no_wrap(s.into(), FontId::proportional(12.5), k.text).size().x;
+            // Die Breite bleibt gleich, während die Zahlen laufen.
+            let w = (wide(&text) + wide(name) + 52.0).max(390.0);
+            show(ui, Rect::from_center_size(pos2(r.center().x, r.max.y - up), vec2(w, 34.0)), &mut |ui| {
+                ui.label(RichText::new(text.as_str()).size(12.5));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(name).clicked() {
+                        todo.push(Do::Run(CadCmd::Render));
+                    }
+                });
+            });
+            up += 42.0;
+        }
         if d.apart {
-            let b = Rect::from_center_size(pos2(r.center().x, r.max.y - if d.section.is_some() { 112.0 } else { 70.0 }), vec2(360.0, 36.0));
+            let b = Rect::from_center_size(pos2(r.center().x, r.max.y - up), vec2(360.0, 36.0));
             let (mut way, mut v) = (d.design.model.asm.apart, d.spread);
             show(ui, b, &mut |ui| {
                 for (a, n) in [(Apart::Center, t("Mitte", "Center")), (Apart::X, "X"), (Apart::Y, "Y"), (Apart::Z, "Z")] {
@@ -1079,6 +1133,7 @@ impl App {
                         d.rev += 1;
                     }
                     d.sel.clear();
+                    d.note = None;
                 }
             }
             _ => {
@@ -1116,9 +1171,6 @@ fn extras_ui(d: &CadDoc, eye: &Eye, p: &Painter) {
         p.circle_stroke(q, 11.0, Stroke::new(4.0, Color32::from_black_alpha(140)));
         p.circle_stroke(q, 11.0, Stroke::new(2.0, k.danger));
         p.circle_filled(q, 2.5, k.danger);
-    }
-    if d.numbers && !d.flat() {
-        super::assembly::numbers_ui(d, eye, p);
     }
     let st = d.design.state();
     let mark = |spot: &Spot, m: &Map, c: Color32| {

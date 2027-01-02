@@ -31,6 +31,8 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     /// So viele davon zeigt die Startseite; 0 blendet sie aus.
     pub recent_shown: usize,
+    /// Die Einführung steht noch aus.
+    pub intro: bool,
     /// Nach einem Update wieder zu öffnende Dateien.
     pub reopen: Vec<PathBuf>,
     pub rulers: bool,
@@ -129,6 +131,7 @@ impl Default for Settings {
             skip_version: String::new(),
             recent: vec![],
             recent_shown: 5,
+            intro: false,
             reopen: vec![],
             rulers: true,
             grid: false,
@@ -209,7 +212,8 @@ pub fn dirs() -> Option<Dirs> {
 impl Settings {
     pub fn load() -> Self {
         let s: Option<Settings> = dirs().and_then(|d| std::fs::read(d.config.join("settings.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok());
-        let mut s = s.unwrap_or_default();
+        // Ohne Datei ist es der erste Start.
+        let mut s = s.unwrap_or_else(|| Settings { intro: true, ..Default::default() });
         s.lang = s.lang.or(s.german.take().map(|g| if g { Lang::De } else { Lang::En }));
         s.look.clean();
         s.panels.clean();

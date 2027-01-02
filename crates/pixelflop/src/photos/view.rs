@@ -1071,7 +1071,7 @@ impl App {
                 sub(ui, t("Theme", "Theme"), |ui| Theme::ALL.into_iter().for_each(|x| menu_item(ui, SetTheme(x), x.name().into(), true, Some(self.set.theme == x), &mut go)));
                 sub(ui, t("Sprache", "Language"), |ui| Lang::ALL.into_iter().for_each(|x| menu_item(ui, Language(x), x.name().into(), true, Some(lang() == x), &mut go)));
             });
-            sub(ui, t("Hilfe", "Help"), |ui| list(ui, self, &mut go, &[Some(Shortcuts), x(Extra::Connect), Some(CheckUpdate), Some(Website), x(Extra::Issues), None, Some(About)]));
+            sub(ui, t("Hilfe", "Help"), |ui| list(ui, self, &mut go, &[x(Extra::Help), x(Extra::Intro), None, Some(Shortcuts), x(Extra::Connect), Some(CheckUpdate), Some(Website), x(Extra::Issues), None, Some(About)]));
         });
         if let Some(c) = go {
             self.run(c);

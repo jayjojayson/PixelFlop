@@ -33,6 +33,7 @@ pub enum CadAsk {
     Variants,
     Film(FilmAsk),
     Render(Box<RenderAsk>),
+    Ink(Box<super::inked::InkAsk>),
     Compare(CompareAsk),
     History { note: String },
     View { name: String },
@@ -51,6 +52,7 @@ impl CadAsk {
             CadAsk::Variants => CadCmd::Variants.name(),
             CadAsk::Film(_) => t("Animation ausgeben", "Export Animation"),
             CadAsk::Render(_) => CadCmd::Render.name(),
+            CadAsk::Ink(_) => CadCmd::Inked.name(),
             CadAsk::Compare(_) => CadCmd::Compare.name(),
             CadAsk::History { .. } => CadCmd::History.name(),
             CadAsk::View { .. } => CadCmd::SaveView.name(),
@@ -66,6 +68,7 @@ impl CadAsk {
         match self {
             CadAsk::Parts | CadAsk::Cut => 620.0,
             CadAsk::Flat(_) | CadAsk::Bolts(_) => 480.0,
+            CadAsk::Ink(_) => 560.0,
             CadAsk::Nest(_) => 780.0,
             CadAsk::Laser(_) => 860.0,
             CadAsk::Variants => 560.0,
@@ -229,7 +232,7 @@ fn read_model(p: &Path) -> Result<Model, Error> {
 
 impl App {
     pub fn looks_run(&mut self, c: CadCmd) {
-        let last = self.cad.shot.clone();
+        let (last, ctx) = (self.cad.shot.clone(), self.ctx.clone());
         let Some(d) = self.mm() else { return };
         let ask = |a| Some(Dialog::Ask(Ask::Cad(a)));
         match c {
@@ -271,9 +274,16 @@ impl App {
                     self.dialog = ask(CadAsk::Render(Box::new(RenderAsk::new(shot))));
                 }
             }
+            CadCmd::Inked => self.ink_start(),
             CadCmd::SaveView => {
                 let name = format!("{} {}", t("Ansicht", "View"), d.design.model.views.len() + 1);
                 self.dialog = ask(CadAsk::View { name });
+            }
+            CadCmd::Live => {
+                if d.live.take().is_none() {
+                    d.live = Some(Box::new(super::live::Live::new(&ctx)));
+                }
+                d.rev += 1;
             }
             CadCmd::Quad => match d.quad.take() {
                 // Übrig bleibt die Ansicht, in der gerade gearbeitet wurde.
@@ -388,6 +398,10 @@ impl App {
             d.touch();
         };
         section(ui, t("Oberfläche", "Finish"));
+        if !self.cad.shelf.open && ui.button(t("Bibliothek öffnen", "Open Library")).clicked() {
+            self.cad.shelf.open = true;
+        }
+        let Some(d) = self.mm() else { return };
         let (mut gloss, mut clear, mut metal) = (f.gloss * 100.0, f.clear * 100.0, f.metal);
         if slider(ui, t("Glanz", "Gloss"), &mut gloss, 0.0..=100.0, "%").changed() {
             change(d, t("Glanz", "Gloss"), &|l| l.gloss = Some(gloss / 100.0));
@@ -558,6 +572,7 @@ impl App {
             CadAsk::Variants => self.variants_ui(ui),
             CadAsk::Film(f) => self.film_ask_ui(ui, f),
             CadAsk::Render(r) => self.render_ui(ui, r),
+            CadAsk::Ink(a) => self.ink_ui(ui, a),
             CadAsk::Compare(c) => self.compare_ui(ui, c),
             CadAsk::History { note } => self.history_ui(ui, note),
             CadAsk::View { name } | CadAsk::Set { name } => {
@@ -576,6 +591,7 @@ impl App {
             CadAsk::Bolts(a) => self.bolts_done(&a),
             CadAsk::Film(f) => self.film_done(f),
             CadAsk::Render(r) => self.render_done(*r),
+            CadAsk::Ink(a) => self.ink_done(&a),
             CadAsk::Compare(c) => self.compare_done(c.with),
             CadAsk::Variants | CadAsk::History { .. } => {}
             CadAsk::View { name } => {

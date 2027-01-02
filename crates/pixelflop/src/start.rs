@@ -175,9 +175,14 @@ impl App {
             }
         }
         ui.add_space(16.0);
-        if ui.add(Button::new(t("Öffnen …", "Open…")).min_size(vec2(140.0, 29.0))).clicked() {
-            *go = Some(Cmd::Open);
-        }
+        ui.allocate_ui_with_layout(vec2(290.0, 29.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            for (n, c) in [(t("Öffnen …", "Open…").to_string(), Cmd::Open), (Cmd::X(Extra::Help).name(), Cmd::X(Extra::Help))] {
+                if ui.add(Button::new(n).min_size(vec2(140.0, 29.0))).clicked() {
+                    *go = Some(c);
+                }
+            }
+        });
         ui.add_space(8.0);
         ui.label(RichText::new(t("oder Bilder und 3D-Dateien hierher ziehen", "or drop images and 3D files here")).size(12.0).color(k.muted));
         ui.add_space(12.0);

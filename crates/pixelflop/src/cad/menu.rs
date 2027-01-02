@@ -348,6 +348,7 @@ fn body(d: &CadDoc, clip: bool) -> Vec<Entry> {
         Item::more(Icon::Drop, BLUE, t("Farbe", "Color"), PALETTE.iter().enumerate().map(|(i, c)| Item::dot(Some(*c), color_name(i), Job::Coat(Coat::Color(*c))).on(look.color == Some(*c)).put()).collect()).put(),
         Entry::Line,
     ];
+    skin.push(Item::job(Icon::CadCoats, BLUE, Coats.name(), Job::Cmd(Coats)).put());
     skin.push(Item::job(Icon::Settings, BLUE, t("Alle Regler", "All Controls"), Job::Props).key("A").put());
     let mut tags = vec![Item::dot(None, t("Ohne Kennfarbe", "No Color Label"), Job::Tag(None)).on(look.tag.is_none()).put(), Entry::Line];
     tags.extend(PALETTE.iter().enumerate().skip(3).map(|(i, c)| Item::dot(Some(*c), color_name(i), Job::Tag(Some(*c))).on(look.tag == Some(*c)).put()));

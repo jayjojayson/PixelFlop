@@ -62,7 +62,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Metallbau: Blechteile mit Abwicklung, Rahmen aus Profilen mit Zuschnittliste, Rohre, Kabel und Schweißnähte
 - Baugruppen mit Gelenken, Bewegungsstudie, Explosionsansicht und Stückliste
 - Technische Zeichnungen mit Schnitten, Bemaßung, Schriftfeld und Stückliste als PDF, DXF oder SVG
-- Rendern mit eigenen Leuchten, HDR-Umgebung, Schärfentiefe und realistischem Hintergrund; als Film dreht sich das Objekt oder die Kamera kreist darum
+- Rendern auf der Grafikkarte, auch laufend in der Ansicht, mit eigenen Leuchten, HDR-Umgebung, Schärfentiefe und realistischem Hintergrund; als Film dreht sich das Objekt oder die Kamera kreist darum
+- 60 fertige Oberflächen, Beschriftung am Modell und Strichzeichnungen als Vektorebenen
 - Texturen und Varianten eines Teils als Tabelle
 - Teilebibliothek mit Schrauben, Muttern und Lagern samt passender Bohrung
 - Druckprüfung für Bauraum, Überhänge, Wandstärke und Gewicht, Vorschlag für die Ausrichtung
@@ -72,7 +73,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Laser und Schneidplotter mit Schnittbreite, Reihenfolge und Gravur, Teile platzsparend auf Platten verteilt
 - Belastung, Verformung, Wärme und Eigenfrequenzen berechnen, Material sparen
 - Speichert STL, 3MF, OBJ und PLY für den 3D-Drucker, STEP für CAD-Programme sowie GLB und USD für Webseiten, Spiele und Render-Programme, liest STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, GLB, SVG und DXF
-- Gebäude mit Wänden, Türen und Fenstern, dazu der Grundriss mit Raumflächen
+- Gebäude mit Wänden, Türen, Fenstern, Decken, Treppen, Dächern und Möbeln, mehrere Geschosse mit Grundriss und Raumliste
 - Punktwolken und Scans nachbauen, Schnitte durch Netze als Skizze übernehmen, Leiterplatten einlesen, Roboter-Modelle als URDF ausgeben
 - Werkzeugleiste und Menüs mit der Maus nach eigenen Wünschen anordnen
 - Maustasten, Mausrad und Tastenkürzel frei belegen
@@ -97,6 +98,7 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 - Erweiterungen mit eigenen Befehlen und 3D-Bausteinen, [selbst geschrieben](docs/ERWEITERUNGEN.md) oder von anderen
 - Skripte, Kommandozeile und MCP-Server, auf Wunsch auch für eine KI im eigenen Netzwerk
 - Anleitung zum Verbinden der eigenen KI-App, mit fertigem Eintrag zum Kopieren
+- Einführung beim ersten Start und eingebaute Hilfe mit Beispielen
 - Anzeige „Einfach“ oder „Experte“
 - Fünf Themes: Dark, Light, Lite, Lite Dark und Modern
 - Eigene Farben, Schrift und Maße für die Oberfläche, frei anordenbare Paneele, Tastenkürzel und Werkzeugleiste

@@ -14,6 +14,7 @@ use crate::math::*;
 use crate::metal;
 use crate::route;
 use crate::offset::{Shift, pull, shell, shift_faces};
+use crate::roof;
 use crate::parts::{self, Item, PinKind, Stock};
 use crate::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef, PointRef};
 use crate::region::{RegionRef, merge};
@@ -596,6 +597,68 @@ pub enum Kind {
         #[serde(default)]
         targets: Vec<BodyId>,
     },
+    /// Decke auf Wänden oder Bodenplatte darunter. Ohne Angabe gelten die obersten Wände.
+    Slab {
+        #[serde(default)]
+        walls: Vec<BodyId>,
+        t: Num,
+        #[serde(default = "zero")]
+        over: Num,
+        #[serde(default)]
+        below: bool,
+    },
+    /// Dach über Wänden.
+    Roof {
+        #[serde(default)]
+        walls: Vec<BodyId>,
+        #[serde(default)]
+        shape: crate::roof::Shape,
+        pitch: Num,
+        #[serde(default = "zero")]
+        over: Num,
+        t: Num,
+        #[serde(default)]
+        turn: u8,
+        /// Wände bis unter das Dach ziehen.
+        #[serde(default = "yes")]
+        ends: bool,
+    },
+    Stairs {
+        #[serde(default)]
+        on: PlaneRef,
+        #[serde(default = "zero3")]
+        at: [Num; 3],
+        #[serde(default = "zero")]
+        turn: Num,
+        #[serde(default)]
+        plan: crate::stairs::Plan,
+        rise: Num,
+        width: Num,
+        going: Num,
+        /// Zahl der Steigungen; 0 wählt sie nach der Höhe.
+        #[serde(default = "zero")]
+        n: Num,
+        #[serde(default)]
+        solid: bool,
+        #[serde(default)]
+        right: bool,
+        #[serde(default)]
+        rail: crate::stairs::Rail,
+        /// Decken darüber öffnen.
+        #[serde(default = "yes")]
+        cut: bool,
+    },
+    /// Möbel oder Sanitärteil.
+    Furnish {
+        piece: crate::furnish::Piece,
+        #[serde(default)]
+        on: PlaneRef,
+        #[serde(default = "zero3")]
+        at: [Num; 3],
+        #[serde(default = "zero")]
+        turn: Num,
+        size: [Num; 3],
+    },
     /// Macht aus jeder Kante eines Körpers einen runden Stab.
     Struts {
         #[serde(default)]
@@ -927,7 +990,7 @@ pub enum Keep {
 }
 impl Kind {
     /// Kennung, deutscher und englischer Name.
-    pub const NAMES: [(&'static str, &'static str, &'static str); 78] = [
+    pub const NAMES: [(&'static str, &'static str, &'static str); 82] = [
         ("sketch", "Skizze", "Sketch"),
         ("extrude", "Extrusion", "Extrusion"),
         ("revolve", "Drehkörper", "Revolved body"),
@@ -1006,6 +1069,10 @@ impl Kind {
         ("opening", "Wandöffnung", "Wall opening"),
         ("warp", "Verformung", "Deformation"),
         ("struts", "Gerüst", "Strut frame"),
+        ("slab", "Decke", "Floor slab"),
+        ("roof", "Dach", "Roof"),
+        ("stairs", "Treppe", "Stairs"),
+        ("furnish", "Einrichtung", "Furnishing"),
     ];
     pub fn index(&self) -> usize {
         match self {
@@ -1087,6 +1154,10 @@ impl Kind {
             Kind::Opening { .. } => 75,
             Kind::Warp { .. } => 76,
             Kind::Struts { .. } => 77,
+            Kind::Slab { .. } => 78,
+            Kind::Roof { .. } => 79,
+            Kind::Stairs { .. } => 80,
+            Kind::Furnish { .. } => 81,
         }
     }
 }
@@ -1247,6 +1318,14 @@ pub struct Model {
     /// Technische Zeichnungen.
     #[serde(default, skip_serializing_if = "plain")]
     pub sheets: Vec<crate::sheet::Sheet>,
+    /// Beschriftung am Modell.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub notes: Vec<crate::notes::Note>,
+    /// Geschosse über dem Erdgeschoss und Namen der Räume.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub storeys: Vec<crate::house::Storey>,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub rooms: Vec<crate::house::Label>,
     /// Fräsen und Berechnen.
     #[serde(default, skip_serializing_if = "plain")]
     pub works: crate::works::Works,
@@ -1297,7 +1376,7 @@ impl Model {
     /// Aussehen, das ein Körper von sich aus mitbringt.
     fn usual(&self, b: BodyId) -> Option<&'static Look> {
         use crate::house::{FIRST, Fit, PER};
-        static ALL: std::sync::OnceLock<[Look; 4]> = std::sync::OnceLock::new();
+        static ALL: std::sync::OnceLock<[Look; 12]> = std::sync::OnceLock::new();
         let i = match self.step(b.0)?.kind {
             Kind::Wall { .. } => 0,
             Kind::Opening { fit, .. } if b.1 >= FIRST => match (fit, (b.1 - FIRST) % PER) {
@@ -1305,6 +1384,14 @@ impl Model {
                 (Fit::Door, _) => 2,
                 _ => 3,
             },
+            Kind::Slab { .. } => 4,
+            Kind::Roof { .. } => if b.1 == FIRST { 5 } else { 0 },
+            Kind::Stairs { solid, .. } => match b.1.wrapping_sub(FIRST) {
+                2 => 9,
+                _ if solid => 4,
+                _ => 6,
+            },
+            Kind::Furnish { .. } => 6 + b.1.wrapping_sub(FIRST).min(5) as usize,
             _ => return None,
         };
         let made = |material: usize, color: Option<[u8; 3]>| {
@@ -1313,7 +1400,15 @@ impl Model {
             l.color = color;
             l
         };
-        Some(&ALL.get_or_init(|| [made(15, None), made(13, Some([236, 234, 228])), made(13, None), made(14, None)])[i])
+        Some(&ALL.get_or_init(|| {
+            let mut tiles = made(15, Some([158, 74, 56]));
+            tiles.skin = Some(crate::skin::Skin { grain: crate::skin::Grain::Shingles, size: 1200.0 });
+            let mut cloth = made(0, Some([118, 130, 146]));
+            cloth.gloss = Some(0.05);
+            let white = made(0, Some([240, 240, 238]));
+            let dark = made(0, Some([46, 48, 52]));
+            [made(15, None), made(13, Some([236, 234, 228])), made(13, None), made(14, None), made(16, None), tiles, made(13, None), white, cloth, made(8, None), dark, made(14, None)]
+        })[i])
     }
     pub fn look_mut(&mut self, b: BodyId) -> &mut Look {
         let i = self.looks.iter().position(|l| l.body == b).unwrap_or_else(|| {
@@ -1591,6 +1686,21 @@ pub fn circle_of(p: &[V3], closed: bool) -> Option<(V3, V3, f64)> {
 }
 
 /// Verschiebt auf die Ebene und dreht um ihre Normale.
+/// Gewählte Wände oder die obersten, dazu der Schritt, aus dem sie stammen.
+fn bearing(m: &Model, st: &State, walls: &[BodyId]) -> Result<(Vec<Arc<Solid>>, Option<u32>), Error> {
+    let wall = |b: &&Body| b.id.1 == 0 && matches!(m.step(b.id.0), Some(Step { kind: Kind::Wall { .. }, .. }));
+    let list: Vec<&Body> = if walls.is_empty() {
+        let all: Vec<&Body> = st.bodies.iter().filter(wall).collect();
+        let top = all.iter().map(|b| b.solid.bounds().max[2]).fold(f64::NEG_INFINITY, f64::max);
+        all.into_iter().filter(|b| b.solid.bounds().max[2] > top - 1.0).collect()
+    } else {
+        walls.iter().map(|b| st.body(*b)).collect::<Result<_, _>>()?
+    };
+    if list.is_empty() {
+        return Err(Error::NoWalls);
+    }
+    Ok((list.iter().map(|b| b.solid.clone()).collect(), list.iter().find(|b| wall(b)).map(|b| b.id.0)))
+}
 fn seat(f: &Frame, at: [f64; 3], turn: f64) -> Frame {
     let n = f.n();
     let a = turn.to_radians();
@@ -2310,9 +2420,52 @@ fn run(st: &mut State, step: &Step, m: &Model, v: &Vars) -> Result<(), Error> {
             }).collect::<Result<Vec<_>, Error>>()?;
             let all = if list.len() == 1 { list[0].clone() } else { Arc::new(unite(&list)?) };
             let own = BodyId(id, 0);
-            st.signs.extend(house::rooms(&all, &s.frame, h).into_iter().map(|(at, area)| Sign::Room { wall: own, at, area }));
+            st.signs.extend(house::rooms(&all, &s.frame, h).into_iter().map(|room| Sign::Room { wall: own, room, name: String::new() }));
             // Wände, die sich nicht berühren, bleiben zusammen ein Körper.
             st.bodies.push(Body { id: own, solid: all });
+            Ok(())
+        }
+        Kind::Slab { walls, t, over, below } => {
+            let (l, _) = bearing(m, st, walls)?;
+            let s = roof::slab(&l, t.get(v)?, over.get(v)?, *below, id)?;
+            st.bodies.push(Body { id: BodyId(id, house::FIRST), solid: Arc::new(s) });
+            Ok(())
+        }
+        Kind::Roof { walls, shape, pitch, over, t, turn, ends } => {
+            let (l, step) = bearing(m, st, walls)?;
+            let wall = match step.and_then(|s| m.step(s)).map(|s| &s.kind) {
+                Some(Kind::Wall { t, .. }) if *ends => Some(t.get(v)?),
+                _ => None,
+            };
+            let (skin, ends) = roof::Roof { shape: *shape, pitch: pitch.get(v)?, over: over.get(v)?, t: t.get(v)?, turn: *turn }.build(&l, wall, id)?;
+            st.bodies.extend(std::iter::once(skin).chain(ends).enumerate().map(|(i, s)| Body { id: BodyId(id, house::FIRST + i as u32), solid: Arc::new(s) }));
+            Ok(())
+        }
+        Kind::Stairs { on, at, turn, plan, rise, width, going, n, solid, right, rail, cut } => {
+            let f = seat(&st.plane(on)?, get3(at)?, turn.get(v)?);
+            let s = crate::stairs::Stairs { plan: *plan, rise: rise.get(v)?, width: width.get(v)?, going: going.get(v)?, n: n.get(v)?.round().clamp(0.0, 999.0) as usize, solid: *solid, right: *right, rail: *rail };
+            let made = s.build(&f, id)?;
+            if *cut && f.n()[2] > 0.999 {
+                for b in st.bodies.iter_mut().filter(|b| matches!(m.step(b.id.0), Some(Step { kind: Kind::Slab { .. }, .. }))) {
+                    let q = b.solid.bounds();
+                    if q.min[2] < f.o[2] + 1.0 || q.min[2] > f.o[2] + s.rise + 1.0 {
+                        continue;
+                    }
+                    if let Some(h) = made.hole([q.min[2], q.max[2]], id)? {
+                        let left = boolean(&b.solid, &h, Op::Cut)?;
+                        if !left.is_empty() {
+                            b.solid = Arc::new(left);
+                        }
+                    }
+                }
+            }
+            st.bodies.extend(made.parts.into_iter().enumerate().filter_map(|(i, s)| Some(Body { id: BodyId(id, house::FIRST + i as u32), solid: Arc::new(s?) })));
+            Ok(())
+        }
+        Kind::Furnish { piece, on, at, turn, size } => {
+            let f = seat(&st.plane(on)?, get3(at)?, turn.get(v)?);
+            let parts = piece.build(get3(size)?, &f, id)?;
+            st.bodies.extend(parts.into_iter().map(|(k, s)| Body { id: BodyId(id, house::FIRST + k as u32), solid: Arc::new(s) }));
             Ok(())
         }
         Kind::Opening { spots, fit, w, h, sill, panes, left, away, open } => {
@@ -3432,6 +3585,8 @@ pub fn uses(k: &Kind) -> Vec<u32> {
             plane(on, &mut v);
             ids(targets, &mut v);
         }
+        Kind::Slab { walls, .. } | Kind::Roof { walls, .. } => ids(walls, &mut v),
+        Kind::Stairs { on, .. } | Kind::Furnish { on, .. } => plane(on, &mut v),
         Kind::Hole { spots, targets, .. } | Kind::Part { spots, targets, .. } | Kind::Boss { spots, targets, .. } | Kind::Snap { spots, targets, .. } => {
             if let Kind::Snap { into, .. } = k {
                 ids(into, &mut v);

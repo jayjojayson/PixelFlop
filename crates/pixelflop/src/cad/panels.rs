@@ -67,6 +67,10 @@ fn kind_cmd(k: &Kind) -> CadCmd {
         Kind::Coil { .. } => CadCmd::Coil,
         Kind::Hole { .. } => CadCmd::Hole,
         Kind::Wall { .. } => CadCmd::Wall,
+        Kind::Slab { .. } => CadCmd::Slab,
+        Kind::Roof { .. } => CadCmd::Roof,
+        Kind::Stairs { .. } => CadCmd::Stairs,
+        Kind::Furnish { .. } => CadCmd::Furnish,
         Kind::Opening { fit, .. } => match fit {
             Fit::Door => CadCmd::Door,
             Fit::Window => CadCmd::Window,
@@ -218,8 +222,9 @@ impl App {
                     d.rev += 1;
                 }
             }
-            Mode::Sketch(_) | Mode::Join(_) | Mode::Sheet(_) => {}
+            Mode::Sketch(_) | Mode::Join(_) | Mode::Mark(_) | Mode::Sheet(_) => {}
             Mode::Idle => {
+                d.note = None;
                 if let (Pick::View(i), false) = (&p, add) {
                     d.view_to(*i);
                 }
@@ -703,6 +708,12 @@ impl App {
             }
             return;
         }
+        if matches!(d.mode, Mode::Mark(_)) {
+            return self.marking_ui(ui);
+        }
+        if d.note.is_some() && d.sel.is_empty() {
+            return self.label_ui(ui);
+        }
         if d.film.is_some() {
             self.film_ui(ui);
             return;
@@ -826,6 +837,9 @@ impl App {
             });
         }
         let checked = d.check.is_some();
+        if bodies.is_empty() && other.is_empty() {
+            self.notes_ui(ui);
+        }
         if checked {
             self.check_ui(ui);
         }
@@ -998,7 +1012,16 @@ impl App {
         }
         let task = matches!(d.mode, Mode::Form(_) | Mode::Place | Mode::Sketch(_) | Mode::Join(_));
         let low = r.max.y - GAP;
-        self.card(ui, r, Side::Left, r.min.y + GAP, low, t("Browser", "Browser"), busy || sketching, |a, ui| a.cad_browser(ui));
+        let shelf = (self.cad.shelf.open || self.cad.shelf.rooms) && !task;
+        let under = if shelf { r.min.y + (r.height() * 0.42).max(120.0) } else { low };
+        let end = self.card(ui, r, Side::Left, r.min.y + GAP, under, t("Browser", "Browser"), busy || sketching, |a, ui| a.cad_browser(ui));
+        if shelf {
+            let rooms = self.cad.shelf.rooms;
+            self.card(ui, r, Side::Left, end + GAP, low, if rooms { t("Gebäude", "Building") } else { t("Oberflächen", "Surfaces") }, busy, |a, ui| inset(ui, |ui| if rooms { a.building_ui(ui) } else { a.coats_ui(ui) }));
+        }
+        if !shelf || self.cad.shelf.rooms {
+            self.cad.shelf.drag = None;
+        }
         let top = r.min.y + 128.0;
         let params = self.cad_shows(CadCmd::Params);
         // Die Kopfzeile der Parameter bleibt immer erreichbar, auch während eine Skizze oder ein Schritt offen ist.

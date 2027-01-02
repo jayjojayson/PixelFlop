@@ -691,8 +691,13 @@ struct Head {
     version: u32,
     model: Model,
 }
-/// 2: verknüpfte Dateien. 3: Punktwolken, Wände und Öffnungen.
-const VERSION: u32 = 3;
+/// 2: verknüpfte Dateien. 3: Punktwolken, Wände und Öffnungen. 4: Muster für Leder, Granit und Bau, Beschriftung, Decken, Dächer, Treppen, Einrichtung, Geschosse.
+const VERSION: u32 = 4;
+/// Älteste Fassung, die alles in diesem Modell kennt.
+fn needs(m: &Model) -> u32 {
+    let steps = m.steps.iter().map(|s| match s.kind { Kind::Cloud { .. } | Kind::Wall { .. } | Kind::Opening { .. } | Kind::Warp { .. } | Kind::Struts { .. } => 3, Kind::Slab { .. } | Kind::Roof { .. } | Kind::Stairs { .. } | Kind::Furnish { .. } => 4, Kind::Link { .. } => 2, _ => 1 }).max().unwrap_or(1);
+    if m.looks.iter().filter_map(|l| l.skin.as_ref()).any(|s| s.grain.late()) || !m.notes.is_empty() || !m.storeys.is_empty() || !m.rooms.is_empty() { 4 } else { steps }
+}
 
 pub fn save(m: &Model, thumb: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
     save_all(m, thumb, &[])
@@ -700,7 +705,7 @@ pub fn save(m: &Model, thumb: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
 /// Sichert ein Modell mit seinen früheren Ständen.
 pub fn save_all(m: &Model, thumb: Option<Vec<u8>>, past: &[Version]) -> Result<Vec<u8>, Error> {
     let bad = |e: &dyn std::fmt::Display| Error::File(e.to_string());
-    let head = Head { format: "PixelFlop 3D".into(), version: m.steps.iter().map(|s| match s.kind { Kind::Cloud { .. } | Kind::Wall { .. } | Kind::Opening { .. } | Kind::Warp { .. } | Kind::Struts { .. } => 3, Kind::Link { .. } => 2, _ => 1 }).max().unwrap_or(1), model: m.clone() };
+    let head = Head { format: "PixelFlop 3D".into(), version: needs(m), model: m.clone() };
     let mut files = vec![("mimetype".to_string(), b"application/x-pixelflop-3d".to_vec(), false), ("model.json".into(), serde_json::to_vec_pretty(&head).map_err(|e| bad(&e))?, true)];
     if let Some(t) = thumb {
         files.push(("preview.png".into(), t, false));

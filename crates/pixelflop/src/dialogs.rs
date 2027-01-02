@@ -275,6 +275,7 @@ pub enum Dialog {
     Fill { what: usize, color: [u8; 4], opacity: f32 },
     Stroke { width: f32, color: [u8; 4], pos: usize },
     Prefs,
+    Intro,
     ImageSize(SizeEdit),
     CanvasSize(SizeEdit),
     Rotate { deg: f32 },
@@ -365,7 +366,7 @@ impl Dialog {
             Dialog::Fill { .. } => t("Fläche füllen", "Fill").into(),
             Dialog::Stroke { .. } => t("Kontur füllen", "Stroke").into(),
             // Die Einstellungen zeichnen ihren Kopf mit der Suche selbst.
-            Dialog::Prefs => String::new(),
+            Dialog::Prefs | Dialog::Intro => String::new(),
             Dialog::ImageSize(_) => t("Bildgröße", "Image Size").into(),
             Dialog::CanvasSize(_) => t("Arbeitsfläche", "Canvas Size").into(),
             Dialog::Rotate { .. } => t("Bild drehen", "Rotate Image").into(),
@@ -399,6 +400,7 @@ impl Dialog {
             Dialog::Live(l) if matches!(l.op, Op::Develop { .. } | Op::Gallery(_)) => 520.0,
             Dialog::Palette { .. } | Dialog::Update => 480.0,
             Dialog::Prefs => 880.0,
+            Dialog::Intro => 640.0,
             Dialog::Ask(a) => a.width(),
             Dialog::Export(_) | Dialog::Profile { .. } | Dialog::Batch(_) | Dialog::BatchRun | Dialog::Unsaved { .. } | Dialog::Recovery { .. } | Dialog::About => 400.0,
             _ => 320.0,
@@ -489,7 +491,7 @@ impl App {
         if !popup && end == End::Open && self.dialog.is_none() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) && !matches!(dlg, Dialog::Recovery { .. }) {
                 end = End::Cancel;
-            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(&dlg, Dialog::Ask(a) if a.typing()) && !matches!(dlg, Dialog::Shortcuts | Dialog::About | Dialog::Prefs | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
+            } else if ctx.input(|i| i.key_pressed(Key::Enter)) && !matches!(&dlg, Dialog::Ask(a) if a.typing()) && !matches!(dlg, Dialog::Shortcuts | Dialog::About | Dialog::Prefs | Dialog::Intro | Dialog::Update | Dialog::BatchRun | Dialog::Recovery { .. } | Dialog::Palette { .. }) {
                 end = End::Ok;
             }
         }
@@ -908,7 +910,7 @@ impl App {
                 }
             }
             Dialog::Recovery { files, dirs } => self.recover(files, dirs),
-            Dialog::Prefs | Dialog::Palette { .. } | Dialog::Shortcuts | Dialog::About | Dialog::Update => {}
+            Dialog::Prefs | Dialog::Intro | Dialog::Palette { .. } | Dialog::Shortcuts | Dialog::About | Dialog::Update => {}
         }
     }
 
@@ -1148,6 +1150,7 @@ impl App {
                 footer(ui, "OK", true)
             }
             Dialog::Prefs => self.prefs_ui(ui),
+            Dialog::Intro => self.intro_ui(ui),
             Dialog::Tone(e) => {
                 e.ui(ui);
                 footer(ui, t("Umwandeln", "Convert"), true)

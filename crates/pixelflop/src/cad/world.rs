@@ -140,8 +140,12 @@ impl CadDoc {
             Kind::Wall { .. } => t("Wände", "Walls").into(),
             Kind::Opening { fit, .. } if b.1 >= FIRST => {
                 let (name, leaf) = if fit == Fit::Door { (t("Tür", "Door"), t("Blatt", "Leaf")) } else { (t("Fenster", "Window"), t("Scheibe", "Pane")) };
-                format!("{name}: {}", if (b.1 - FIRST).is_multiple_of(PER) { t("Rahmen", "Frame") } else { leaf })
+                return Some(format!("{name}: {}", if (b.1 - FIRST).is_multiple_of(PER) { t("Rahmen", "Frame") } else { leaf }));
             }
+            Kind::Slab { below, .. } => if below { t("Bodenplatte", "Base slab") } else { t("Decke", "Ceiling") }.into(),
+            Kind::Roof { .. } => if b.1 > FIRST { t("Giebel", "Gable") } else { t("Dach", "Roof") }.into(),
+            Kind::Stairs { .. } => format!("{}: {}", t("Treppe", "Stairs"), match b.1.wrapping_sub(FIRST) { 0 => t("Stufen", "Steps"), 1 => t("Träger", "Supports"), _ => t("Geländer", "Railing") }),
+            Kind::Furnish { piece, .. } => super::building::part_name(piece, b.1.wrapping_sub(FIRST)),
             _ => return None,
         })
     }
@@ -281,6 +285,7 @@ impl CadDoc {
         let mut d = CadDoc::with(self.design.clone(), self.title.clone(), None);
         (d.cam, d.edges, d.spread, d.set, d.lead) = (self.cam, self.edges, self.spread, self.set.clone(), self.lead);
         d.solo = self.solo.clone();
+        (d.labels, d.numbers) = (self.labels, self.numbers);
         d.pose();
         d
     }

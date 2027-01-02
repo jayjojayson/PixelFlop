@@ -4,8 +4,7 @@ use crate::error::Error;
 use crate::make::{Loop, Region, prism};
 use crate::math::*;
 use crate::refs::BodyId;
-use crate::sheet::lines::join;
-use crate::solid::{Solid, Surf, ray_tri};
+use crate::solid::{Solid, ray_tri};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -23,7 +22,7 @@ pub enum Sign {
     /// Türblatt: Angelpunkt, Richtung zum Schloss, Richtung beim Öffnen und Breite.
     Door { body: BodyId, hinge: V3, along: V3, out: V3, w: f64 },
     /// Raum mit Mitte und Fläche in mm².
-    Room { wall: BodyId, at: V3, area: f64 },
+    Room { wall: BodyId, room: Room, name: String },
 }
 /// Türrahmen, Türblatt und Fensterrahmen in Millimetern.
 const POST: f64 = 50.0;
@@ -131,38 +130,49 @@ pub fn depth(s: &Solid, p: V3, n: V3) -> Option<f64> {
     (0..s.tris.len()).filter_map(|i| ray_tri(o, d, s.tri(i))).fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.min(t)))).map(|t| t + 0.01)
 }
 /// Räume, die eine Wand rundum einschließt: Mitte am Boden und Fläche.
-pub fn rooms(s: &Solid, f: &Frame, h: f64) -> Vec<(V3, f64)> {
-    let n = f.n();
-    let top = |i: u32| matches!(s.faces[i as usize].surf, Surf::Plane { n: m, d } if dot(m, n).abs() > 0.999 && (dot(m, f.up([0.0; 2], h)) - d).abs() < 1e-3);
-    let mut half: std::collections::HashSet<(u32, u32)> = Default::default();
-    for (t, _) in s.tris.iter().zip(&s.of).filter(|x| top(*x.1)) {
-        for k in 0..3 {
-            let (p, q) = (t[k], t[(k + 1) % 3]);
-            if !half.remove(&(q, p)) {
-                half.insert((p, q));
-            }
-        }
-    }
-    let mut segs: Vec<_> = half.into_iter().collect();
-    segs.sort_unstable();
-    let turn = if h >= 0.0 { 1.0 } else { -1.0 };
-    let mut out: Vec<(V3, f64)> = join(&segs)
+pub fn rooms(s: &Solid, f: &Frame, h: f64) -> Vec<Room> {
+    let mut out: Vec<Room> = crate::roof::rims(s, f, h)
         .into_iter()
-        .filter_map(|l| {
-            let mut p: Vec<V2> = l.iter().map(|i| f.to2(s.verts[*i as usize])).collect();
-            if p.first() == p.last() {
-                p.pop();
-            }
-            let a = crate::make::area2(&p) * turn;
+        .filter_map(|p| {
+            let a = crate::make::area2(&p);
             // Innere Ränder laufen andersherum.
             (a < -1.0).then(|| {
                 let r = Region::new(Loop::polygon(p), vec![]);
-                (f.at(middle(&r)), -a)
+                let p = &r.outer.pts;
+                Room { at: f.at(middle(&r)), area: -a, round: (0..p.len()).map(|i| dist2(p[i], p[(i + 1) % p.len()])).sum(), h: h.abs(), rim: p.clone() }
             })
         })
         .collect();
-    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out.sort_by(|a, b| b.area.total_cmp(&a.area));
     out
+}
+/// Ein Raum zwischen Wänden.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Room {
+    /// Mitte am Boden.
+    pub at: V3,
+    /// Fläche in mm² und Umfang in mm.
+    pub area: f64,
+    pub round: f64,
+    /// Höhe der Wände.
+    pub h: f64,
+    /// Rand in der Ebene der Skizze.
+    pub rim: Vec<V2>,
+}
+/// Name eines Raums, festgehalten an einer Stelle auf seinem Boden.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub wall: u32,
+    pub at: V3,
+    pub name: String,
+}
+/// Ein Geschoss beginnt auf einer Ebene; 0 steht für das unterste.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Storey {
+    #[serde(default)]
+    pub plane: u32,
+    #[serde(default)]
+    pub name: String,
 }
 /// Schwerpunkt, oder ein Punkt im Inneren, wenn der Schwerpunkt draußen liegt.
 fn middle(r: &Region) -> V2 {
@@ -213,7 +223,7 @@ mod tests {
         let area = 8.24 * 5.24 - (4.76 * 4.76 + 2.76 * 4.76);
         let gone = 0.24 * (1.01 * 2.13 + 1.8 * 1.2 + 1.5 * 2.13);
         assert!((wall - (area * 2.6 - gone)).abs() < 1e-6, "{wall}");
-        let rooms: Vec<f64> = st.signs.iter().filter_map(|s| if let super::Sign::Room { area, .. } = s { Some(area / 1e6) } else { None }).collect();
+        let rooms: Vec<f64> = st.signs.iter().filter_map(|s| if let super::Sign::Room { room, .. } = s { Some(room.area / 1e6) } else { None }).collect();
         assert!((rooms[0] - 4.76 * 4.76).abs() < 1e-6 && (rooms[1] - 2.76 * 4.76).abs() < 1e-6 && rooms.len() == 2, "{rooms:?}");
         // Glas und Holz bringen ihr Aussehen mit.
         let m = |i: usize| d.model.look(st.bodies[i].id).map(|l| l.material);

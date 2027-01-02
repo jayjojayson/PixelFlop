@@ -65,6 +65,9 @@ pub struct UiState {
     /// Laufende Geste mit mehreren Fingern.
     pub fingers: Option<crate::views::Fingers>,
     pub twist: crate::views::Twist,
+    /// Offenes Rechtsklick-Menü im Bild.
+    pub quick: Option<crate::quick::Quick>,
+    pub quick_n: u64,
 }
 
 pub struct App {
@@ -142,6 +145,7 @@ pub struct App {
     pub net_error: Option<String>,
     pub keys: crate::ai::Keys,
     pub help: crate::assist::Assist,
+    pub guide: crate::guide::Guide,
     pub typo: crate::typeset::Typeset,
     pub links: crate::smart::Links,
     pub docks: crate::dock::Docks,
@@ -229,6 +233,7 @@ impl App {
             net_error: None,
             keys: crate::ai::Keys::load(),
             help: Default::default(),
+            guide: Default::default(),
             typo: Default::default(),
             links: Default::default(),
             docks: Default::default(),
@@ -249,6 +254,7 @@ impl App {
     pub fn use_gpu(&mut self, r: Option<&eframe::egui_wgpu::RenderState>) {
         self.gpu = r.and_then(crate::gpu::Gpu::new);
         self.cad.card = r.and_then(crate::cad::card::Card::new);
+        self.cad.beam = r.and_then(crate::cad::beam::Beam::new);
         self.sync_engine();
     }
     /// Filter und Pinsel rechnen auf der Grafikkarte mit, wenn die Einstellungen es erlauben.
@@ -527,6 +533,7 @@ impl eframe::App for App {
         self.layout(ui);
         self.system_tick(ui);
         self.assist_ui(&ctx);
+        self.guide_ui(&ctx);
         self.typeset_ui(&ctx);
         self.dialogs(&ctx);
         if let (Some(inks), Some(d)) = (crate::panels::color::changed(), self.dm()) {

@@ -3520,3 +3520,186 @@ fn one_click_fills_and_outlines_a_drawing() {
     assert_eq!((px(&h, 150, 60), px(&h, 100, 30)), ([255, 200, 0, 255], [200, 0, 0, 255]));
     shot(&mut h, "fuellen-umranden");
 }
+
+// ---- 0.3.8 ----
+
+/// Rechtsklick an einer Stelle des Bilds.
+fn right_click(h: &mut H, p: [f32; 2]) {
+    let at = scr(h, p);
+    h.event(Event::PointerMoved(at));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(4);
+}
+fn pick(h: &mut H, tool: Tool) {
+    h.state_mut().set_tool(tool);
+    h.run_steps(2);
+}
+
+#[test]
+fn selection_border_stays_while_painting() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    pick(&mut h, Tool::MarqueeRect);
+    drag(&mut h, &[[100.0, 80.0], [200.0, 150.0], [300.0, 220.0]], Modifiers::NONE);
+    pick(&mut h, Tool::Brush);
+    h.state_mut().fg = [255, 0, 0, 255];
+    let (a, b) = (scr(&h, [200.0, 150.0]), scr(&h, [230.0, 150.0]));
+    h.event(Event::PointerMoved(a));
+    h.step();
+    h.event(Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    h.event(Event::PointerMoved(b));
+    h.run_steps(3);
+    assert!(matches!(h.state().act, pixelflop::canvas::Act::Paint(_)));
+    shot(&mut h, "ameisen-beim-malen");
+    // Auf der oberen Kante wechseln sich auch beim Malen dunkle Striche und heller Grund ab.
+    let img = h.render().unwrap();
+    let (l, r) = (scr(&h, [110.0, 80.0]), scr(&h, [290.0, 80.0]));
+    let dark = (l.x as u32..r.x as u32).filter(|x| (-1..=1).any(|d| img.get_pixel(*x, (l.y as i32 + d) as u32)[0] < 90)).count();
+    assert!(dark > 30, "{dark}");
+    h.event(Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
+#[test]
+fn right_click_menu_works_on_a_selection() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    pick(&mut h, Tool::MarqueeRect);
+    right_click(&mut h, [50.0, 50.0]);
+    h.get_by_label("Alles auswählen");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.quick.is_none());
+    drag(&mut h, &[[100.0, 80.0], [200.0, 150.0], [300.0, 220.0]], Modifiers::NONE);
+    right_click(&mut h, [200.0, 150.0]);
+    shot(&mut h, "rechtsklick-auswahl");
+    for n in ["Ausschneiden", "Kopieren", "Einfügen", "Auswahl umkehren", "Neue Ebene durch Ausschneiden"] {
+        h.get_by_label(n);
+    }
+    h.get_by_label("Neue Ebene durch Kopie").click();
+    h.run_steps(4);
+    assert!(h.state().ui.quick.is_none());
+    assert_eq!(h.state().d().unwrap().doc.layers.len(), 2);
+    // Ein Klick daneben schließt nur das Menü und hebt die Auswahl nicht auf.
+    drag(&mut h, &[[100.0, 80.0], [200.0, 150.0], [300.0, 220.0]], Modifiers::NONE);
+    right_click(&mut h, [200.0, 150.0]);
+    click(&mut h, [20.0, 20.0]);
+    assert!(h.state().ui.quick.is_none() && h.state().d().unwrap().doc.selection.is_some());
+}
+
+#[test]
+fn right_click_menu_sets_the_brush_with_sliders() {
+    let mut h = app(Theme::Dark);
+    blank(&mut h, 400, 300);
+    pick(&mut h, Tool::Brush);
+    let n = steps(&h);
+    right_click(&mut h, [60.0, 40.0]);
+    shot(&mut h, "rechtsklick-pinsel");
+    let old = h.state().opt.brush(Tool::Brush).size;
+    // Die Schiene liegt unter der Beschriftung im Menü; die Optionsleiste hat dasselbe Wort weiter oben.
+    let menu = scr(&h, [60.0, 40.0]);
+    let low = h.get_all_by_label("Größe").map(|n| n.rect()).find(|r| r.top() > menu.y && (0.0..280.0).contains(&(r.left() - menu.x))).unwrap();
+    let at = pos2(menu.x + 200.0, low.bottom() + 8.0);
+    h.event(Event::PointerMoved(at));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(3);
+    let new = h.state().opt.brush(Tool::Brush).size;
+    assert!(new > old * 2.0, "{old} {new}");
+    assert!(h.state().ui.quick.is_some() && steps(&h) == n, "Regler schließen das Menü nicht und malen nicht");
+}
+
+#[test]
+fn right_click_menu_exists_for_every_tool() {
+    let mut h = app(Theme::Dark);
+    h.state_mut().add_doc(scene(), "Szene".into(), None, "Neu");
+    h.run_steps(3);
+    settle(&mut h);
+    for x in Tool::ALL {
+        pick(&mut h, *x);
+        right_click(&mut h, [420.0, 300.0]);
+        assert!(h.state().ui.quick.is_some(), "{x:?}");
+        if matches!(x, Tool::Move | Tool::Eyedropper | Tool::Text | Tool::ShapeRect | Tool::Gradient | Tool::Crop | Tool::Hand | Tool::Pen | Tool::Stamp | Tool::Wand | Tool::Bucket | Tool::Liquify) {
+            shot(&mut h, &format!("rechtsklick-{x:?}"));
+        }
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().ui.quick.is_none(), "{x:?}");
+    }
+    // Beim Transformieren zeigt es dessen Befehle.
+    pick(&mut h, Tool::Move);
+    h.state_mut().run(Cmd::Transform);
+    h.run_steps(2);
+    right_click(&mut h, [420.0, 300.0]);
+    shot(&mut h, "rechtsklick-transformieren");
+    let w = h.state().xf.as_ref().unwrap().values();
+    h.get_by_label("Horizontal spiegeln").click();
+    h.run_steps(3);
+    let v = h.state().xf.as_ref().unwrap().values();
+    assert!((v[3] + w[3]).abs() < 0.5 && (v[4].abs() - 180.0).abs() < 0.5, "{w:?} {v:?}");
+}
+
+#[test]
+fn the_introduction_leads_to_an_example_and_the_guide() {
+    use pixelflop::guide::topics;
+    use pixelflop::samples::Sample;
+    let mut h = app(Theme::Dark);
+    assert!(h.state().dialog.is_none());
+    h.state_mut().set.intro = true;
+    h.run_steps(4);
+    for i in 1..=4 {
+        shot(&mut h, &format!("einfuehrung-{i}"));
+        if i < 4 {
+            h.get_by_label("Weiter").click();
+            h.run_steps(4);
+        }
+    }
+    h.get_by_label(Sample::Poster.name()).click();
+    h.run_steps(4);
+    settle(&mut h);
+    assert!(h.state().dialog.is_none() && !h.state().set.intro && h.state().guide.open);
+    assert!(h.state().d().unwrap().doc.layers.len() > 7);
+    shot(&mut h, "hilfe-plakat");
+    h.get_by_label("Alle Themen").click();
+    h.run_steps(4);
+    assert!(h.state().guide.at.is_none());
+    shot(&mut h, "hilfe-themen");
+    // Jedes Thema und jedes Beispiel lässt sich öffnen.
+    for i in 0..topics().len() {
+        h.state_mut().open_guide(Some(i));
+        h.run_steps(2);
+    }
+    for (s, n) in Sample::ALL.into_iter().zip(["plakat", "auswahl", "halterung", "vase", "haus"]) {
+        let old = h.state().toasts.len();
+        h.state_mut().sample(s);
+        let at = topics().iter().position(|t| t.sample == Some(s));
+        h.state_mut().open_guide(at);
+        h.run_steps(4);
+        settle(&mut h);
+        for _ in 0..40 {
+            h.step();
+        }
+        assert_eq!(h.state().toasts.len(), old, "{s:?}");
+        if let Some(d) = h.state().m() {
+            let st = d.design.state();
+            assert!(!st.bodies.is_empty() && d.design.errors.iter().all(Option::is_none), "{s:?}: {:?}", d.design.errors);
+        }
+        shot(&mut h, &format!("beispiel-{n}"));
+    }
+    // Das Beispiel hält sein Versprechen: Mit der Breite wächst das ganze Teil.
+    h.state_mut().sample(Sample::Part);
+    let size = |h: &H| h.state().m().unwrap().design.state().bodies[0].solid.bounds().size();
+    assert!((size(&h)[0] - 80.0).abs() < 1e-6 && size(&h)[2] > 40.0);
+    let holes = |h: &H| h.state().m().unwrap().design.state().bodies[0].solid.mass().volume;
+    let was = holes(&h);
+    h.state_mut().mm().unwrap().design.edit("x", |m| m.params[0].expr = "120".into());
+    assert!((size(&h)[0] - 120.0).abs() < 1e-6 && holes(&h) > was * 1.3);
+}
