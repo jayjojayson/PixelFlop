@@ -231,6 +231,8 @@ fn every_command_opens_and_closes() {
     shot(&mut h, "cad-face");
     let Mode::Sketch(s) = &h.state().m().unwrap().mode else { panic!("Skizze auf Fläche") };
     assert!((s.frame.o[2] - 24.0).abs() < 1e-9);
+    // Die gerenderte Ansicht ist noch an. Ihr Knopf darf beim Skizzieren nicht im Weg liegen.
+    assert!(h.state().m().unwrap().live.is_some() && h.query_by_label("Licht und Kamera …").is_none());
     let draw: Vec<CadCmd> = CadCmd::ALL.iter().copied().filter(|c| c.group() == pixelflop::cad::cmd::Group::Draw && !matches!(c, DrawSelect | Project)).collect();
     for (i, c) in draw.into_iter().enumerate() {
         h.state_mut().cad_run(c);

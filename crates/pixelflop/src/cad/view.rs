@@ -1015,19 +1015,28 @@ impl App {
         }
         let mut up = if d.section.is_some() { 112.0 } else { 70.0 };
         if let Some(l) = &d.live {
-            let text = if d.lit() { l.state() } else { t("Gerenderte Ansicht ruht, solange du baust oder prüfst", "The rendered view pauses while you build or check").into() };
-            let name = t("Licht und Kamera …", "Light and Camera…");
-            let wide = |s: &str| ui.painter().layout_no_wrap(s.into(), FontId::proportional(12.5), k.text).size().x;
-            // Die Breite bleibt gleich, während die Zahlen laufen.
-            let w = (wide(&text) + wide(name) + 52.0).max(390.0);
-            show(ui, Rect::from_center_size(pos2(r.center().x, r.max.y - up), vec2(w, 34.0)), &mut |ui| {
-                ui.label(RichText::new(text.as_str()).size(12.5));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(name).clicked() {
-                        todo.push(Do::Run(CadCmd::Render));
-                    }
+            let at = pos2(r.center().x, r.max.y - up);
+            if d.lit() {
+                let text = l.state();
+                let name = t("Licht und Kamera …", "Light and Camera…");
+                let wide = |s: &str| ui.painter().layout_no_wrap(s.into(), FontId::proportional(12.5), k.text).size().x;
+                // Die Breite bleibt gleich, während die Zahlen laufen.
+                let w = (wide(&text) + wide(name) + 52.0).max(390.0);
+                show(ui, Rect::from_center_size(at, vec2(w, 34.0)), &mut |ui| {
+                    ui.label(RichText::new(text.as_str()).size(12.5));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(name).clicked() {
+                            todo.push(Do::Run(CadCmd::Render));
+                        }
+                    });
                 });
-            });
+            } else {
+                // Nur gemalt: Beim Skizzieren und Bauen gehen Klicks an dieser Stelle ins Modell.
+                let g = ui.painter().layout_no_wrap(t("Gerenderte Ansicht ruht, solange du baust oder prüfst", "The rendered view pauses while you build or check").into(), FontId::proportional(12.5), k.muted);
+                let b = Rect::from_center_size(at, g.size() + vec2(24.0, 12.0));
+                ui.painter().rect(b, k.rad(1.2), k.panel2.gamma_multiply(0.94), Stroke::new(1.0, k.border2), StrokeKind::Inside);
+                ui.painter().galley(b.min + vec2(12.0, 6.0), g, k.muted);
+            }
             up += 42.0;
         }
         if d.apart {
