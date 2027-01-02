@@ -15,10 +15,11 @@ use eframe::egui::*;
 use pixelflop_cad::inspect::{self, Thing};
 use pixelflop_cad::asm::{Apart, Spot};
 use pixelflop_cad::extra::Side;
+use pixelflop_cad::course::faces_of;
 use pixelflop_cad::math::{self, Bounds, Frame, Map, V2, V3, dot, mad, sub};
 use pixelflop_cad::skin::Finish;
 use pixelflop_cad::model::{Blob, Kind, State};
-use pixelflop_cad::refs::{AxisRef, PlaneRef, PointRef, corners};
+use pixelflop_cad::refs::{AxisRef, BodyId, PlaneRef, PointRef, corners};
 use pixelflop_cad::solid::{Surf, ray_tri};
 use pixelflop_cad::view::{Camera, Item, Line, Scene, edge_lines, render};
 use rayon::prelude::*;
@@ -114,6 +115,10 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
     }
     let marked = d.bench.as_ref().filter(|_| extras).map(|b| b.marks(d)).unwrap_or_default();
     let painted = d.painted();
+    // Gewählte Schritte zeigen sich an den Flächen, die von ihnen stammen, sonst an den Körpern, die sie verändern.
+    let steps = if extras && !sketching && matches!(d.mode, Mode::Idle) { d.picked_steps() } else { vec![] };
+    let lit = if steps.is_empty() { vec![] } else { faces_of(st, &steps) };
+    let whole: Vec<BodyId> = if lit.is_empty() { steps.iter().flat_map(|i| d.design.changed(*i)).collect() } else { vec![] };
     for b in st.bodies.iter().filter(|b| !d.hidden(b.id)) {
         let mut color = d.color(b.id).map(|v| v as f32 / 255.0);
         let source = d.design.model.asm.source(b.id);
@@ -124,6 +129,17 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
         let tex = look.and_then(|l| l.skin.as_ref()).and_then(|x| d.tex(x, d.color(b.id), &b.solid.bounds())).map(|x| (x, if d.flat() { Map::ONE } else { d.map(b.id).back() }));
         let owner = d.design.model.asm.owner(b.id);
         let mut hot = 0.0f32;
+        if whole.contains(&source) {
+            hot = 0.15;
+            color = std::array::from_fn(|i| color[i] + (accent[i] - color[i]) * hot);
+        }
+        let own = lit.iter().find(|l| l.0 == b.id).map_or(&[][..], |l| &l.1);
+        for f in own {
+            match tint.iter_mut().find(|t| t.0 == *f) {
+                Some(t) => t.1 = std::array::from_fn(|i| t.1[i] + (accent[i] - t.1[i]) * 0.5),
+                None => tint.push((*f, accent, 0.5)),
+            }
+        }
         if extras {
             for (p, w) in d.sel.iter().map(|p| (&p.0, 0.6)).chain(d.hover.iter().map(|p| (&p.0, 0.28))) {
                 match p {
@@ -157,6 +173,9 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
             let c = if s.wire || sketching { rgba(k.muted, 0.8) } else { rgba(ink, 0.85) };
             s.lines.extend(edge_lines(&b.solid, c, if sketching { 1.0 } else { 1.25 }, true));
         }
+        for e in b.solid.edges().iter().filter(|e| !own.is_empty() && !e.smooth && e.faces.iter().any(|f| own.contains(f))) {
+            s.lines.extend(b.solid.edge_pts(e).windows(2).map(|q| Line { a: q[0], b: q[1], color: rgba(k.accent2, 1.0), width: 2.0, over: false }));
+        }
         if extras {
             for (p, w) in d.sel.iter().map(|p| (&p.0, 3.0)).chain(d.hover.iter().map(|p| (&p.0, 2.5))) {
                 if let Pick::Edge(x, e) = p {
@@ -172,7 +191,8 @@ pub fn scene(d: &CadDoc, st: &State, k: &Tokens, extras: bool) -> Scene {
     }
     // Sichtbare Skizzen außer der offenen.
     for (id, p) in &st.sketches {
-        if !d.seen(*id) || matches!(&d.mode, Mode::Sketch(e) if e.id == Some(*id)) {
+        let picked = steps.contains(id);
+        if !(d.seen(*id) || picked) || matches!(&d.mode, Mode::Sketch(e) if e.id == Some(*id)) {
             continue;
         }
         for (c, v) in &p.sketch.curves {
@@ -544,7 +564,8 @@ impl App {
         let blocked = self.dialog.is_some();
         let resp = ui.interact(whole, Id::unique("cad-view"), if blocked { Sense::hover() } else { Sense::click_and_drag() });
         let simple = self.set.simple;
-        let clip = self.cad.clip.is_some();
+        let clip = self.clip_full();
+        let liked = self.liked();
         let mut todo = vec![];
         self.form_apply();
         let still = k.still;
@@ -750,7 +771,13 @@ impl App {
             let d = &*d;
             resp.context_menu(|ui| {
                 let mut jobs = vec![];
-                menu::show(ui, &menu::list(d, d.sel.first().map(|p| &p.0).filter(|_| matches!(d.mode, Mode::Idle)), clip), simple, &mut jobs);
+                let first = d.sel.first().map(|p| &p.0);
+                let l = match d.mode {
+                    Mode::Idle if first.is_none() => [menu::list(d, None, clip), vec![menu::Entry::Line], menu::liked(&liked)].concat(),
+                    Mode::Idle => menu::list(d, first, clip),
+                    _ => menu::busy(d),
+                };
+                menu::show(ui, &l, simple, &mut jobs);
                 todo.extend(jobs.into_iter().map(Do::Menu));
             });
         } else {
@@ -1084,7 +1111,7 @@ impl App {
             let Event::Key { key, pressed: true, modifiers: m, repeat, .. } = e else { continue };
             let form = matches!(self.m().map(|d| &d.mode), Some(Mode::Form(_)));
             // Beim Umbenennen gehören Eingabe und Escape dem Textfeld.
-            let own = self.cad.rename.is_none() && (!typing || form);
+            let own = self.cad.rename.is_none() && self.cad.naming.is_none() && (!typing || form);
             if own && matches!(key, Key::Enter | Key::Escape) {
                 self.cad_enter(key == Key::Enter);
                 continue;
@@ -1115,7 +1142,7 @@ impl App {
             }
         }
     }
-    fn cad_enter(&mut self, ok: bool) {
+    pub(super) fn cad_enter(&mut self, ok: bool) {
         let Some(d) = self.mm() else { return };
         match &mut d.mode {
             Mode::Form(f) => {

@@ -1,6 +1,7 @@
 //! Oberfläche anpassen: eigene Tastenkürzel, ausgeblendete Menüpunkte und eine eigene Werkzeugleiste.
 
 use crate::app::App;
+use crate::cad::cmd::CadCmd;
 use crate::commands::{Cmd, keys_text};
 use crate::icons;
 use crate::lang::t;
@@ -18,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 struct Own {
     keys: HashMap<String, Option<(Modifiers, Key)>>,
     tools: HashMap<Tool, Option<Key>>,
+    cad: HashMap<CadCmd, Option<Key>>,
     hidden: HashSet<String>,
     /// Menüs, in denen kein Punkt mehr übrig ist, mit der Sprache ihrer Namen. Ohne Wert noch nicht bestimmt.
     gone: Option<(crate::lang::Lang, HashSet<String>)>,
@@ -40,10 +42,28 @@ pub fn apply(s: &Settings) {
                     o.tools.insert(*x, Key::from_name(k));
                 }
             }
+            None if id.starts_with(CAD) => {
+                if let Some(x) = cad_tool(id) {
+                    o.cad.insert(x, Key::from_name(k));
+                }
+            }
             None => _ = o.keys.insert(id.clone(), parse(k)),
         }
     }
     OWN.with(|c| *c.borrow_mut() = o);
+}
+/// So beginnen die Kennungen der 3D-Werkzeuge.
+const CAD: &str = "Cad.";
+pub fn cad_id(c: CadCmd) -> String {
+    format!("{CAD}{c:?}")
+}
+fn cad_tool(id: &str) -> Option<CadCmd> {
+    let n = id.strip_prefix(CAD)?;
+    CadCmd::ALL.iter().copied().find(|c| format!("{c:?}") == n)
+}
+/// Name eines 3D-Werkzeugs in der Liste der Kürzel.
+pub fn cad_title(c: CadCmd) -> String {
+    format!("3D › {} › {}", c.group().name(), c.name())
 }
 fn parse(s: &str) -> Option<(Modifiers, Key)> {
     let mut m = Modifiers::NONE;
@@ -77,6 +97,9 @@ pub fn own_key(c: Cmd) -> Option<Option<(Modifiers, Key)>> {
 }
 pub fn own_tool_key(x: Tool) -> Option<&'static str> {
     OWN.with(|o| o.borrow().tools.get(&x).map(|k| k.map_or("", Key::name)))
+}
+pub fn own_cad_key(c: CadCmd) -> Option<&'static str> {
+    OWN.with(|o| o.borrow().cad.get(&c).map(|k| k.map_or("", Key::name)))
 }
 pub fn hidden(c: Cmd) -> bool {
     OWN.with(|o| {
@@ -195,6 +218,19 @@ impl App {
                 self.cust.note = format!("{} „{}“ {}", n, full_name(c), t("gehört schon diesem Befehl und hat dort Vorrang.", "already belongs to this command, which takes precedence."));
             }
             self.set.keys.insert(format!("Tool.{tool:?}"), n.into());
+        } else if let Some(c) = cad_tool(id) {
+            let n = k.map_or("", |k| k.1.name());
+            if !(n.is_empty() || n.len() == 1) || k.is_some_and(|k| k.0.any()) {
+                self.cust.note = t("3D-Werkzeuge bekommen einen Buchstaben oder eine Ziffer ohne Zusatztaste.", "3D tools take a letter or digit without modifiers.").into();
+                return;
+            }
+            // Dieselbe Taste darf beim Skizzieren und auf Blättern etwas anderes bedeuten.
+            let other = CadCmd::ALL.iter().copied().find(|o| *o != c && !n.is_empty() && o.key() == n && o.draws() == c.draws() && o.paper() == c.paper());
+            if let Some(o) = other {
+                self.set.keys.insert(cad_id(o), String::new());
+                self.cust.note = format!("„{}“ {}", o.name(), t("hat diese Taste abgegeben.", "has given up this key."));
+            }
+            self.set.keys.insert(cad_id(c), n.into());
         } else {
             if let Some(o) = k.and_then(|k| self.key_owner(k)).filter(|c| c.key() != id) {
                 if fixed(o) {
@@ -284,6 +320,7 @@ impl App {
         let q = self.custom_search(ui);
         let mut rows: Vec<(String, String, String)> = Tool::ALL.iter().map(|x| (format!("Tool.{x:?}"), x.name().to_string(), x.key().to_string())).collect();
         rows.extend(Cmd::all().into_iter().filter(|c| !fixed(*c)).map(|c| (c.key(), full_name(c), c.shortcut_text())));
+        rows.extend(CadCmd::ALL.iter().map(|c| (cad_id(*c), cad_title(*c), c.key().to_string())));
         rows.retain(|r| q.is_empty() || r.1.to_lowercase().contains(&q));
         let (mut set, mut back) = (None, None);
         let h = (ui.available_height() - 26.0).max(80.0);

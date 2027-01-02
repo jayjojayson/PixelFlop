@@ -56,7 +56,8 @@ Der Startbildschirm fragt, womit es losgehen soll. Oben rechts lässt sich jeder
 ![Haus mit Wänden, Tür und Fenster](docs/bilder/haus.jpg)
 
 - Skizze zeichnen, Maße direkt an den Linien ändern und in die Höhe ziehen, dazu drehen, führen, bohren, verrunden, aushöhlen und mehr
-- Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich als Film abspielen, Maße dürfen Parameter und Formeln sein
+- Jeder Schritt steht in der Zeitleiste, bleibt änderbar und lässt sich verschieben, in Ordner legen, kopieren und als Film abspielen, Maße dürfen Parameter und Formeln sein
+- Rechtsklick auf jedes 3D-Werkzeug für Startwerte, Favoriten und eigene Tasten
 - Freie Formen aus einem einfachen Netz ziehen und Körper mit dem Pinsel modellieren wie Ton
 - Flächen ohne Dicke ziehen, füllen, vernähen, verlängern, stutzen und verdicken
 - Metallbau: Blechteile mit Abwicklung, Rahmen aus Profilen mit Zuschnittliste, Rohre, Kabel und Schweißnähte

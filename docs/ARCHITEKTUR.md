@@ -86,6 +86,8 @@ die anderen nicht können.
 | `memory` / `words` | Speichergrenzen und aufgehobene Protokolle; Wörterbücher aus dem Netz |
 | `photos` | Der Fotobereich: Übersicht, Einzelbild, Vergleich, Diaschau und Ausgabe |
 | `cad::menu` | Rechtsklick-Menüs im Modell, Browser und in der Zeitleiste aus einer gemeinsamen Liste, dazu Zwischenablage für Körper |
+| `cad::ribbon` | Anordnung der 3D-Werkzeuge, Favoriten, Startwerte und die Optionen beim Rechtsklick auf ein Werkzeug |
+| `cad::timeline` | Zeitleiste als Leiste, große Ansicht und Liste; alle Handgriffe laufen über eine gemeinsame Aufzählung |
 | `custom` | Einstellungen für Menüs und Werkzeugleiste; der Baum der Menüs wird beim Zeichnen der Menüleiste mitgelesen |
 | `connect` | Anleitung zum Verbinden einer KI-App per MCP |
 | `cad::free` | Griffe für freie Formen und Pinsel zum Modellieren |
@@ -129,6 +131,7 @@ Ein Modell ist eine Liste von Schritten mit Parametern. Aus ihr entstehen die K�
 | `solid` | Körper als geschlossenes oder offenes Dreiecksnetz, jedes Dreieck kennt seine Fläche |
 | `refs` | Findet Flächen und Kanten wieder, wenn sich frühere Schritte ändern |
 | `model` / `expr` | Schritte, Zeitleiste, Rückgängig, Parameter und Formeln mit Einheiten |
+| `course` / `ties` | Schritte gemeinsam verschieben, kopieren, löschen und in Ordner legen; welcher Schritt welchen braucht |
 | `asm` | Bauteile, Kopien, Gelenke, Kontakte und Bewegungsstudie |
 | `skin` / `trace` | Texturen und Oberflächen, gerendertes Bild mit Licht und Umgebung, Krümmung und Zugänglichkeit |
 | `light` / `ride` | Objektiv, eigene Leuchten und Rundumbild beim Rendern; Drehteller, Kreis um das Modell und Kamerafahrt |

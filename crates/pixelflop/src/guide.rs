@@ -128,6 +128,17 @@ pub fn topics() -> Vec<Topic> {
             t("Die Breite auf 120 setzen: Platte, Rückwand und Bohrungen folgen.", "Set the width to 120: plate, back and holes follow."),
             t("Unten in der Zeitleiste einen Schritt doppelt anklicken, um ihn zu bearbeiten.", "Double-click a step in the timeline at the bottom to edit it."),
         ], Some(Sample::Part), &[K(CadCmd::Params)]),
+        it(Model, Icon::CadHistory, t("Mit der Zeitleiste arbeiten", "Working with the Timeline"), t("Sie enthält jeden Schritt des Modells der Reihe nach. Was ein gewählter Schritt erzeugt hat, leuchtet im Modell auf.", "It holds every step of the model in order. What a selected step created lights up in the model."), &[
+            t("Die blaue Marke nach links ziehen: Das Modell geht auf diesen Stand zurück, neue Schritte kommen dort hinzu.", "Drag the blue marker to the left: the model goes back to that state, and new steps are added there."),
+            t("Mit Umschalt und Klick einen Bereich wählen, dann die Schritte gemeinsam verschieben, gruppieren oder aussetzen.", "Hold Shift and click to select a range, then move, group or suppress the steps together."),
+            t("Ein Rechtsklick auf einen Schritt zeigt alles Weitere, etwa Maße, Kennfarbe und Kopien.", "Right-click a step for everything else, such as its dimensions, color label and copies."),
+            t("Die Knöpfe am rechten Ende öffnen die Liste und die große Ansicht mit Namen und Bauteilen.", "The buttons at the right end open the list and the large view with names and components."),
+        ], Some(Sample::Part), &[K(CadCmd::StepsWide), K(CadCmd::StepsList), K(CadCmd::Recalc)]),
+        it(Model, Icon::Star, t("3D-Werkzeuge einrichten", "Setting Up the 3D Tools"), t("Ein Rechtsklick auf ein Werkzeug zeigt seine Optionen, in der Leiste und im Menü seiner Gruppe.", "A right click on a tool shows its options, in the bar and in the menu of its group."), &[
+            t("Einen Startwert festlegen, etwa den Radius, den du am häufigsten brauchst.", "Set a start value, such as the radius you use most."),
+            t("Favoriten stehen in jedem Reiter ganz links. Ziehen ordnet die Werkzeuge.", "Favorites stay at the far left in every tab. Dragging sorts the tools."),
+            t("Während ein Werkzeug läuft, bietet ein Rechtsklick in der Ansicht Fertig, Abbrechen und Auswahl leeren.", "While a tool is running, a right click in the view offers Done, Cancel and Clear Selection."),
+        ], Some(Sample::Part), &[K(CadCmd::Fillet), K(CadCmd::Extrude)]),
         it(Model, Icon::CadPrinter, t("Für den 3D-Druck vorbereiten", "Preparing for 3D Printing"), t("Die Druckprüfung findet Probleme, bevor Material verbraucht ist.", "The print check finds problems before any material is used."), &[
             t("Die Druckprüfung einschalten: Überhänge und dünne Wände werden farbig.", "Turn on the print check: overhangs and thin walls are colored."),
             t("Als STL sichern oder direkt an das Druckprogramm übergeben.", "Save as STL or hand over directly to the slicer."),

@@ -1,9 +1,11 @@
 //! Rechtsklick-Menüs des 3D-Bereichs, gleich für Browser, Ansicht und Zeitleiste, und die Befehle für ganze Körper.
 
-use super::cmd::CadCmd;
+use super::cmd::{CadCmd, Group as Tools};
 use super::form::{Form, Part};
 use super::panels::{Act, step_pick};
 use super::sketch::{Pen, SketchEdit};
+use super::ribbon::For;
+use super::timeline::{Do, What};
 use super::{CadDoc, Mode, Pick, view};
 use crate::app::App;
 use crate::commands::{Cmd, keys_text};
@@ -13,6 +15,7 @@ use crate::theme::tk;
 use eframe::egui::containers::menu::{MenuState, SubMenu};
 use eframe::egui::*;
 use pixelflop_cad::body::Loose;
+use pixelflop_cad::course::{Group, turned};
 use pixelflop_cad::expr::Num;
 use pixelflop_cad::math::{Bounds, V3};
 use pixelflop_cad::model::{Kind, Look, MATERIALS};
@@ -22,7 +25,7 @@ use pixelflop_cad::skin::{Finish, Grain, Skin};
 
 /// Farben zum schnellen Wählen.
 pub const PALETTE: [[u8; 3]; 9] = [super::COLOR, [235, 236, 240], [52, 56, 66], [224, 74, 74], [246, 153, 63], [250, 204, 21], [62, 180, 110], [79, 140, 255], [168, 85, 247]];
-fn color_name(i: usize) -> &'static str {
+pub fn color_name(i: usize) -> &'static str {
     [t("Stahlgrau", "Steel gray"), t("Weiß", "White"), t("Anthrazit", "Charcoal"), t("Rot", "Red"), t("Orange", "Orange"), t("Gelb", "Yellow"), t("Grün", "Green"), t("Blau", "Blue"), t("Violett", "Violet")][i]
 }
 pub fn guarded() -> &'static str {
@@ -97,10 +100,20 @@ pub enum Job {
     Name(Pick),
     Toggle(Pick),
     Drop(Pick),
-    Off(u32),
     To(usize),
+    /// Schritte der Zeitleiste.
+    Course(Do),
     /// In der offenen Skizze.
     Pen(Pen),
+    /// Ein Werkzeug der Leiste einstellen.
+    Tool(For),
+    /// Den offenen Schritt übernehmen oder verwerfen.
+    Done(bool),
+    /// Seine Auswahl leeren.
+    Empty,
+    /// Sichtbare Körper aus- und ausgeblendete einblenden.
+    Turn,
+    Undo(bool),
 }
 
 #[derive(Clone)]
@@ -191,6 +204,7 @@ pub fn list(d: &CadDoc, p: Option<&Pick>, clip: bool) -> Vec<Entry> {
         Some(Pick::Face(..)) => {
             v.extend(cmds(&[Sketch, PushPull, Hole]));
             v.push(Item::more(Icon::CadFaceCut, BLUE, t("Weitere für die Fläche", "More for This Face"), cmds(&[Shell, Fillet, Chamfer, DeleteFace, SplitFace, Emboss, PlaneOffset, SkinCopy, Joint, LayFlat, Alike, LookAt, Measure])).put());
+            v.extend(origin(d));
             v.push(Entry::Line);
             v.extend(body(d, clip));
         }
@@ -252,9 +266,122 @@ pub fn list(d: &CadDoc, p: Option<&Pick>, clip: bool) -> Vec<Entry> {
             v.extend(cmds(&[Fit, Home, Edges, Origin]));
             let any = !d.solo.is_empty() || d.design.state().bodies.iter().any(|b| d.hidden(b.id));
             v.push(Item::job(Icon::Eye, BLUE, t("Alle Körper einblenden", "Show All Bodies"), Job::ShowAll).able(any).put());
+            v.push(Item::job(Icon::Swap, BLUE, t("Ein- und Ausgeblendetes tauschen", "Swap Visible and Hidden"), Job::Turn).able(!d.design.state().bodies.is_empty()).put());
+            let (back, on) = (d.design.can_undo().is_some(), d.design.can_redo().is_some());
+            v.push(Entry::Line);
+            v.push(Item::job(Icon::Undo, BLUE, &Cmd::Undo.name(), Job::Undo(true)).key(Cmd::Undo.shortcut_text()).able(back).put());
+            v.push(Item::job(Icon::Redo, BLUE, &Cmd::Redo.name(), Job::Undo(false)).key(Cmd::Redo.shortcut_text()).able(on).put());
         }
     }
     v
+}
+/// Der Schritt, aus dem die gewählte Fläche stammt.
+fn origin(d: &CadDoc) -> Option<Entry> {
+    let s = d.design.model.step(d.source_step()?)?;
+    let job = |icon, name, j| Item::job(icon, ORANGE, name, j).put();
+    let mut v = vec![job(Icon::Pencil, t("Bearbeiten", "Edit"), Job::Open(Pick::Step(s.id))), job(Icon::CadDim, t("Maße ändern", "Change Dimensions"), Job::Course(Do::Sizes(s.id)))];
+    let sketch = pixelflop_cad::model::uses(&s.kind).into_iter().find(|i| d.design.model.step(*i).is_some_and(|s| matches!(s.kind, Kind::Sketch { .. })));
+    if let Some(i) = sketch {
+        v.push(job(Icon::CadSketch, t("Skizze dazu bearbeiten", "Edit Its Sketch"), Job::Open(Pick::Sketch(i))));
+    }
+    v.push(job(Icon::Pause, t("Aussetzen", "Suppress"), Job::Course(Do::Off(vec![s.id], true))));
+    v.push(Entry::Line);
+    v.push(Item::job(Icon::Trace, BLUE, t("In der Zeitleiste zeigen", "Show in Timeline"), Job::Course(Do::Choose(vec![s.id]))).put());
+    Some(Item::more(Icon::CadHistory, ORANGE, &t("Schritt „{}“", "Step “{}”").replace("{}", &d.step_name(s)), v).put())
+}
+/// Favoriten für das Menü im leeren Raum.
+pub fn liked(l: &[CadCmd]) -> Vec<Entry> {
+    let one = |c: &CadCmd| Item::job(c.icon(), c.tone(), c.name(), Job::Cmd(*c)).key(c.key()).put();
+    let mut v: Vec<Entry> = l.iter().map(one).collect();
+    if v.len() > 5 {
+        v = vec![Item::more(Icon::Star, ORANGE, t("Favoriten", "Favorites"), v).put()];
+    }
+    if !v.is_empty() {
+        v.push(Entry::Line);
+    }
+    v
+}
+/// Einträge, solange ein Werkzeug auf Auswahl oder Werte wartet.
+pub fn busy(d: &CadDoc) -> Vec<Entry> {
+    use CadCmd::*;
+    let yes = |n| Item::job(Icon::Check, GREEN, n, Job::Done(true)).key(t("Eingabe", "Enter")).put();
+    let no = || Item::job(Icon::Close, ORANGE, t("Abbrechen", "Cancel"), Job::Done(false)).key("Esc").put();
+    let empty = |any| Item::job(Icon::Trash, BLUE, t("Auswahl leeren", "Clear selection"), Job::Empty).able(any).put();
+    let mut v = match &d.mode {
+        Mode::Form(f) => {
+            let held = super::form::held(&f.kind, f.part, &d.design.before(f.id));
+            let mut v = vec![yes(t("Fertig", "Done")), no(), Entry::Line];
+            if held.iter().any(|p| matches!(p, Pick::Edge(..))) {
+                v.push(cmd(Chain));
+            }
+            if held.iter().any(|p| matches!(p, Pick::Face(..) | Pick::Edge(..))) {
+                v.push(cmd(Alike));
+            }
+            v.push(empty(!held.is_empty()));
+            v
+        }
+        Mode::Measure(l) => vec![empty(!l.is_empty()), Item::job(Icon::Close, ORANGE, t("Messen beenden", "Stop measuring"), Job::Done(false)).key("Esc").put()],
+        Mode::Mark(_) => vec![yes(t("Fertig", "Done"))],
+        _ => vec![no()],
+    };
+    v.push(Entry::Line);
+    v.extend(cmds(&[Fit, Home, Edges]));
+    v
+}
+/// Startwert eines Werkzeugs zum schnellen Wählen.
+pub fn start(c: CadCmd, name: &str, now: &str, unit: &str, own: bool) -> Entry {
+    let set = |v: Option<String>| Job::Tool(For::Size(c, v));
+    let gap = if unit == "°" { "" } else { " " };
+    let list: &[&str] = if unit == "°" { &["1", "2", "3", "5", "10", "15", "45"] } else { &["0.5", "1", "2", "3", "5", "10", "20"] };
+    let mut v = vec![Item::job(Icon::Undo, ORANGE, t("Wie vorgegeben", "As Preset"), set(None)).on(!own).put(), Entry::Line];
+    v.extend(list.iter().map(|x| Item::job(c.icon(), c.tone(), &format!("{}{gap}{unit}", super::num(x.parse().unwrap_or(0.0))), set(Some(x.to_string()))).on(own && now == *x).put()));
+    v.push(Entry::Line);
+    v.push(Item::job(Icon::Pencil, ORANGE, t("Anderer Wert …", "Other Value…"), Job::Tool(For::Ask(c))).on(own && !list.contains(&now)).put());
+    let shown = now.parse().map_or_else(|_| now.to_string(), |v: f64| format!("{}{gap}{unit}", super::num(v)));
+    Item::more(Icon::CadDim, ORANGE, &format!("{}: {name} {shown}", t("Startwert", "Start value")), v).put()
+}
+/// Womit ein neuer Körper sich verbindet.
+pub fn ops(c: CadCmd, now: Option<pixelflop_cad::solid::Op>) -> Entry {
+    let set = |o| Job::Tool(For::Op(c, o));
+    let mut v = vec![Item::job(Icon::Update, ORANGE, t("Automatisch", "Automatic"), set(None)).on(now.is_none()).put(), Entry::Line];
+    v.extend(super::form::ops().map(|(o, n, i)| Item::job(i, BLUE, n, set(Some(o))).on(now == Some(o)).put()));
+    let name = super::form::ops().into_iter().find(|o| Some(o.0) == now).map_or(t("Automatisch", "Automatic"), |o| o.1);
+    Item::more(Icon::CadCombine, BLUE, &format!("{}: {name}", t("Ergebnis", "Result")), v).put()
+}
+pub fn near(l: &[CadCmd]) -> Entry {
+    Item::more(Icon::CadAlike, BLUE, t("Verwandte Werkzeuge", "Related Tools"), l.iter().map(|c| Item::job(c.icon(), c.tone(), c.name(), Job::Cmd(*c)).key(c.key()).put()).collect()).put()
+}
+/// Platz in der Leiste, Favorit und Taste. Ohne `shown` steht das Werkzeug gerade nicht in einer Gruppe.
+pub fn place(c: CadCmd, shown: Option<bool>, small: bool, liked: bool) -> Vec<Entry> {
+    let job = |icon, tone, name: &str, a| Item::job(icon, tone, name, Job::Tool(a));
+    let mut v = vec![];
+    if let Some(on) = shown {
+        v.push(if on { job(Icon::Close, ORANGE, t("Aus der Leiste nehmen", "Remove from Toolbar"), For::Show(c, false)) } else { job(Icon::Plus, GREEN, t("In die Leiste legen", "Add to Toolbar"), For::Show(c, true)) }.put());
+        v.push(job(Icon::Minus, BLUE, t("Klein anzeigen", "Show Small"), For::Small(c)).on(small).put());
+    }
+    v.push(job(Icon::Star, ORANGE, t("Favorit", "Favorite"), For::Like(c)).on(liked).put());
+    v.push(job(Icon::Keys, BLUE, t("Taste ändern …", "Change Key…"), For::Key(c)).key(c.key()).put());
+    v
+}
+pub fn resets(g: Tools, one: bool, all: bool) -> [Entry; 2] {
+    let job = |name, a| Item::job(Icon::Undo, BLUE, name, Job::Tool(a));
+    [job(t("Gruppe zurücksetzen", "Reset Group"), For::Reset(g)).able(one).put(), job(t("Ganze Leiste zurücksetzen", "Reset Whole Toolbar"), For::ResetAll).able(all).put()]
+}
+/// Kopfzeile mit dem Namen des Werkzeugs; ein Klick führt zurück zur Liste.
+pub fn back(ui: &mut Ui, c: CadCmd) -> bool {
+    let k = tk();
+    let g = ui.painter().layout_no_wrap(c.name().into(), crate::theme::semibold(12.5), k.text);
+    let (r, x) = ui.allocate_exact_size(vec2((g.size().x + 64.0).max(150.0), 26.0), Sense::click());
+    x.widget_info(|| WidgetInfo::labeled(Role::Button, true, t("Zurück zur Liste", "Back to List")));
+    if x.hovered() {
+        ui.painter().rect_filled(r, k.rad(0.6), k.panel3);
+    }
+    let a = r.left_center() + vec2(12.0, 0.0);
+    ui.painter().add(Shape::line(vec![a + vec2(2.5, -4.5), a + vec2(-2.0, 0.0), a + vec2(2.5, 4.5)], Stroke::new(1.6, k.muted)));
+    c.paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(32.0, 0.0), Vec2::splat(18.0)), 1.0);
+    ui.painter().galley(pos2(r.min.x + 48.0, r.center().y - g.size().y / 2.0), g, k.text);
+    ui.separator();
+    x.on_hover_text(t("Zurück zur Liste", "Back to List")).clicked()
 }
 /// Einträge beim Skizzieren: oben, was gerade ansteht, dann alles zur Auswahl, sonst die Werkzeuge.
 pub fn drawn(s: &SketchEdit) -> Vec<Entry> {
@@ -400,17 +527,88 @@ fn body(d: &CadDoc, clip: bool) -> Vec<Entry> {
         Item::job(Icon::CadSet, VIOLET, t("Benannte Auswahl speichern", "Save Named Selection"), Job::Cmd(KeepSet)).pro().put(),
     ]
 }
-/// Einträge für einen Schritt der Zeitleiste.
-pub fn step(d: &CadDoc, i: usize) -> Vec<Entry> {
-    let Some(s) = d.design.model.steps.get(i) else { return vec![] };
-    let p = Pick::Step(s.id);
-    vec![
-        Item::job(Icon::Pencil, ORANGE, t("Bearbeiten", "Edit"), Job::Open(p.clone())).put(),
-        Item::job(if s.off { Icon::StepPlay } else { Icon::Pause }, ORANGE, if s.off { t("Wieder einschalten", "Turn on again") } else { t("Aussetzen", "Suppress") }, Job::Off(s.id)).put(),
-        Item::job(Icon::StepLast, GREEN, t("Zeitmarke hierher", "Move marker here"), Job::To(i + 1)).put(),
+fn tags(ids: &[u32], now: Option<[u8; 3]>) -> Entry {
+    let to = |c| Job::Course(Do::Tag(ids.to_vec(), c));
+    let mut v = vec![Item::dot(None, t("Ohne Kennfarbe", "No Color Label"), to(None)).on(now.is_none()).put(), Entry::Line];
+    v.extend(PALETTE.iter().enumerate().skip(3).map(|(i, c)| Item::dot(Some(*c), color_name(i), to(Some(*c))).on(now == Some(*c)).put()));
+    Item::more(Icon::Tag, ORANGE, t("Kennfarbe", "Color Label"), v).put()
+}
+/// Kopieren, Einfügen und Löschen von Schritten.
+fn course_edit(ids: &[u32], clip: bool) -> [Entry; 5] {
+    let job = |icon, name, a: Do| Item::job(icon, BLUE, name, Job::Course(a));
+    [
         Entry::Line,
-        Item::job(Icon::Trash, BLUE, t("Löschen", "Delete"), Job::Drop(p)).key(delete_key()).red().put(),
+        job(Icon::Scissors, t("Ausschneiden", "Cut"), Do::Cut(ids.to_vec())).key(Cmd::Cut.shortcut_text()).put(),
+        job(Icon::Duplicate, t("Kopieren", "Copy"), Do::Copy(ids.to_vec())).key(Cmd::Copy.shortcut_text()).put(),
+        paste(clip),
+        job(Icon::Trash, t("Löschen", "Delete"), Do::Del(ids.to_vec())).key(delete_key()).red().put(),
     ]
+}
+/// Einträge für einen Schritt der Zeitleiste oder für alle gewählten.
+pub fn step(d: &CadDoc, i: usize, clip: bool) -> Vec<Entry> {
+    let m = &d.design.model;
+    let Some(s) = m.steps.get(i) else { return vec![] };
+    let mut ids = d.picked_steps();
+    if !ids.contains(&s.id) {
+        ids = vec![s.id];
+    }
+    let one = ids.len() == 1;
+    let job = |icon, tone, name: &str, a: Do| Item::job(icon, tone, name, Job::Course(a));
+    let mut v = vec![];
+    if one {
+        v.push(Item::job(Icon::Pencil, ORANGE, t("Bearbeiten", "Edit"), Job::Open(Pick::Step(s.id))).put());
+        v.push(job(Icon::CadDim, ORANGE, t("Maße ändern", "Change Dimensions"), Do::Sizes(s.id)).put());
+        if let Some(k) = turned(&s.kind) {
+            let name = if matches!(k, Kind::Chamfer { .. }) { t("In Fase umwandeln", "Turn into Chamfer") } else { t("In Verrundung umwandeln", "Turn into Fillet") };
+            v.push(job(Icon::Update, ORANGE, name, Do::Swap(s.id)).put());
+        }
+        v.push(Entry::Line);
+        v.push(job(Icon::Text, BLUE, t("Umbenennen", "Rename"), Do::Rename(What::Step(s.id))).key("F2").put());
+    }
+    v.push(tags(&ids, s.tag));
+    v.push(job(Icon::Folder, ORANGE, t("In neuen Ordner", "Into New Folder"), Do::Group(ids.clone())).key(keys_text(Modifiers::COMMAND, Key::G)).put());
+    if let Some(g) = s.group {
+        v.push(job(Icon::Undo, ORANGE, t("Aus dem Ordner nehmen", "Take Out of Folder"), Do::Leave(ids.clone())).put());
+        v.push(job(Icon::Close, ORANGE, t("Ordner auflösen", "Dissolve Folder"), Do::Ungroup(g)).key(keys_text(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)).put());
+    }
+    v.push(Entry::Line);
+    v.extend(switch(d, &ids));
+    v.push(Item::job(Icon::StepLast, GREEN, t("Zeitmarke hierher", "Move marker here"), Job::To(i + 1)).put());
+    if one {
+        v.push(job(Icon::CadList, BLUE, t("Im Browser zeigen", "Show in Browser"), Do::Find(s.id)).put());
+    }
+    v.extend(course_edit(&ids, clip));
+    v
+}
+/// Aussetzen und wieder einschalten.
+fn switch(d: &CadDoc, ids: &[u32]) -> Vec<Entry> {
+    let m = &d.design.model;
+    let off = m.steps.iter().filter(|s| ids.contains(&s.id)).all(|s| s.off);
+    let name = if off { t("Wieder einschalten", "Turn on again") } else { t("Aussetzen", "Suppress") };
+    let mut v = vec![Item::job(if off { Icon::StepPlay } else { Icon::Pause }, ORANGE, name, Job::Course(Do::Off(ids.to_vec(), !off))).put()];
+    if m.steps.iter().any(|s| s.off && !ids.contains(&s.id)) {
+        v.push(Item::job(Icon::StepPlay, ORANGE, t("Alle Schritte einschalten", "Turn On All Steps"), Job::Course(Do::AllOn)).put());
+    }
+    v
+}
+/// Einträge für einen Ordner der Zeitleiste.
+pub fn folder(d: &CadDoc, g: &Group, clip: bool) -> Vec<Entry> {
+    let m = &d.design.model;
+    let ids = m.inside(g.id);
+    let end = m.steps.iter().rposition(|s| s.group == Some(g.id)).map_or(0, |i| i + 1);
+    let job = |icon, tone, name: &str, a: Do| Item::job(icon, tone, name, Job::Course(a));
+    let mut v = vec![
+        job(if g.shut { Icon::Plus } else { Icon::Folder }, ORANGE, if g.shut { t("Aufklappen", "Expand") } else { t("Zuklappen", "Collapse") }, Do::Fold(g.id)).put(),
+        job(Icon::Text, BLUE, t("Umbenennen", "Rename"), Do::Rename(What::Group(g.id))).put(),
+        tags(&ids, m.steps.iter().find(|s| s.group == Some(g.id)).and_then(|s| s.tag)),
+        job(Icon::Close, ORANGE, t("Ordner auflösen", "Dissolve Folder"), Do::Ungroup(g.id)).key(keys_text(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)).put(),
+        Entry::Line,
+        job(Icon::PathSelect, BLUE, t("Alle Schritte wählen", "Select All Steps"), Do::Choose(ids.clone())).put(),
+    ];
+    v.extend(switch(d, &ids));
+    v.push(Item::job(Icon::StepLast, GREEN, t("Zeitmarke hierher", "Move marker here"), Job::To(end)).put());
+    v.extend(course_edit(&ids, clip));
+    v
 }
 
 /// Zeichnet ein Menü. Ist es höher als das Fenster, lässt es sich rollen.
@@ -493,12 +691,15 @@ fn row(ui: &mut Ui, i: &Item, w: f32, simple: bool, out: &mut Vec<Job>) {
 impl App {
     /// Tasten für gewählte Körper. Gibt an, ob die Eingabe damit erledigt ist.
     pub fn body_key(&mut self, e: &Event) -> bool {
+        if self.step_key(e) {
+            return true;
+        }
         let Some(d) = self.m() else { return false };
         let any = !d.picked_bodies().is_empty();
         let job = match e {
             Event::Copy if any => Job::Copy,
             Event::Cut if any => Job::Cut,
-            Event::Paste(_) if self.cad.clip.is_some() => Job::Paste,
+            Event::Paste(_) if self.clip_full() => Job::Paste,
             Event::Key { key, pressed: true, modifiers: m, repeat: false, .. } if !m.alt && !m.shift => match (m.command, key) {
                 (true, Key::I) if any || !d.solo.is_empty() => Job::Solo,
                 (false, Key::V) if any => Job::Seen,
@@ -518,6 +719,24 @@ impl App {
         if let Job::Pen(p) = j {
             return self.sketch_pen(p);
         }
+        match j {
+            Job::Tool(a) => return self.tool_do(a),
+            Job::Done(ok) => return self.cad_enter(ok),
+            Job::Empty => {
+                let Some(d) = self.mm() else { return };
+                match &mut d.mode {
+                    Mode::Form(f) => super::form::clear(&mut f.kind, f.part),
+                    Mode::Measure(v) => v.clear(),
+                    _ => {}
+                }
+                if let Mode::Form(f) = &mut d.mode {
+                    (f.stale, f.spot) = (true, None);
+                }
+                d.rev += 1;
+                return;
+            }
+            _ => {}
+        }
         if !matches!(self.m().map(|d| &d.mode), Some(Mode::Idle)) {
             return;
         }
@@ -529,11 +748,19 @@ impl App {
             d.touch();
         };
         match j {
-            Job::Cmd(_) | Job::Pen(_) => {}
+            Job::Cmd(_) | Job::Pen(_) | Job::Tool(_) | Job::Done(_) | Job::Empty => {}
+            Job::Undo(back) => self.cad_undo(back),
+            Job::Turn => {
+                let Some(d) = self.mm() else { return };
+                d.solo.clear();
+                let all: Vec<(BodyId, bool)> = d.design.state().bodies.iter().map(|b| (d.design.model.asm.source(b.id), d.look(b.id).is_some_and(|l| l.hidden))).collect();
+                d.design.edit(t("Sichtbarkeit", "Visibility"), |m| all.iter().for_each(|(b, h)| m.look_mut(*b).hidden = !h));
+                d.touch();
+            }
             Job::Open(p) => self.cad_do(Act::Open(p)),
             Job::Name(p) => self.cad_do(Act::Rename(p)),
             Job::Toggle(p) => self.cad_do(Act::Seen(p)),
-            Job::Off(i) => self.cad_do(Act::Off(i)),
+            Job::Course(a) => self.course(a),
             Job::To(i) => self.cad_do(Act::To(i)),
             Job::Drop(Pick::Step(i) | Pick::Sketch(i) | Pick::Plane(PlaneRef::Made(i)) | Pick::Axis(AxisRef::Made(i))) => self.cad_do(Act::Del(i)),
             Job::Drop(p) => self.cad_do(Act::Drop(p)),
@@ -558,7 +785,12 @@ impl App {
                 d.rev += 1;
                 d.pose();
             }
+            Job::Paste if self.cad.steps.is_some() => self.steps_paste(),
             Job::Paste => self.body_paste(),
+            Job::Copy | Job::Cut if list.is_empty() && self.m().is_some_and(|d| !d.picked_steps().is_empty()) => {
+                let ids = self.m().map(CadDoc::picked_steps).unwrap_or_default();
+                self.course(if j == Job::Copy { Do::Copy(ids) } else { Do::Cut(ids) });
+            }
             _ if list.is_empty() => self.toast(t("Zuerst einen oder mehrere Körper wählen.", "Select one or more bodies first.")),
             Job::Material(i) => look(self, t("Werkstoff", "Material"), &|l| l.dress(i)),
             Job::Coat(c) => look(self, t("Erscheinungsbild", "Appearance"), &|l| c.put(l)),
@@ -665,7 +897,7 @@ impl App {
         }
         // Mit den Namen in der Zwischenablage des Systems meldet sich beim Einfügen auch das Fenster.
         self.ctx.copy_text(items.iter().map(|i| i.1.look.name.as_str()).collect::<Vec<_>>().join("\n"));
-        self.cad.clip = Some(Clip { uid: d.uid, items });
+        (self.cad.clip, self.cad.steps) = (Some(Clip { uid: d.uid, items }), None);
         self.toast(t("Kopiert.", "Copied."));
         true
     }

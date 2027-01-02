@@ -3811,3 +3811,296 @@ fn a_house_with_storeys_roof_stairs_and_furniture() {
     let m = pixelflop_cad::io::load(&pixelflop_cad::io::save(&d.design.model, None).unwrap()).unwrap();
     assert_eq!((m.storeys.len(), m.rooms.len(), m.steps.len()), (1, 1, d.design.model.steps.len()));
 }
+
+/// Mitte eines Knopfs mit diesem Namen.
+fn middle(h: &H, name: &str) -> Pos2 {
+    h.get_all_by_label(name).last().unwrap_or_else(|| panic!("{name}")).rect().center()
+}
+fn step_ids(h: &H) -> Vec<u32> {
+    model(h).design.model.steps.iter().map(|s| s.id).collect()
+}
+/// Mausklick mit gehaltenen Tasten.
+fn click_with(h: &mut H, q: Pos2, button: PointerButton, modifiers: Modifiers) {
+    h.event(Event::PointerMoved(q));
+    h.run_steps(2);
+    h.event_modifiers(Event::PointerButton { pos: q, button, pressed: true, modifiers }, modifiers);
+    h.step();
+    h.event_modifiers(Event::PointerButton { pos: q, button, pressed: false, modifiers }, modifiers);
+    h.run_steps(30);
+}
+/// Vier Quader nacheinander, der letzte verrundet den ersten.
+fn row_of_steps() -> H {
+    use serde_json::json;
+    let mut h = scene(json!([boxed([0.0; 3], [40.0, 30.0, 20.0]), boxed([60.0, 0.0, 0.0], [20.0, 20.0, 30.0]), boxed([-50.0, 0.0, 0.0], [20.0, 20.0, 10.0]), {"type": "fillet", "edges": [{"at": [20, 0, 20]}], "r": 3}]));
+    let d = h.state_mut().mm().unwrap();
+    for (s, n) in d.design.model.steps.iter_mut().zip(["Platte", "Turm", "Fuß", "Rundung"]) {
+        s.name = n.into();
+    }
+    d.touch();
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn timeline_marker_and_steps_follow_the_mouse() {
+    let mut h = row_of_steps();
+    let ids = step_ids(&h);
+    // Marke zwischen Turm und Fuß ziehen
+    let from = middle(&h, "Zeitmarke");
+    let to = middle(&h, "Turm") + vec2(17.5, 0.0);
+    press(&mut h, from, to);
+    assert_eq!(model(&h).marker(), 2);
+    shot(&mut h, "time-mark");
+    key(&mut h, Key::Escape);
+    let (a, b) = (middle(&h, "Zeitmarke"), middle(&h, "Rundung") + vec2(40.0, 0.0));
+    press(&mut h, a, b);
+    assert_eq!(model(&h).marker(), 4);
+    // Ein Klick und einer mit Umschalt wählen den ganzen Bereich.
+    let (a, b) = (middle(&h, "Turm"), middle(&h, "Fuß"));
+    press(&mut h, a, a);
+    click_with(&mut h, b, PointerButton::Primary, Modifiers::SHIFT);
+    assert_eq!(model(&h).picked_steps(), ids[1..3]);
+    shot(&mut h, "time-range");
+    // Beide zusammen an den Anfang
+    let first = middle(&h, "Platte") - vec2(17.0, 0.0);
+    press(&mut h, b, first);
+    assert_eq!(step_ids(&h), [ids[1], ids[2], ids[0], ids[3]]);
+    // Die Rundung braucht die Platte und bleibt liegen.
+    h.state_mut().course(pixelflop::cad::timeline::Do::Order(vec![ids[3]], 0, Some(None)));
+    assert_eq!(step_ids(&h)[3], ids[3]);
+    assert!(h.state().toasts.iter().any(|t| t.text.contains("„Rundung“ braucht „Platte“")));
+}
+#[test]
+fn timeline_folders_lists_and_large_view() {
+    let mut h = row_of_steps();
+    let ids = step_ids(&h);
+    h.state_mut().course(pixelflop::cad::timeline::Do::Choose(ids[1..3].to_vec()));
+    h.run_steps(2);
+    h.event_modifiers(Event::Key { key: Key::G, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }, Modifiers::COMMAND);
+    h.run_steps(4);
+    assert!(h.state().cad.naming.is_some(), "ein neuer Ordner fragt gleich nach dem Namen");
+    typed(&mut h, "Stützen");
+    shot(&mut h, "time-naming");
+    key(&mut h, Key::Enter);
+    let m = &model(&h).design.model;
+    assert_eq!((m.groups.len(), m.groups[0].name.as_str(), m.inside(m.groups[0].id)), (1, "Stützen", ids[1..3].to_vec()));
+    shot(&mut h, "time-folder");
+    for (c, n) in [(CadCmd::StepsList, "time-list"), (CadCmd::StepsWide, "time-large")] {
+        h.state_mut().cad_run(c);
+        h.run_steps(4);
+        shot(&mut h, n);
+    }
+    // Zuklappen am Pfeil der Liste, der Ordner zeigt dann nur noch seinen Namen.
+    let r = h.get_all_by_label("Stützen").last().unwrap().rect();
+    press(&mut h, r.left_center() + vec2(16.0, 0.0), r.left_center() + vec2(16.0, 0.0));
+    assert!(model(&h).design.model.groups[0].shut);
+    shot(&mut h, "time-shut");
+    h.state_mut().course(pixelflop::cad::timeline::Do::Choose(vec![ids[3]]));
+    h.run_steps(3);
+    shot(&mut h, "time-props");
+    // Rechtsklick auf die Rundung
+    let q = middle(&h, "Rundung");
+    click_with(&mut h, q, PointerButton::Secondary, Modifiers::NONE);
+    h.get_by_label("In Fase umwandeln");
+    shot(&mut h, "time-menu");
+    h.get_by_label("In Fase umwandeln").click();
+    h.run_steps(4);
+    assert!(matches!(model(&h).design.model.steps[3].kind, Kind::Chamfer { .. }));
+    // Was die Platte braucht, wird vor dem Löschen gezeigt.
+    h.state_mut().course(pixelflop::cad::timeline::Do::Del(vec![ids[0]]));
+    h.run_steps(3);
+    shot(&mut h, "time-delete");
+    assert_eq!(step_ids(&h).len(), 4);
+    h.get_all_by_label("Löschen").last().unwrap().click();
+    h.run_steps(4);
+    assert_eq!(step_ids(&h), ids[1..3]);
+}
+#[test]
+fn timeline_shows_components_and_copies_steps() {
+    use pixelflop::cad::timeline::Do;
+    let mut h = hinge();
+    h.state_mut().cad_run(CadCmd::Joint);
+    calm(&mut h);
+    click(&mut h, [-12.0 + 5.2, 50.0, 6.0]);
+    click(&mut h, [-30.0, 0.0, 16.0]);
+    calm(&mut h);
+    h.state_mut().cad_run(CadCmd::StepsWide);
+    let id = step_ids(&h)[3];
+    if !matches!(model(&h).mode, Mode::Idle) {
+        h.state_mut().cad_rest();
+    }
+    let first = step_ids(&h)[0];
+    h.state_mut().course(Do::Tag(vec![first], Some([224, 74, 74])));
+    h.state_mut().course(Do::Choose(vec![id]));
+    h.run_steps(3);
+    shot(&mut h, "time-parts");
+    assert_eq!(model(&h).design.homes().iter().flatten().collect::<std::collections::BTreeSet<_>>().len(), 2);
+    // Skizze und Körper kopieren: Die Kopie beruht auf der neuen Skizze.
+    let mut h = new_model(Theme::Light);
+    bracket(&mut h);
+    calm(&mut h);
+    let ids = step_ids(&h);
+    h.state_mut().course(Do::Choose(vec![ids[1]]));
+    h.run_steps(3);
+    assert!(model(&h).design.needs(ids[1]).contains(&ids[0]));
+    shot(&mut h, "time-kin");
+    h.state_mut().course(Do::Choose(ids[..2].to_vec()));
+    h.state_mut().cad_job(pixelflop::cad::menu::Job::Copy);
+    h.state_mut().cad_job(pixelflop::cad::menu::Job::Paste);
+    h.run_steps(3);
+    let new = step_ids(&h)[ids.len()..].to_vec();
+    assert_eq!((new.len(), model(&h).design.needs(new[1])), (2, vec![new[0]]));
+    assert_eq!(model(&h).picked_steps(), new);
+    // Ein Maß der Skizze direkt in den Eigenschaften ändern
+    h.state_mut().course(Do::Sizes(ids[0]));
+    h.run_steps(4);
+    shot(&mut h, "time-sizes");
+}
+/// Klickt einen Eintrag eines offenen Menüs, dessen Name so beginnt.
+fn choose(h: &mut H, name: &str) {
+    let q = h.query_all_by(|x| x.role() == accesskit::Role::Button && x.label().is_some_and(|l| l == name || l.starts_with(name) && name.ends_with(':'))).last().unwrap_or_else(|| panic!("{name}")).rect().center();
+    click_with(h, q, PointerButton::Primary, Modifiers::NONE);
+}
+fn bar(h: &H, n: &str, low: bool) -> Option<egui::Rect> {
+    h.query_all_by(|x| x.role() == accesskit::Role::Button && x.label().as_deref() == Some(n)).map(|x| x.rect()).find(|r| (r.min.y > 120.0) == low)
+}
+
+#[test]
+fn tools_offer_options_on_right_click() {
+    let mut h = scene(serde_json::json!([boxed([0.0; 3], [40.0, 30.0, 20.0])]));
+    let second = |h: &mut H, r: egui::Rect| click_with(h, r.center(), PointerButton::Secondary, Modifiers::NONE);
+    let fillet = |h: &H| bar(h, "Verrunden", false).unwrap();
+    let r = fillet(&h);
+    second(&mut h, r);
+    shot(&mut h, "cad-werkzeug-menue");
+    // Startwert wählen; der nächste Schritt fängt damit an.
+    choose(&mut h, "Startwert:");
+    shot(&mut h, "cad-werkzeug-startwert");
+    choose(&mut h, "5 mm");
+    assert_eq!(h.state().set.ways.start["Fillet"].size.as_deref(), Some("5"));
+    assert!(bar(&h, "Favorit", true).is_none(), "das Menü ist zu");
+    h.state_mut().cad_run(CadCmd::Fillet);
+    calm(&mut h);
+    let Mode::Form(f) = &model(&h).mode else { panic!() };
+    assert!(matches!(&f.kind, Kind::Fillet { r, .. } if r.0 == "5"));
+    h.state_mut().form_end(false);
+    calm(&mut h);
+    // Klein zeigen, als Favorit anheften, aus der Leiste nehmen.
+    for n in ["Klein anzeigen", "Favorit", "Aus der Leiste nehmen"] {
+        let r = fillet(&h);
+        second(&mut h, r);
+        choose(&mut h, n);
+        if n == "Klein anzeigen" {
+            assert!(fillet(&h).width() < 40.0);
+        }
+    }
+    assert!(bar(&h, "Verrunden", false).is_none() && bar(&h, "Favorit: Verrunden", false).is_some());
+    shot(&mut h, "cad-werkzeug-favorit");
+    // Im Aufklappmenü erscheinen die Optionen an derselben Stelle; der Weg zurück führt zur Liste.
+    h.get_by_role_and_label(accesskit::Role::Button, "Ändern …").click();
+    h.run_steps(4);
+    let r = bar(&h, "Verrunden", true).unwrap();
+    second(&mut h, r);
+    shot(&mut h, "cad-werkzeug-liste");
+    choose(&mut h, "Zurück zur Liste");
+    let r = bar(&h, "Verrunden", true).unwrap();
+    second(&mut h, r);
+    choose(&mut h, "In die Leiste legen");
+    assert!(bar(&h, "Verrunden", false).is_some() && h.state().cad.options.is_none());
+    // Verwandte Werkzeuge starten sofort.
+    let r = fillet(&h);
+    second(&mut h, r);
+    choose(&mut h, "Verwandte Werkzeuge");
+    choose(&mut h, "Fase");
+    assert!(matches!(&model(&h).mode, Mode::Form(f) if matches!(f.kind, Kind::Chamfer { .. })));
+    h.state_mut().form_end(false);
+    calm(&mut h);
+    // Ein fester Verbund gilt für neue Körper und bleibt beim Ändern der Auswahl stehen.
+    h.state_mut().tool_do(pixelflop::cad::ribbon::For::Op(CadCmd::Box, Some(pixelflop_cad::solid::Op::New)));
+    h.state_mut().cad_run(CadCmd::Box);
+    calm(&mut h);
+    assert!(matches!(&model(&h).mode, Mode::Form(f) if matches!(f.kind, Kind::Primitive { op: pixelflop_cad::solid::Op::New, .. })));
+    h.state_mut().form_end(false);
+    // Eigener Wert mit Rechnung, ein Unsinn lässt sich nicht bestätigen.
+    h.state_mut().tool_do(pixelflop::cad::ribbon::For::Ask(CadCmd::Shell));
+    h.run_steps(5);
+    shot(&mut h, "cad-werkzeug-wert");
+    h.state_mut().dialog = None;
+    // Alles übersteht das Sichern.
+    let kept: pixelflop::settings::Settings = serde_json::from_str(&serde_json::to_string(&h.state().set).unwrap()).unwrap();
+    assert!(kept.ways == h.state().set.ways && kept.ways.is_small(CadCmd::Fillet));
+}
+
+#[test]
+fn tool_keys_are_changed_from_the_menu() {
+    let mut h = scene(serde_json::json!([boxed([0.0; 3], [40.0, 30.0, 20.0])]));
+    let r = bar(&h, "Verrunden", false).unwrap();
+    click_with(&mut h, r.center(), PointerButton::Secondary, Modifiers::NONE);
+    choose(&mut h, "Taste ändern …");
+    assert_eq!(h.state().cust.rec.as_deref(), Some("Cad.Fillet"));
+    shot(&mut h, "cad-werkzeug-taste");
+    // Die Taste gehörte dem Extrudieren und wechselt.
+    key(&mut h, Key::E);
+    h.run_steps(3);
+    assert_eq!((CadCmd::Fillet.key(), CadCmd::Extrude.key()), ("E", ""));
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+    key(&mut h, Key::E);
+    calm(&mut h);
+    assert!(matches!(&model(&h).mode, Mode::Form(f) if matches!(f.kind, Kind::Fillet { .. })));
+    h.state_mut().set.keys.clear();
+    pixelflop::custom::apply(&h.state().set);
+    assert_eq!(CadCmd::Extrude.key(), "E");
+}
+
+#[test]
+fn view_menu_helps_while_a_tool_runs() {
+    let mut h = scene(serde_json::json!([boxed([0.0; 3], [40.0, 30.0, 20.0])]));
+    h.state_mut().set.simple = false;
+    let second = |h: &mut H, q: Pos2| click_with(h, q, PointerButton::Secondary, Modifiers::NONE);
+    // Fläche: der Schritt, aus dem sie stammt.
+    let top = at(&h, [5.0, 5.0, 20.0]);
+    second(&mut h, top);
+    shot(&mut h, "cad-menue-flaeche");
+    choose(&mut h, "Schritt „Grundkörper 1“");
+    shot(&mut h, "cad-menue-herkunft");
+    choose(&mut h, "Bearbeiten");
+    assert!(matches!(model(&h).mode, Mode::Form(_)));
+    h.state_mut().form_end(false);
+    h.state_mut().mm().unwrap().sel.clear();
+    h.state_mut().cad_run(CadCmd::Fillet);
+    calm(&mut h);
+    let edge = at(&h, [0.0, -15.0, 20.0]);
+    click_with(&mut h, edge, PointerButton::Primary, Modifiers::NONE);
+    let held = |h: &H| match &model(h).mode {
+        Mode::Form(f) => match &f.kind {
+            Kind::Fillet { edges, .. } => edges.len(),
+            _ => 99,
+        },
+        _ => 99,
+    };
+    assert_eq!(held(&h), 1);
+    second(&mut h, top);
+    shot(&mut h, "cad-menue-werkzeug");
+    choose(&mut h, "Auswahl leeren");
+    assert_eq!(held(&h), 0);
+    click_with(&mut h, edge, PointerButton::Primary, Modifiers::NONE);
+    second(&mut h, top);
+    choose(&mut h, "Fertig");
+    calm(&mut h);
+    assert!(matches!(model(&h).mode, Mode::Idle) && model(&h).design.model.steps.len() == 2);
+    h.state_mut().cad_run(CadCmd::Shell);
+    calm(&mut h);
+    second(&mut h, top);
+    choose(&mut h, "Abbrechen");
+    assert!(matches!(model(&h).mode, Mode::Idle) && model(&h).design.model.steps.len() == 2);
+    // Leerer Raum: Favoriten, Rückgängig und der Tausch der Sichtbarkeit.
+    h.state_mut().tool_do(pixelflop::cad::ribbon::For::Like(CadCmd::Hole));
+    h.state_mut().mm().unwrap().sel.clear();
+    second(&mut h, pos2(330.0, 680.0));
+    shot(&mut h, "cad-menue-leer");
+    assert!(bar(&h, "Bohrung", true).is_some());
+    choose(&mut h, "Ein- und Ausgeblendetes tauschen");
+    let id = model(&h).design.state().bodies[0].id;
+    assert!(model(&h).look(id).unwrap().hidden);
+}

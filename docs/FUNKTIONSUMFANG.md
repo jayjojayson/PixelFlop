@@ -377,6 +377,21 @@ Sicherheit abhängt. G-Code vor dem ersten Lauf in der Steuerung prüfen und ohn
 | Geschosse und Räume | einzeln zeigen, Grundriss je Geschoss, Raumliste mit Flächen auch als CSV |
 | Einrichtung | 25 Möbel, Küchen- und Badteile in jeder Größe |
 
+### Seit 0.3.9: Zeitleiste und Rechtsklick auf Werkzeuge
+
+| Bereich | Umfang |
+|---|---|
+| Zeitmarke | mit der Maus ziehen; neue Schritte kommen an dieser Stelle hinzu |
+| Mehrere Schritte | Bereich wählen und gemeinsam verschieben, aussetzen, kopieren, kennzeichnen oder löschen |
+| Ordner | Schritte zusammenfassen, zuklappen, benennen und als Ganzes verschieben |
+| Ansichten | Leiste, große Ansicht mit Nummern, Namen, einer Zeile je Bauteil und Gelenken, Liste am linken Rand |
+| Zusammenhänge | worauf ein Schritt aufbaut und was ihn braucht; verschieben geht nur, wenn danach kein Schritt scheitert |
+| Löschen | nennt vorher die Schritte, die danach nicht mehr gelingen |
+| Kopierte Schritte | auch in ein anderes Modell; fehlen dort die passenden Flächen oder Kanten, brauchen sie eine neue Auswahl |
+| Rechtsklick auf ein 3D-Werkzeug | Startwert, Ergebnis, verwandte Werkzeuge, Platz in der Leiste, klein anzeigen, Favorit, Taste |
+| Rechtsklick in der 3D-Ansicht | auch während ein Werkzeug läuft; bei Flächen der Schritt, aus dem sie stammen |
+| Tasten der 3D-Werkzeuge | ein Buchstabe oder eine Ziffer, frei wählbar |
+
 ### KI-App auf diesem Rechner verbinden
 
 Unter Einstellungen › KI Assistent oder Hilfe › „KI-App verbinden (MCP)“ die App auswählen, den Befehl oder Eintrag kopieren und den Schritten folgen.

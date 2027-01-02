@@ -26,6 +26,7 @@ pub mod shelf;
 pub mod shop;
 pub mod slicer;
 pub mod studio;
+pub mod timeline;
 pub mod tools;
 pub mod view;
 pub mod world;
@@ -528,6 +529,22 @@ pub struct Cad {
     pub clip: Option<menu::Clip>,
     /// Schritt, zu dem die Zeitleiste beim nächsten Zeichnen rollt.
     pub seek: Option<u32>,
+    /// Kopierte Schritte und ihr Modell.
+    pub steps: Option<(u64, pixelflop_cad::course::Bundle)>,
+    /// Schritt, von dem aus ein Bereich gewählt wird.
+    pub anchor: Option<u32>,
+    pub naming: Option<timeline::Naming>,
+    pub memo: timeline::Memo,
+    /// Ist die Liste am Rand zu sehen?
+    pub listed: bool,
+    /// Gewählter Schritt in den Eigenschaften.
+    pub step: Option<timeline::Card>,
+    /// Das erste Maß darin bekommt den Textzeiger.
+    pub sizes: bool,
+    /// Zeile, zu der der Browser rollt.
+    pub find: Option<Pick>,
+    /// Werkzeug, dessen Optionen ein Aufklappmenü gerade zeigt.
+    pub options: Option<cmd::CadCmd>,
 }
 
 impl App {
@@ -775,20 +792,13 @@ impl App {
         }
     }
     pub fn cad_delete_steps(&mut self, ids: &[u32]) {
-        let Some(d) = self.mm() else { return };
-        let used = ids.iter().any(|i| d.design.users(*i).iter().any(|u| !ids.contains(u)));
-        d.design.edit(t("Schritt gelöscht", "Step deleted"), |m| {
-            for i in ids {
-                if let Some(p) = m.steps.iter().position(|s| s.id == *i) {
-                    m.steps.remove(p);
-                    m.upto = m.upto.map(|u| if p < u { u - 1 } else { u });
-                }
-            }
-        });
-        d.touch();
-        if used {
-            self.toast(t("Andere Schritte haben darauf aufgebaut. Rückgängig stellt alles wieder her.", "Other steps were built on it. Undo restores everything."));
+        let Some(d) = self.m() else { return };
+        // Brauchen spätere Schritte etwas davon, entscheidet der Mensch, was mit ihnen geschieht.
+        let more = d.design.doomed(ids);
+        if more.is_empty() {
+            return self.steps_remove(ids);
         }
+        self.dialog = Some(crate::dialogs::Dialog::Ask(crate::more::Ask::Cad(looks::CadAsk::Steps { ids: ids.to_vec(), more, all: true })));
     }
 
     /// Spielt den Aufbau ab der Zeitmarke ab, vom Ende aus wieder von vorn. Noch einmal hält an dieser Stelle an.
@@ -920,6 +930,12 @@ impl App {
                 (s.open, s.rooms) = (false, !s.rooms);
             }
             CadCmd::Play => self.cad_play(),
+            CadCmd::StepsWide => self.set.steps_large = !self.set.steps_large,
+            CadCmd::StepsList => {
+                self.set.steps_list = !self.set.steps_list;
+                self.ui.panels_hidden = false;
+            }
+            CadCmd::Recalc => self.steps_refresh(),
             CadCmd::NoteText | CadCmd::NoteSize | CadCmd::NoteNumber => {
                 if st.bodies.is_empty() {
                     return self.toast(t("Es gibt noch keinen Körper.", "There is no body yet."));

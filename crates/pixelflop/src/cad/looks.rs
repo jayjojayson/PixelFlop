@@ -44,6 +44,10 @@ pub enum CadAsk {
     Nest(Box<super::shop::NestAsk>),
     Laser(Box<super::laser::LaserAsk>),
     Bolts(Box<super::fasten::BoltAsk>),
+    /// Startwert eines Werkzeugs.
+    Start { tool: CadCmd, size: String },
+    /// Schritte löschen, auf denen spätere aufbauen.
+    Steps { ids: Vec<u32>, more: Vec<u32>, all: bool },
 }
 impl CadAsk {
     pub fn title(&self) -> &'static str {
@@ -62,6 +66,8 @@ impl CadAsk {
             CadAsk::Nest(_) => CadCmd::Nest.name(),
             CadAsk::Laser(_) => CadCmd::Laser.name(),
             CadAsk::Bolts(_) => CadCmd::Bolts.name(),
+            CadAsk::Start { tool, .. } => tool.name(),
+            CadAsk::Steps { .. } => t("Schritte löschen", "Delete Steps"),
         }
     }
     pub fn width(&self) -> f32 {
@@ -73,7 +79,7 @@ impl CadAsk {
             CadAsk::Laser(_) => 860.0,
             CadAsk::Variants => 560.0,
             CadAsk::Render(_) => 760.0,
-            CadAsk::Compare(_) | CadAsk::History { .. } => 420.0,
+            CadAsk::Compare(_) | CadAsk::History { .. } | CadAsk::Steps { .. } => 420.0,
             _ => 330.0,
         }
     }
@@ -569,6 +575,13 @@ impl App {
             CadAsk::Nest(a) => self.nest_ui(ui, a),
             CadAsk::Laser(a) => self.laser_ui(ui, a),
             CadAsk::Bolts(a) => self.bolts_ui(ui, a),
+            CadAsk::Start { size, .. } => {
+                field(ui, t("Startwert", "Start value"), |ui| _ = ui.add(TextEdit::singleline(size).desired_width(170.0)));
+                crate::widgets::hint(ui, t("Gilt für jeden neuen Schritt mit diesem Werkzeug. Auch Parameter und Rechnungen sind erlaubt.", "Used for every new step with this tool. Parameters and calculations work too."));
+                let good = self.m().is_some_and(|d| pixelflop_cad::expr::Num::from(size.trim()).get(&d.design.vars).is_ok());
+                footer(ui, "OK", good)
+            }
+            CadAsk::Steps { ids, more, all } => self.steps_ask_ui(ui, ids, more, all),
             CadAsk::Variants => self.variants_ui(ui),
             CadAsk::Film(f) => self.film_ask_ui(ui, f),
             CadAsk::Render(r) => self.render_ui(ui, r),
@@ -589,6 +602,13 @@ impl App {
             CadAsk::Nest(a) => self.nest_done(&a),
             CadAsk::Laser(a) => self.laser_done(&a),
             CadAsk::Bolts(a) => self.bolts_done(&a),
+            CadAsk::Start { tool, size } => self.tool_do(super::ribbon::For::Size(tool, Some(size.trim().into()))),
+            CadAsk::Steps { mut ids, more, all } => {
+                if all {
+                    ids.extend(more);
+                }
+                self.steps_remove(&ids);
+            }
             CadAsk::Film(f) => self.film_done(f),
             CadAsk::Render(r) => self.render_done(*r),
             CadAsk::Ink(a) => self.ink_done(&a),

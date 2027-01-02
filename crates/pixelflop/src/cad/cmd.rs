@@ -93,7 +93,7 @@ macro_rules! cads {
             pub fn icon(self) -> Icon { match self { $(CadCmd::$name => Icon::$icon),* } }
             pub fn group(self) -> Group { match self { $(CadCmd::$name => Group::$group),* } }
             /// Taste ohne Umschalttasten; ein `+` davor steht für die Umschalttaste.
-            pub fn key(self) -> &'static str { match self { $(CadCmd::$name => $key),* } }
+            pub fn key(self) -> &'static str { crate::custom::own_cad_key(self).unwrap_or(match self { $(CadCmd::$name => $key),* }) }
             /// Gehört der Befehl zur Anzeige „Einfach“?
             pub fn simple(self) -> bool { match self { $(CadCmd::$name => $simple),* } }
         }
@@ -253,6 +253,9 @@ cads! {
     Inked Output CadInk "" true "Strichzeichnung" "Line Drawing" "Umriss, Kanten und verdeckte Linien der Ansicht als Vektorebenen, etwa für Anleitungen" "Outline, edges and hidden lines of the view as vector layers, for manuals and the like";
     ToImage Output Image "" true "Ansicht als Bild" "View as Image" "Die Ansicht in der Bildbearbeitung öffnen" "Open the view in the image editor";
     Play View StepPlay "" true "Aufbau abspielen" "Play Construction" "Zeigt, wie das Modell Schritt für Schritt entsteht" "Shows how the model is built step by step";
+    StepsWide View CadSteps "" true "Große Zeitleiste" "Large Timeline" "Schritte mit Nummer und Namen, eine Zeile je Bauteil" "Steps with number and name, one row per component";
+    StepsList View CadList "" true "Verlauf als Liste" "Timeline as List" "Alle Schritte untereinander am linken Rand" "All steps in a list on the left side";
+    Recalc View Update "" false "Alles neu berechnen" "Recalculate All" "Rechnet jeden Schritt neu und nennt den langsamsten" "Recalculates every step and names the slowest";
     Fit View CadFit "" true "Alles zeigen" "Show All" "Ansicht passend zoomen" "Zoom to fit";
     Home View CadHome "" true "Ausgangsansicht" "Home View" "Schräg von vorn auf alles" "At an angle from the front";
     Top View CadTop "" true "Von oben" "From Above" "Senkrecht nach unten schauen" "Look straight down";
@@ -363,7 +366,7 @@ impl CadCmd {
         icons::paint_color(p, r, self.icon(), self.group().tone(), fade);
     }
     /// Knopf mit farbigem Symbol und Namen darunter.
-    fn button(self, g: Group, ui: &mut Ui, r: Rect, name: &std::sync::Arc<Galley>, on: bool) -> Response {
+    fn button(self, g: Group, ui: &mut Ui, r: Rect, name: &std::sync::Arc<Galley>, on: bool, small: bool) -> Response {
         let k = tk();
         let x = ui.interact(r, Id::unique(("cad-tool", g, self)), Sense::click_and_drag());
         let able = ui.is_enabled();
@@ -374,8 +377,11 @@ impl CadCmd {
         if on {
             ui.painter().rect_stroke(r.shrink(1.0), k.rad(0.9), Stroke::new(1.0, k.accent), StrokeKind::Inside);
         }
-        let c = pos2(r.center().x, r.min.y + 15.0);
+        let c = if small { r.center() } else { pos2(r.center().x, r.min.y + 15.0) };
         self.paint(ui.painter(), Rect::from_center_size(c, Vec2::splat(24.0)), if able { 1.0 } else { 0.4 });
+        if small {
+            return x;
+        }
         ui.painter().galley_with_override_text_color(pos2(r.center().x, r.min.y + 29.0), name.clone(), if able { k.text } else { k.muted });
         x
     }
@@ -394,11 +400,12 @@ impl CadCmd {
     pub fn paper(self) -> bool {
         matches!(self.group(), Group::Sheet | Group::Note | Group::Sign)
     }
-    fn hover(self) -> impl FnOnce(&mut Ui) {
+    pub(super) fn hover(self) -> impl FnOnce(&mut Ui) {
         move |ui| {
             let k = self.key();
             ui.label(RichText::new(if k.is_empty() { self.name().into() } else { format!("{} ({k})", self.name()) }).strong());
             ui.label(RichText::new(self.tip()).size(11.5).color(tk().muted));
+            ui.label(RichText::new(t("Rechtsklick zeigt Optionen.", "Right-click for options.")).size(11.0).color(tk().accent2));
         }
     }
 }
@@ -471,6 +478,8 @@ impl App {
             CadCmd::Labels => d.labels,
             CadCmd::NoteText | CadCmd::NoteSize | CadCmd::NoteNumber => matches!(&d.mode, Mode::Mark(m) if super::mark::note_name(m.sort) == c.name()),
             CadCmd::Coats => self.cad.shelf.open,
+            CadCmd::StepsWide => self.set.steps_large,
+            CadCmd::StepsList => self.set.steps_list,
             CadCmd::Drawing => matches!(d.mode, Mode::Sheet(_)),
             CadCmd::SheetTable => match &d.mode {
                 Mode::Sheet(e) => d.design.model.sheets.iter().any(|s| s.id == e.id && s.table),
@@ -568,6 +577,7 @@ impl App {
             }
         }
         let groups: &[Group] = if aside { tabs()[tab].1 } else if paper { &[Group::Sheet, Group::Note, Group::Sign] } else if sketching { &[Group::Draw, Group::Change, Group::Rule] } else { tabs()[tab].1 };
+        let mut go = None;
         // Selbst gewählte Werkzeuge zuerst, dann die wichtigen; die übrigen folgen, solange Platz ist.
         let list: Vec<(Group, Vec<CadCmd>, Vec<(CadCmd, std::sync::Arc<Galley>, f32)>)> = groups
             .iter()
@@ -577,7 +587,7 @@ impl App {
                     let mut job = text::LayoutJob::simple(c.name().into(), FontId::proportional(10.5), Color32::PLACEHOLDER, 78.0);
                     (job.halign, job.wrap.max_rows) = (Align::Center, 2);
                     let g = ui.painter().layout_job(job);
-                    let w = (g.size().x + 8.0).max(50.0);
+                    let w = if self.set.ways.is_small(c) { 34.0 } else { (g.size().x + 8.0).max(50.0) };
                     (c, g, w)
                 });
                 (*g, all.clone(), show.collect())
@@ -587,6 +597,10 @@ impl App {
         let names: Vec<_> = list.iter().map(|g| ui.painter().layout_no_wrap(g.0.name().into(), FontId::proportional(11.0), Color32::PLACEHOLDER)).collect();
         let wide = |i: usize, n: usize| list[i].2[..n].iter().map(|c| c.2).sum::<f32>().max(names[i].size().x + 24.0) + 13.0;
         let window = groups.contains(&Group::View);
+        let liked = if aside || !(paper || sketching) { self.liked() } else { vec![] };
+        if !liked.is_empty() {
+            self.liked_group(ui, &liked, body.height(), &mut go);
+        }
         let room = ui.available_width() - 8.0 - if window { 150.0 } else { 0.0 };
         let mut count = vec![0; list.len()];
         let own: Vec<bool> = list.iter().map(|g| self.ribbon_own(g.0)).collect();
@@ -609,7 +623,6 @@ impl App {
                 }
             }
         }
-        let mut go = None;
         let mut spots = ribbon::Spots::default();
         let foot = 20.0;
         for (i, (g, all, show)) in list.iter().enumerate() {
@@ -625,16 +638,16 @@ impl App {
                 x += w;
                 edges.push(x);
                 let on = self.cad_marked(*c) == Some(true);
-                let b = c.button(*g, ui, r, name, on);
+                let b = c.button(*g, ui, r, name, on, self.set.ways.is_small(*c));
                 if b.drag_started() {
                     self.cad.lift = Some(ribbon::Lift { tool: *c, from: Some(*g) });
                 }
-                b.context_menu(|ui| self.ribbon_context(ui, *g, Some((*c, &quick))));
+                Popup::context_menu(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.ribbon_context(ui, *g, Some((*c, &quick))));
                 if b.on_hover_ui(c.hover()).clicked() {
                     go = Some(*c);
                 }
             }
-            spots.rows.push(ribbon::Row { group: *g, rect: Rect::from_min_max(area.min, pos2(area.max.x, area.max.y - foot)), edges, quick });
+            spots.rows.push(ribbon::Row { group: *g, rect: Rect::from_min_max(area.min, pos2(area.max.x, area.max.y - foot)), edges, quick: quick.clone() });
             let r = Rect::from_min_max(pos2(area.min.x, area.max.y - foot), pos2(area.max.x - 13.0, area.max.y - 2.0));
             let b = ui.interact(r, Id::unique(("cad-group", g.name())), Sense::click());
             b.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} …", g.name())));
@@ -649,7 +662,16 @@ impl App {
                 ui.painter().vline(area.max.x - 6.5, (area.min.y + 8.0)..=(area.max.y - 6.0), Stroke::new(1.0, k.border));
             }
             let w = menu_width(ui, all);
-            let open = Popup::menu(&b).width(w).show(|ui| {
+            let more = self.cad.options.filter(|o| all.contains(o));
+            let open = Popup::menu(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                // Ein Rechtsklick auf eine Zeile zeigt an derselben Stelle die Optionen des Werkzeugs.
+                if let Some(c) = more {
+                    if super::menu::back(ui, c) {
+                        self.cad.options = None;
+                    }
+                    self.ribbon_context(ui, *g, Some((c, &quick)));
+                    return (vec![], Rect::NOTHING);
+                }
                 ui.set_width(w);
                 let mut lines = vec![];
                 let area = ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
@@ -658,6 +680,9 @@ impl App {
                         if r.drag_started() {
                             self.cad.lift = Some(ribbon::Lift { tool: *c, from: None });
                         }
+                        if r.secondary_clicked() {
+                            self.cad.options = Some(*c);
+                        }
                         lines.push(r.rect);
                     }
                 });
@@ -665,11 +690,15 @@ impl App {
                     ui.separator();
                     if ui.add(Button::new(t("Reihenfolge zurücksetzen", "Reset Order")).wrap_mode(TextWrapMode::Extend)).clicked() {
                         self.ribbon_reset_menu(*g);
+                        ui.close();
                     }
                 }
                 (lines, area.inner_rect)
             });
-            if let Some(o) = open {
+            if open.is_none() && more.is_some() {
+                self.cad.options = None;
+            }
+            if let Some(o) = open.filter(|_| more.is_none()) {
                 let (lines, view) = o.inner;
                 spots.menu = Some(ribbon::Menu { group: *g, rect: o.response.rect, view, lines, all: all.clone() });
             }
@@ -756,7 +785,7 @@ impl App {
         c.paint(ui.painter(), Rect::from_center_size(r.left_center() + vec2(15.0, 0.0), Vec2::splat(18.0)), 1.0);
         ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, c.name(), FontId::proportional(12.5), k.text);
         ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, c.key(), FontId::proportional(11.5), k.muted);
-        let s = s.on_hover_text(c.tip());
+        let s = s.on_hover_ui(c.hover());
         if s.clicked() {
             *go = Some(c);
             ui.close();

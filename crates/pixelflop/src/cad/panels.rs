@@ -47,7 +47,7 @@ pub fn commit(ui: &mut Ui, id: Id, cur: &str, width: f32, name: &str, bad: bool)
     (leave && !esc && s != cur).then_some(s)
 }
 
-fn kind_cmd(k: &Kind) -> CadCmd {
+pub fn kind_cmd(k: &Kind) -> CadCmd {
     match k {
         Kind::Sketch { .. } => CadCmd::Sketch,
         Kind::Extrude { .. } => CadCmd::Extrude,
@@ -185,12 +185,11 @@ pub enum Act {
     Seen(Pick),
     Rename(Pick),
     Named(Pick, String),
-    Off(u32),
     To(usize),
     Del(u32),
     Cmd(CadCmd),
     Drop(Pick),
-    Order(u32, usize),
+    Course(super::timeline::Do),
     /// Vor einem Menü die Zeile wählen, für die es gilt.
     Aim(Pick),
     Menu(Option<Pick>, menu::Job),
@@ -249,6 +248,7 @@ impl App {
         match a {
             Act::Pick(p, add) => return self.cad_choose(p, add),
             Act::Cmd(c) => return self.cad_run(c),
+            Act::Course(a) => return self.course(a),
             Act::Menu(p, j) => {
                 if let Some(d) = self.mm().filter(|d| matches!(d.mode, Mode::Idle)) {
                     if p.is_some() {
@@ -338,14 +338,6 @@ impl App {
                 });
                 d.touch();
             }
-            Act::Off(i) => {
-                d.design.edit(t("Schritt ein- oder ausschalten", "Turn step on or off"), |m| {
-                    if let Some(s) = m.step_mut(i) {
-                        s.off = !s.off;
-                    }
-                });
-                d.touch();
-            }
             Act::To(n) => {
                 d.design.edit(t("Zeitmarke", "Time marker"), |m| m.upto = (n < m.steps.len()).then_some(n));
                 d.touch();
@@ -355,18 +347,11 @@ impl App {
                 d.sel = vec![(p, [0.0; 3])];
                 self.asm_delete();
             }
-            Act::Order(i, to) => {
-                let ok = d.design.reorder(t("Schritt verschoben", "Step moved"), i, to);
-                d.touch();
-                if !ok {
-                    self.toast(t("Der Schritt braucht einen anderen und kann nicht davor liegen.", "The step needs another one and cannot come before it."));
-                }
-            }
             Act::Aim(p) => {
                 d.aim(Some(menu::plain(&p)));
                 d.rev += 1;
             }
-            Act::Pick(..) | Act::Cmd(_) | Act::Menu(..) => {}
+            Act::Pick(..) | Act::Cmd(_) | Act::Course(_) | Act::Menu(..) => {}
         }
     }
 
@@ -377,6 +362,7 @@ impl App {
         let simple = self.set.simple;
         let mut acts = vec![];
         let mut rename = self.cad.rename.take();
+        let find = self.cad.find.take();
         let mut search = std::mem::take(&mut self.cad.search);
         let Some(d) = self.m() else { return };
         ui.horizontal(|ui| {
@@ -442,6 +428,9 @@ impl App {
                 }
                 if open || !q.is_empty() {
                     for row in rows {
+                        if find.as_ref() == Some(&row.pick) {
+                            ui.scroll_to_rect(Rect::from_min_size(ui.cursor().min, vec2(10.0, 25.0)), Some(Align::Center));
+                        }
                         self.browser_row(ui, d, row, &mut rename, &mut acts);
                     }
                 }
@@ -507,124 +496,12 @@ impl App {
         if x.secondary_clicked() && matches!(d.mode, Mode::Idle) {
             acts.push(Act::Aim(row.pick.clone()));
         }
-        let clip = self.cad.clip.is_some();
+        let clip = self.clip_full();
         Popup::context_menu(&x).show(|ui| {
             let mut jobs = vec![];
             menu::show(ui, &menu::list(d, Some(&row.pick), clip), self.set.simple, &mut jobs);
             acts.extend(jobs.into_iter().map(|j| Act::Menu(Some(row.pick.clone()), j)));
         });
-    }
-
-    // ---- Zeitleiste ----
-
-    pub fn cad_timeline(&mut self, ui: &mut Ui) {
-        let k = tk();
-        let (seek, simple) = (self.cad.seek.take(), self.set.simple);
-        let Some(d) = self.m() else { return };
-        let mut acts = vec![];
-        let n = d.design.model.steps.len();
-        let upto = d.marker();
-        let playing = d.play.is_some();
-        let idle = matches!(d.mode, Mode::Idle);
-        ui.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_enabled_ui(idle && n > 0, |ui| {
-                for (i, name, to) in [
-                    (Icon::StepFirst, t("An den Anfang", "To the start"), 0),
-                    (Icon::StepBack, t("Einen Schritt zurück", "One step back"), upto.saturating_sub(1)),
-                    (Icon::StepNext, t("Einen Schritt vor", "One step forward"), (upto + 1).min(n)),
-                    (Icon::StepLast, t("Ans Ende", "To the end"), n),
-                ] {
-                    if i == Icon::StepNext && play_button(ui, playing) {
-                        acts.push(Act::Cmd(CadCmd::Play));
-                    }
-                    if icon_button(ui, i, 24.0, false, name).clicked() && (to != upto || playing) {
-                        acts.push(Act::To(to));
-                    }
-                }
-            });
-            crate::widgets::vline(ui);
-            if n == 0 {
-                hint(ui, t("Hier erscheint jeder Arbeitsschritt. Doppelklick öffnet ihn wieder.", "Every step appears here. Double-click opens it again."));
-            }
-            ScrollArea::horizontal().auto_shrink(false).stick_to_right(true).show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    let mut spots: Vec<Rect> = vec![];
-                    let mut drag = None;
-                    for (i, s) in d.design.model.steps.iter().enumerate() {
-                        if i == upto {
-                            marker(ui);
-                        }
-                        let (r, x) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click_and_drag());
-                        spots.push(r);
-                        let name = d.step_name(s);
-                        let p = step_pick(s.id, &s.kind);
-                        let open = matches!(&d.mode, Mode::Form(f) if f.id == s.id) || matches!(&d.mode, Mode::Sketch(e) if e.id == Some(s.id));
-                        let on = open || d.sel.iter().any(|x| x.0 == p || x.0 == Pick::Step(s.id));
-                        let err = d.design.error(s.id);
-                        x.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &name));
-                        let late = i >= upto || s.off;
-                        let line = if err.is_some() { k.danger } else if on { k.accent } else if x.hovered() { k.border2 } else { k.border };
-                        ui.painter().rect(r, k.rad(0.7), if on { k.soft } else { k.panel3 }, Stroke::new(if err.is_some() { 1.6 } else { 1.0 }, line), StrokeKind::Inside);
-                        kind_cmd(&s.kind).paint(ui.painter(), r.shrink(5.5), if late { 0.35 } else { 1.0 });
-                        if s.off {
-                            ui.painter().line_segment([r.left_bottom() + vec2(6.0, -6.0), r.right_top() + vec2(-6.0, 6.0)], Stroke::new(1.4, k.muted));
-                        }
-                        if x.dragged() && idle {
-                            drag = Some(i);
-                        }
-                        if x.drag_stopped() && idle {
-                            if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
-                                acts.push(Act::Order(s.id, usize::MAX - at.x.max(0.0) as usize));
-                            }
-                        }
-                        if x.double_clicked() {
-                            acts.push(Act::Open(Pick::Step(s.id)));
-                        } else if x.clicked() {
-                            acts.push(Act::Pick(p.clone(), ui.input(|i| i.modifiers.command || i.modifiers.shift)));
-                        }
-                        let x = x.on_hover_ui(|ui| {
-                            ui.label(RichText::new(&name).strong());
-                            if name != form::kind_name(&s.kind) {
-                                ui.label(RichText::new(form::kind_name(&s.kind)).size(11.5).color(k.muted));
-                            }
-                            if let Some(e) = err {
-                                ui.label(RichText::new(msg(e.message(de()))).size(11.5).color(k.danger));
-                            }
-                        });
-                        if seek == Some(s.id) {
-                            x.scroll_to_me(Some(Align::Center));
-                        }
-                        Popup::context_menu(&x).show(|ui| {
-                            let mut jobs = vec![];
-                            menu::show(ui, &menu::step(d, i), simple, &mut jobs);
-                            acts.extend(jobs.into_iter().map(|j| Act::Menu(None, j)));
-                        });
-                    }
-                    if upto == n && n > 0 {
-                        marker(ui);
-                    }
-                    // Einfügestelle beim Verschieben
-                    let slot = |x: f32, from: usize| spots.iter().enumerate().filter(|(i, r)| *i != from && r.center().x < x).count();
-                    if let (Some(i), Some(p)) = (drag, ui.input(|i| i.pointer.latest_pos())) {
-                        let to = slot(p.x, i);
-                        let r = spots[to];
-                        let x = if to > i { r.max.x + 1.5 } else { r.min.x - 1.5 };
-                        ui.painter().vline(x, r.y_range(), Stroke::new(2.5, k.accent));
-                    }
-                    for a in &mut acts {
-                        if let Act::Order(id, to) = a {
-                            let from = d.design.model.steps.iter().position(|s| s.id == *id).unwrap_or(0);
-                            *to = slot((usize::MAX - *to) as f32, from);
-                        }
-                    }
-                    acts.retain(|a| !matches!(a, Act::Order(id, to) if d.design.model.steps.get(*to).is_some_and(|s| s.id == *id)));
-                });
-            });
-        });
-        acts.into_iter().for_each(|a| self.cad_do(a));
     }
 
     // ---- Rechte Seite ----
@@ -732,6 +609,9 @@ impl App {
         let st = d.here();
         let bodies: Vec<BodyId> = d.sel.iter().filter_map(|s| if let Pick::Body(b) = s.0 { Some(b) } else { None }).collect();
         let other: Vec<Pick> = d.sel.iter().map(|s| s.0.clone()).filter(|p| matches!(p, Pick::Face(..) | Pick::Edge(..))).collect();
+        if let (true, [id]) = (bodies.is_empty() && other.is_empty(), &d.picked_steps()[..]) {
+            return self.step_props(ui, *id);
+        }
         if bodies.is_empty() && other.is_empty() {
             // Überblick über das ganze Modell
             section(ui, t("Modell", "Model"));
@@ -973,12 +853,7 @@ impl App {
         }
         if !self.ui.panels_hidden && !matches!(self.m().map(|d| &d.mode), Some(Mode::Sheet(_))) {
             let sketching = matches!(self.m().map(|d| &d.mode), Some(Mode::Sketch(_)));
-            Panel::bottom("cad-time").resizable(false).show_separator_line(k.lines).exact_size((44.0 * k.density + k.gap).round()).frame(area_frame(k.panel, Margin { left: g, right: g, top: 0, bottom: g })).show(ui, |ui| {
-                if busy || sketching {
-                    ui.disable();
-                }
-                self.cad_timeline(ui);
-            });
+            self.course_panel(ui, busy || sketching);
         }
         CentralPanel::default().frame(Frame::new().outer_margin(Margin::same(g))).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -992,6 +867,7 @@ impl App {
     /// Schwebende Boxen über der Ansicht: links der Browser, rechts unter dem Würfel Eigenschaften und Parameter.
     fn cad_cards(&mut self, ui: &mut Ui, r: Rect, busy: bool) {
         self.cad.cards.clear();
+        self.cad.listed = false;
         if self.ui.panels_hidden {
             return;
         }
@@ -1013,8 +889,17 @@ impl App {
         let task = matches!(d.mode, Mode::Form(_) | Mode::Place | Mode::Sketch(_) | Mode::Join(_));
         let low = r.max.y - GAP;
         let shelf = (self.cad.shelf.open || self.cad.shelf.rooms) && !task;
-        let under = if shelf { r.min.y + (r.height() * 0.42).max(120.0) } else { low };
-        let end = self.card(ui, r, Side::Left, r.min.y + GAP, under, t("Browser", "Browser"), busy || sketching, |a, ui| a.cad_browser(ui));
+        let list = self.set.steps_list;
+        let part = |v: f32| r.min.y + (r.height() * v).max(120.0);
+        let under = match (list, shelf) {
+            (true, true) => part(0.3),
+            (true, false) | (false, true) => part(0.42),
+            _ => low,
+        };
+        let mut end = self.card(ui, r, Side::Left, r.min.y + GAP, under, t("Browser", "Browser"), busy || sketching, |a, ui| a.cad_browser(ui));
+        if list {
+            end = self.card(ui, r, Side::Left, end + GAP, if shelf { part(0.62) } else { low }, t("Verlauf", "Timeline"), busy || sketching, |a, ui| a.course_list(ui));
+        }
         if shelf {
             let rooms = self.cad.shelf.rooms;
             self.card(ui, r, Side::Left, end + GAP, low, if rooms { t("Gebäude", "Building") } else { t("Oberflächen", "Surfaces") }, busy, |a, ui| inset(ui, |ui| if rooms { a.building_ui(ui) } else { a.coats_ui(ui) }));
@@ -1025,7 +910,7 @@ impl App {
         let top = r.min.y + 128.0;
         let params = self.cad_shows(CadCmd::Params);
         // Die Kopfzeile der Parameter bleibt immer erreichbar, auch während eine Skizze oder ein Schritt offen ist.
-        let rest = low - if params { 46.0 } else { 0.0 };
+        let rest = low - if params { 51.0 } else { 0.0 };
         let end = if task {
             self.card(ui, r, Side::Right, top, rest, "", busy, |a, ui| inset(ui, |ui| a.cad_task(ui)))
         } else {
@@ -1227,7 +1112,7 @@ impl App {
     }
 }
 
-fn eye(ui: &Ui, r: Rect, on: bool, id: Id) -> bool {
+pub fn eye(ui: &Ui, r: Rect, on: bool, id: Id) -> bool {
     let k = tk();
     let x = ui.interact(r, id.with("eye"), Sense::click());
     let name = if on { t("Ausblenden", "Hide") } else { t("Einblenden", "Show") };
@@ -1301,10 +1186,4 @@ pub fn play_button(ui: &mut Ui, playing: bool) -> bool {
         ui.painter().add(Shape::convex_polygon([vec2(-3.8, -6.0), vec2(6.2, 0.0), vec2(-3.8, 6.0)].map(|v| c + v).to_vec(), ink, Stroke::NONE));
     }
     x.on_hover_text(name).clicked()
-}
-fn marker(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(7.0, 34.0), Sense::hover());
-    let k = tk();
-    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(2.0, k.accent));
-    ui.painter().circle_filled(r.center_top() + vec2(0.0, 2.0), 3.0, k.accent);
 }

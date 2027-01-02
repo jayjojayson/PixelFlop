@@ -3,6 +3,35 @@
 Alle nennenswerten Änderungen an PixelFlop stehen hier, die neueste Version zuerst.
 Der Aufbau folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Nummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.3.9] – 2027-01-02
+
+### Neu
+- **Zeitleiste im 3D-Bereich ganz neu bedienen:**
+  - Die Zeitmarke lässt sich mit der Maus ziehen. Neue Schritte kommen an ihrer Stelle hinzu.
+  - Mit Umschalt oder Befehlstaste mehrere Schritte wählen und gemeinsam verschieben, aussetzen, kopieren, kennzeichnen oder löschen.
+  - Schritte in Ordner legen, die sich benennen, zuklappen und als Ganzes verschieben lassen.
+  - Große Ansicht mit Nummern und Namen, einer Zeile je Bauteil und den Gelenken darunter.
+  - Der Verlauf auch als Liste links unter dem Browser.
+  - Ein gewählter Schritt leuchtet im Modell auf. Rechts stehen Name, Kennfarbe, Maße, Rechenzeit, worauf er aufbaut und was ihn braucht.
+  - Mehr im Rechtsklick-Menü: Maße ändern, Verrundung in Fase umwandeln und umgekehrt, im Browser zeigen, Kopieren und Einfügen auch in ein anderes Modell.
+  - „Alles neu berechnen“ nennt den Schritt, der am längsten braucht.
+- **Rechtsklick auf die 3D-Werkzeuge,** in der Leiste und im Menü der Gruppe:
+  - Startwert festlegen, etwa Radius, Tiefe oder Wandstärke, auch als Parameter oder Rechnung.
+  - Vorgeben, ob ein neuer Körper eigenständig bleibt, sich verbindet oder ausschneidet.
+  - Verwandte Werkzeuge direkt starten.
+  - In die Leiste legen oder herausnehmen, nur als kleines Symbol zeigen, als Favorit anheften und die Taste ändern.
+- **Eigene Tasten für 3D-Werkzeuge** auch in den Einstellungen unter „Tastenkürzel“.
+- **Rechtsklick in der 3D-Ansicht, während ein Werkzeug läuft:** Fertig, Abbrechen, Auswahl leeren, Kantenzug und Gleiche wählen.
+- **Rechtsklick auf eine Fläche** führt zu dem Schritt, aus dem sie stammt, und zu seiner Skizze. Im leeren Raum kommen Favoriten, Rückgängig und der Tausch von Sichtbarem und Ausgeblendetem hinzu.
+- **Hilfe:** Anleitungen zur Zeitleiste und zum Einrichten der 3D-Werkzeuge.
+- **MCP:** neues Werkzeug `arrange_steps`, das mehrere Schritte verschiebt, gruppiert, kennzeichnet, aussetzt, kopiert oder löscht. `describe_model` nennt Ordner, Kennfarbe und mit Einzelheiten die Grundlagen jedes Schritts.
+
+### Geändert
+- **Sicherer löschen und verschieben:** Brauchen spätere Schritte, was gelöscht werden soll, fragt PixelFlop nach und nennt sie. Ein Schritt lässt sich nicht mehr an eine Stelle ziehen, an der danach etwas scheitern würde.
+
+### Behoben
+- Das MCP-Werkzeug `set_building` hatte eine ungültige Beschreibung und wurde deshalb von manchen KI-Apps ausgelassen.
+
 ## [0.3.8] – 2027-01-02
 
 ### Neu

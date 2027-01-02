@@ -8,6 +8,7 @@ use crate::files::file_name;
 use crate::lang::{de, msg, t};
 use crate::mcp::{Out, read};
 use crate::remote::Res;
+use pixelflop_cad::course::Stuck;
 use pixelflop_cad::asm::{Follow, Spot, Way};
 use pixelflop_cad::expr::{Num, Param, Vars, valid_name};
 use pixelflop_cad::extra::Variant;
@@ -32,8 +33,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const NAMES: [&str; 38] = [
-    "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "set_parameter", "set_body", "set_building", "check_model", "to_relief", "undo_model", "save_model", "close_model",
+pub const NAMES: [&str; 39] = [
+    "new_model", "open_model", "list_models", "describe_model", "view_model", "add_sketch", "add_feature", "edit_step", "arrange_steps", "set_parameter", "set_body", "set_building", "check_model", "to_relief", "undo_model", "save_model", "close_model",
     "set_component", "add_joint", "set_joint", "sweep_joint", "bolt_holes", "parts_list", "set_variant", "render_model", "line_drawing", "add_label", "save_animation", "add_drawing", "describe_drawing", "view_drawing", "edit_drawing",
     "cut_list", "flat_pattern", "nest_parts", "mill_part", "slice_model", "laser_cut", "analyze_part",
 ];
@@ -157,6 +158,11 @@ struct Args {
     text: Option<String>,
     offset: Option<V3>,
     label: Option<u32>,
+    step_numbers: Vec<u32>,
+    after: Option<u32>,
+    group: Option<String>,
+    copy: bool,
+    dependents: bool,
     add_storey: bool,
     copy_walls: Option<bool>,
     slab: Option<Num>,
@@ -739,6 +745,7 @@ pub fn run(app: &mut App, name: &str, v: Value) -> Res<Out> {
                 rename(d, a.step, a.name);
             }
         }
+        "arrange_steps" => arrange(d, &a)?,
         "set_parameter" => {
             let n = a.name.unwrap_or_default();
             if a.delete {
@@ -1317,6 +1324,62 @@ pub fn encode(d: &super::CadDoc, ext: &str, only: &[BodyId], drawing: Option<u32
     cad_io::write(&d.parts(only), ext).map_err(say)
 }
 
+/// Mehrere Schritte der Zeitleiste auf einmal ordnen, kennzeichnen, aussetzen, kopieren oder löschen.
+fn arrange(d: &mut super::CadDoc, a: &Args) -> Res<()> {
+    let ids = &a.step_numbers;
+    let g = &mut d.design;
+    if ids.is_empty() {
+        return Err("step_numbers is empty. See describe_model.".into());
+    }
+    if let Some(i) = ids.iter().chain(a.after.iter().filter(|i| **i != 0)).find(|i| g.model.step(**i).is_none()) {
+        return Err(format!("There is no step {i}. See describe_model."));
+    }
+    if a.delete {
+        let more = g.doomed(ids);
+        if !more.is_empty() && !a.dependents {
+            return Err(format!("Steps {more:?} fail without these. Set dependents to delete them too."));
+        }
+        let all = [ids.as_slice(), &more].concat();
+        g.edit(t("Schritt löschen", "Delete Step"), |m| m.take_out(&all));
+        return Ok(());
+    }
+    let say = |s: Stuck| match s {
+        Stuck::Needs(a, b) => format!("Step {a} needs step {b} before it. Nothing was moved."),
+        Stuck::Fails(a) => format!("Step {a} would fail in this order. Nothing was moved."),
+    };
+    let label = t("Schritte ordnen", "Arrange Steps");
+    if a.copy {
+        let b = g.pick_up(ids);
+        g.put_down(t("Einfügen", "Paste"), &b, true);
+        return Ok(());
+    }
+    if let Some(s) = a.after {
+        let to = g.model.steps.iter().position(|x| x.id == s).map_or(0, |i| i + 1);
+        g.shift(label, ids, to, None).map_err(say)?;
+    }
+    match a.group.as_deref().map(str::trim) {
+        None => {}
+        Some("") => g.edit(label, |m| {
+            m.steps.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.group = None);
+            m.tidy();
+        }),
+        Some(n) => match g.model.groups.iter().find(|x| x.name == n).map(|x| x.id) {
+            Some(id) => {
+                let to = g.model.steps.iter().rposition(|s| s.group == Some(id)).map_or(0, |i| i + 1);
+                g.shift(label, ids, to, Some(Some(id))).map_err(say)?;
+            }
+            None => _ = g.bundle(label, ids, n),
+        },
+    }
+    if let Some(c) = a.color.as_deref() {
+        let c = if c.trim().is_empty() { None } else { Some(crate::mcp::color(c)?).map(|c| [c[0], c[1], c[2]]) };
+        g.edit(t("Kennfarbe", "Color Label"), |m| m.steps.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.tag = c));
+    }
+    if let Some(off) = a.suppress {
+        g.edit(t("Schritt unterdrücken", "Suppress Step"), |m| m.steps.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.off = off));
+    }
+    Ok(())
+}
 fn rename(d: &mut super::CadDoc, id: u32, name: Option<String>) {
     if let (Some(n), Some(s)) = (name, d.design.model.step_mut(id)) {
         s.name = n;
@@ -1354,6 +1417,15 @@ pub fn describe(app: &App, details: bool) -> Res<Value> {
             let mut v = json!({"step": s.id, "name": d.step_name(s)});
             if s.off {
                 v["suppressed"] = true.into();
+            }
+            if let Some(n) = s.group.and_then(|i| g.model.group(i)).map(|x| d.group_name(x)) {
+                v["group"] = n.into();
+            }
+            if let Some([r, g, b]) = s.tag {
+                v["color"] = format!("#{r:02x}{g:02x}{b:02x}").into();
+            }
+            if let (true, n) = (details, g.needs(s.id)) {
+                v["needs"] = json!(n);
             }
             if let Some(e) = g.error(s.id) {
                 v["error"] = say(e.clone()).into();

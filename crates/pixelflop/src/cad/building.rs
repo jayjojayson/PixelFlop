@@ -271,7 +271,7 @@ fn sample(p: Piece) -> Option<ColorImage> {
     const SIDE: usize = 128;
     let parts = p.build(p.size(), &Base::XY, 1).ok()?;
     let mut b = Bounds::default();
-    let m = Model { steps: vec![Step { id: 1, name: String::new(), off: false, hidden: false, kind: Kind::Furnish { piece: p, on: PlaneRef::Xy, at: [0.0; 3].map(Num::from), turn: 0.0.into(), size: p.size().map(Num::from) } }], ..Default::default() };
+    let m = Model { steps: vec![Step { id: 1, name: String::new(), off: false, hidden: false, group: None, tag: None, kind: Kind::Furnish { piece: p, on: PlaneRef::Xy, at: [0.0; 3].map(Num::from), turn: 0.0.into(), size: p.size().map(Num::from) } }], ..Default::default() };
     let parts: Vec<Part> = parts
         .into_iter()
         .map(|(k, s)| {

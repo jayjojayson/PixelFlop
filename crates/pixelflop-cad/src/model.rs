@@ -16,6 +16,7 @@ use crate::route;
 use crate::offset::{Shift, pull, shell, shift_faces};
 use crate::roof;
 use crate::parts::{self, Item, PinKind, Stock};
+pub use crate::ties::uses;
 use crate::refs::{AxisRef, BodyId, EdgeRef, FaceRef, PlaneRef, PointRef};
 use crate::region::{RegionRef, merge};
 use crate::sketch::{Curve, Id, Shape, Sketch};
@@ -1173,6 +1174,11 @@ pub struct Step {
     /// Skizzen und Ebenen lassen sich ausblenden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Ordner in der Zeitleiste und Kennfarbe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<[u8; 3]>,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -1329,10 +1335,13 @@ pub struct Model {
     /// Fräsen und Berechnen.
     #[serde(default, skip_serializing_if = "plain")]
     pub works: crate::works::Works,
+    /// Ordner der Zeitleiste.
+    #[serde(default, skip_serializing_if = "plain")]
+    pub groups: Vec<crate::course::Group>,
     #[serde(skip)]
     pub blobs: BTreeMap<u32, Blob>,
 }
-fn plain<T: Default + PartialEq>(v: &T) -> bool {
+pub(crate) fn plain<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 impl Model {
@@ -1364,7 +1373,9 @@ impl Model {
     pub fn push(&mut self, kind: Kind) -> u32 {
         let id = self.id();
         let at = self.upto.unwrap_or(self.steps.len()).min(self.steps.len());
-        self.steps.insert(at, Step { id, name: String::new(), off: false, hidden: false, kind });
+        // Mitten in einem Ordner gehört der neue Schritt dazu.
+        let group = at.checked_sub(1).and_then(|i| self.steps[i].group).filter(|g| self.steps.get(at).is_some_and(|s| s.group == Some(*g)));
+        self.steps.insert(at, Step { id, name: String::new(), off: false, hidden: false, group, tag: None, kind });
         if let Some(u) = &mut self.upto {
             *u = at + 1;
         }
@@ -3358,6 +3369,8 @@ pub struct Design {
     redo: Vec<(String, Model)>,
     /// Gehört der letzte Schritt im Verlauf zu einer Folge kleiner Änderungen?
     tweak: bool,
+    /// Rechenzeit je Schritt in Millisekunden.
+    pub spent: Vec<f32>,
 }
 impl Design {
     pub fn new(model: Model) -> Self {
@@ -3378,16 +3391,20 @@ impl Design {
         self.param_errors = bad;
         self.states.truncate(keep.min(end));
         self.errors.truncate(self.states.len());
+        self.spent.truncate(self.states.len());
         for i in self.states.len()..end {
             let old = self.states.last().cloned().unwrap_or_default();
             let step = &self.model.steps[i];
             if step.off {
                 self.states.push(old);
                 self.errors.push(None);
+                self.spent.push(0.0);
                 continue;
             }
             let mut st = (*old).clone();
+            let start = std::time::Instant::now();
             let r = run(&mut st, step, &self.model, &self.vars);
+            self.spent.push(start.elapsed().as_secs_f32() * 1000.0);
             // Eine Skizze mit Widerspruch bleibt sichtbar, andere Schritte wirken ganz oder gar nicht.
             let state = if r.is_ok() || matches!(step.kind, Kind::Sketch { .. }) { Arc::new(st) } else { old };
             self.states.push(state);
@@ -3449,6 +3466,7 @@ impl Design {
     }
     /// Merkt einen früheren Stand als rückgängig machbar, falls sich etwas geändert hat.
     pub fn record(&mut self, label: &str, old: Model) {
+        self.model.tidy();
         if old != self.model {
             self.tweak = false;
             self.undo.push((label.into(), old));
@@ -3484,6 +3502,28 @@ impl Design {
         self.record(label, old);
         Ok(())
     }
+    /// Wie `replace`; mehrere Änderungen mit demselben Namen hintereinander zählen als eine.
+    pub fn adjust(&mut self, label: &str, id: u32, kind: Kind) -> Result<(), Error> {
+        let chain = self.tweak && self.redo.is_empty() && self.undo.last().is_some_and(|u| u.0 == label);
+        if self.model.step(id).is_some_and(|s| s.kind == kind) {
+            return Ok(());
+        }
+        self.replace(label, id, kind)?;
+        if chain {
+            self.undo.pop();
+        }
+        self.tweak = true;
+        Ok(())
+    }
+    /// Rechnet jeden Schritt neu, auch wenn sich nichts geändert hat.
+    pub fn refresh(&mut self) {
+        self.states.clear();
+        self.update();
+    }
+    /// Kopie zum Ausprobieren, ohne den Verlauf für Rückgängig.
+    pub fn probe(&self) -> Design {
+        Design { model: self.model.clone(), states: self.states.clone(), errors: self.errors.clone(), param_errors: self.param_errors.clone(), vars: self.vars.clone(), computed: self.computed.clone(), spent: self.spent.clone(), ..Design::default() }
+    }
     pub fn can_undo(&self) -> Option<&str> {
         self.undo.last().map(|u| u.0.as_str())
     }
@@ -3506,252 +3546,18 @@ impl Design {
     pub fn changes(&self) -> usize {
         self.undo.len()
     }
+    /// Merkt sich, wie weit der Verlauf reicht, um eine Folge danach mit `forget` zu einer Änderung zu machen.
+    pub(crate) fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+    pub(crate) fn forget(&mut self, depth: usize) {
+        self.undo.truncate(depth);
+    }
     /// Schritte, die sich auf diesen beziehen.
     pub fn users(&self, id: u32) -> Vec<u32> {
         self.model.steps.iter().filter(|s| s.id != id && uses(&s.kind).contains(&id)).map(|s| s.id).collect()
     }
-    /// Verschiebt einen Schritt; nie vor einen, den er braucht.
-    pub fn reorder(&mut self, label: &str, id: u32, to: usize) -> bool {
-        let Some(from) = self.model.steps.iter().position(|s| s.id == id) else { return false };
-        let to = to.min(self.model.steps.len() - 1);
-        let needs = uses(&self.model.steps[from].kind);
-        let bad = self.model.steps[to.min(from)..=to.max(from)].iter().any(|s| s.id != id && if to < from { needs.contains(&s.id) } else { uses(&s.kind).contains(&id) });
-        if bad || from == to {
-            return false;
-        }
-        self.edit(label, |m| {
-            let s = m.steps.remove(from);
-            m.steps.insert(to, s);
-        });
-        true
-    }
 }
-/// Schritte, auf die sich eine Angabe direkt bezieht.
-pub fn uses(k: &Kind) -> Vec<u32> {
-    let mut v = vec![];
-    fn plane(p: &PlaneRef, v: &mut Vec<u32>) {
-        match p {
-            PlaneRef::Made(i) => v.push(*i),
-            PlaneRef::Face(f) => v.push(f.body.0),
-            _ => {}
-        }
-    }
-    fn axis(a: &AxisRef, v: &mut Vec<u32>) {
-        match a {
-            AxisRef::Made(i) | AxisRef::Line(i, _) => v.push(*i),
-            AxisRef::Face(f) => v.push(f.body.0),
-            AxisRef::Edge(f) => v.push(f.body.0),
-            AxisRef::Points(p, q) => [p, q].into_iter().for_each(|p| point(p, v)),
-            AxisRef::Planes(p, q) => [p, q].into_iter().for_each(|p| plane(p, v)),
-            _ => {}
-        }
-    }
-    fn point(p: &PointRef, v: &mut Vec<u32>) {
-        match p {
-            PointRef::Made(i) | PointRef::Sketch(i, _) => v.push(*i),
-            PointRef::Corner { body, .. } => v.push(body.0),
-            PointRef::Edge(e) => v.push(e.body.0),
-            PointRef::Face(f) => v.push(f.body.0),
-            PointRef::Origin | PointRef::Free(_) => {}
-        }
-    }
-    let ids = |b: &[BodyId], v: &mut Vec<u32>| v.extend(b.iter().map(|b| b.0));
-    match k {
-        Kind::Sketch { sketch } => {
-            plane(&sketch.on, &mut v);
-            v.extend(sketch.curves.values().filter_map(|c| if let Shape::Fixed { link: Some(e), .. } = &c.shape { Some(e.body.0) } else { None }));
-        }
-        Kind::Extrude { sketch, extent, targets, .. } => {
-            v.push(*sketch);
-            if let Extent::ToFace(f) = extent {
-                v.push(f.body.0);
-            }
-            ids(targets, &mut v);
-        }
-        Kind::Revolve { sketch, axis: a, targets, .. } => {
-            v.push(*sketch);
-            axis(a, &mut v);
-            ids(targets, &mut v);
-        }
-        Kind::Sweep { sketch, path, targets, .. } => {
-            v.extend([*sketch, *path]);
-            ids(targets, &mut v);
-        }
-        Kind::Loft { sections, targets, .. } => {
-            v.extend(sections.iter().map(|s| s.0));
-            ids(targets, &mut v);
-        }
-        Kind::Primitive { on, targets, .. } | Kind::Coil { on, targets, .. } | Kind::Gear { on, targets, .. } | Kind::Pulley { on, targets, .. } | Kind::Splined { on, targets, .. } | Kind::Brick { on, targets, .. } => {
-            plane(on, &mut v);
-            ids(targets, &mut v);
-        }
-        Kind::Slab { walls, .. } | Kind::Roof { walls, .. } => ids(walls, &mut v),
-        Kind::Stairs { on, .. } | Kind::Furnish { on, .. } => plane(on, &mut v),
-        Kind::Hole { spots, targets, .. } | Kind::Part { spots, targets, .. } | Kind::Boss { spots, targets, .. } | Kind::Snap { spots, targets, .. } => {
-            if let Kind::Snap { into, .. } = k {
-                ids(into, &mut v);
-            }
-            match spots {
-                Spots::Sketch { sketch, .. } => v.push(*sketch),
-                Spots::On { plane: p, .. } => plane(p, &mut v),
-            }
-            ids(targets, &mut v);
-        }
-        Kind::Rib { sketch, targets, .. } => {
-            v.push(*sketch);
-            ids(targets, &mut v);
-        }
-        Kind::Thread { face, more, .. } => v.extend(std::iter::once(face).chain(more).map(|f| f.body.0)),
-        Kind::LayFlat { face, .. } => v.push(face.body.0),
-        Kind::Fillet { edges, .. } | Kind::Chamfer { edges, .. } | Kind::Dogbone { edges, .. } => v.extend(edges.iter().map(|e| e.body.0)),
-        Kind::Shell { body, open, .. } => {
-            v.push(body.0);
-            v.extend(open.iter().map(|f| f.body.0));
-        }
-        Kind::Draft { faces, plane: p, .. } => {
-            v.extend(faces.iter().map(|f| f.body.0));
-            plane(p, &mut v);
-        }
-        Kind::PushPull { faces, .. } | Kind::DeleteFace { faces } | Kind::Dome { faces, .. } | Kind::Lip { faces, .. } => v.extend(faces.iter().map(|f| f.body.0)),
-        Kind::SplitFace { faces, by, sketch } => {
-            v.extend(faces.iter().map(|f| f.body.0));
-            match sketch {
-                Some(s) => v.push(*s),
-                None => plane(by, &mut v),
-            }
-        }
-        Kind::ReplaceFace { faces, by } => {
-            v.extend(faces.iter().map(|f| f.body.0));
-            plane(by, &mut v);
-        }
-        Kind::Emboss { sketch, face, .. } => v.extend([*sketch, face.body.0]),
-        Kind::Corner { at, .. } => at.iter().for_each(|p| point(p, &mut v)),
-        Kind::Cells { bodies, .. } | Kind::Hull { bodies, .. } | Kind::Struts { bodies, .. } | Kind::MeshFix { bodies, .. } => ids(bodies, &mut v),
-        Kind::Fingers { a, b, .. } => ids(&[*a, *b], &mut v),
-        Kind::Tabs { face, into, .. } => v.extend([face.body.0, into.0]),
-        Kind::PatternPath { items, path: s, .. } | Kind::PatternPoints { items, sketch: s } => {
-            ids(&items.bodies, &mut v);
-            v.extend(&items.steps);
-            v.push(*s);
-        }
-        Kind::Grid { sketch, targets, .. } => {
-            v.push(*sketch);
-            ids(targets, &mut v);
-        }
-        Kind::Sheet { sketch, targets, .. } => {
-            v.push(*sketch);
-            ids(targets, &mut v);
-        }
-        Kind::Flange { edges, .. } | Kind::Weld { edges, .. } => v.extend(edges.iter().map(|e| e.body.0)),
-        Kind::Fold { face, line, .. } => {
-            v.push(face.body.0);
-            axis(line, &mut v);
-        }
-        Kind::Unfold { face, .. } => v.push(face.body.0),
-        Kind::Frame { sketch, edges, own, .. } => {
-            v.extend(sketch.iter().chain(own));
-            v.extend(edges.iter().map(|e| e.body.0));
-        }
-        Kind::Route { sketch, points, .. } => {
-            v.extend(sketch);
-            points.iter().for_each(|p| point(p, &mut v));
-        }
-        Kind::SkinPull { sketch, .. } => v.push(*sketch),
-        Kind::SkinTurn { sketch, axis: a, .. } => {
-            v.push(*sketch);
-            axis(a, &mut v);
-        }
-        Kind::SkinSweep { sketch, path, .. } => v.extend([*sketch, *path]),
-        Kind::SkinLoft { sections, .. } => v.extend(sections.iter().map(|s| s.0)),
-        Kind::SkinFill { sketch, edges, .. } => {
-            v.extend(sketch);
-            v.extend(edges.iter().map(|e| e.body.0));
-        }
-        Kind::SkinCopy { faces, .. } => v.extend(faces.iter().map(|f| f.body.0)),
-        Kind::Stitch { bodies, .. } => ids(bodies, &mut v),
-        Kind::Extend { edges, .. } => v.extend(edges.iter().map(|e| e.body.0)),
-        Kind::Thicken { bodies, targets, .. } => {
-            ids(bodies, &mut v);
-            ids(targets, &mut v);
-        }
-        Kind::Trim { bodies, by, tool, .. } => {
-            ids(bodies, &mut v);
-            match tool {
-                Some(t) => v.push(t.0),
-                None => plane(by, &mut v),
-            }
-        }
-        Kind::Cage { targets, .. } => ids(targets, &mut v),
-        Kind::Clay { body, .. } => v.push(body.0),
-        Kind::Point { def } => match def {
-            PointDef::At(_) => {}
-            PointDef::On(p) => point(p, &mut v),
-            PointDef::Meet(a, p) => {
-                axis(a, &mut v);
-                plane(p, &mut v);
-            }
-        },
-        Kind::Combine { target, tools, .. } => {
-            v.push(target.0);
-            ids(tools, &mut v);
-        }
-        Kind::Split { bodies, by, .. } => {
-            ids(bodies, &mut v);
-            plane(by, &mut v);
-        }
-        Kind::Move { bodies, axis: a, .. } | Kind::Warp { bodies, axis: a, .. } => {
-            ids(bodies, &mut v);
-            axis(a, &mut v);
-        }
-        Kind::Scale { bodies, .. } | Kind::Remove { bodies } => ids(bodies, &mut v),
-        Kind::Mirror { items, plane: p, .. } => {
-            ids(&items.bodies, &mut v);
-            v.extend(&items.steps);
-            plane(p, &mut v);
-        }
-        Kind::PatternRect { items, a, b, .. } => {
-            ids(&items.bodies, &mut v);
-            v.extend(&items.steps);
-            axis(a, &mut v);
-            if let Some(b) = b {
-                axis(&b.0, &mut v);
-            }
-        }
-        Kind::PatternCirc { items, axis: a, .. } => {
-            ids(&items.bodies, &mut v);
-            v.extend(&items.steps);
-            axis(a, &mut v);
-        }
-        Kind::Plane { def } => match def {
-            PlaneDef::Offset(p, _) => plane(p, &mut v),
-            PlaneDef::Angle(p, a, _) => {
-                plane(p, &mut v);
-                axis(a, &mut v);
-            }
-            PlaneDef::Middle(p, q) => {
-                plane(p, &mut v);
-                plane(q, &mut v);
-            }
-            PlaneDef::Points(..) => {}
-            PlaneDef::Through(a, b, c) => [a, b, c].into_iter().for_each(|p| point(p, &mut v)),
-            PlaneDef::Tangent(f, _) => v.push(f.body.0),
-            PlaneDef::Path { sketch, .. } => v.push(*sketch),
-        },
-        Kind::Axis { def } => axis(def, &mut v),
-        Kind::Relief { on, .. } | Kind::Canvas { on, .. } => plane(on, &mut v),
-        Kind::Mesh { .. } | Kind::Cloud { .. } | Kind::Link { .. } => {}
-        Kind::Wall { sketch, .. } => v.push(*sketch),
-        Kind::Opening { spots, .. } => match spots {
-            Spots::Sketch { sketch, .. } => v.push(*sketch),
-            Spots::On { plane: p, .. } => plane(p, &mut v),
-        },
-    }
-    v.retain(|i| *i != 0);
-    v.sort_unstable();
-    v.dedup();
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

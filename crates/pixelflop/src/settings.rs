@@ -76,6 +76,11 @@ pub struct Settings {
     pub color_tools: bool,
     /// Eigene Anordnung der Werkzeugleiste im 3D-Bereich nach Gruppe.
     pub ribbon: std::collections::BTreeMap<String, crate::cad::ribbon::Strip>,
+    /// Favoriten, kleine Symbole und Startwerte der 3D-Werkzeuge.
+    pub ways: crate::cad::ribbon::Ways,
+    /// Zeitleiste im 3D-Bereich groß und zusätzlich als Liste am Rand.
+    pub steps_large: bool,
+    pub steps_list: bool,
     pub fg: [u8; 4],
     pub bg: [u8; 4],
     /// Nur das Nötigste zeigen statt aller Werkzeuge und Befehle.
@@ -160,6 +165,9 @@ impl Default for Settings {
             toolbar: None,
             color_tools: true,
             ribbon: Default::default(),
+            ways: Default::default(),
+            steps_large: false,
+            steps_list: false,
             fg: [0, 0, 0, 255],
             bg: [255, 255, 255, 255],
             simple: false,

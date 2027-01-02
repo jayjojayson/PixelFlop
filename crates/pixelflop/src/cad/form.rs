@@ -97,7 +97,7 @@ impl Form {
 }
 
 /// Das Hauptmaß eines Schritts, der mehrere Stellen sammelt. Es steht auch neben der zuletzt gewählten Stelle.
-fn main_size(k: &mut Kind) -> Option<(&'static str, &mut Num, &'static str)> {
+pub(super) fn main_size(k: &mut Kind) -> Option<(&'static str, &mut Num, &'static str)> {
     let (off, width) = (t("Abstand", "Offset"), t("Breite", "Width"));
     Some(match k {
         Kind::Fillet { r, .. } => (t("Radius", "Radius"), r, "mm"),
@@ -261,7 +261,7 @@ pub fn op_of(k: &Kind) -> Option<&Op> {
         _ => None,
     }
 }
-fn op_mut(k: &mut Kind) -> Option<&mut Op> {
+pub(super) fn op_mut(k: &mut Kind) -> Option<&mut Op> {
     match k {
         Kind::Extrude { op, .. } | Kind::Revolve { op, .. } | Kind::Sweep { op, .. } | Kind::Loft { op, .. } | Kind::Primitive { op, .. } | Kind::Coil { op, .. } | Kind::Gear { op, .. } | Kind::Pulley { op, .. } | Kind::Sheet { op, .. } | Kind::Splined { op, .. } | Kind::Brick { op, .. } | Kind::Thicken { op, .. } | Kind::Cage { op, .. } => Some(op),
         _ => None,
@@ -1030,6 +1030,8 @@ impl App {
         d.film_close();
         let st = d.design.state();
         let Some(mut kind) = fresh(c, &st) else { return };
+        let fixed = self.start_with(c, &mut kind, !st.bodies.is_empty());
+        let Some(d) = self.mm() else { return };
         d.seat_new(&mut kind);
         let sel = std::mem::take(&mut d.sel);
         let mut part = None;
@@ -1059,7 +1061,7 @@ impl App {
         }
         let old = d.design.model.clone();
         let id = d.design.model.push(kind.clone());
-        d.open_form(Form::new(id, true, kind, part, true, old));
+        d.open_form(Form::new(id, true, kind, part, !fixed, old));
     }
     /// Öffnet einen vorhandenen Schritt; so lange zeigt die Ansicht den Stand direkt danach.
     pub fn form_edit(&mut self, id: u32) {
@@ -1205,7 +1207,7 @@ pub fn kind_name(k: &Kind) -> &'static str {
     let n = Kind::NAMES[k.index()];
     loc(if de() { n.1 } else { n.2 })
 }
-fn ops() -> [(Op, &'static str, Icon); 4] {
+pub(super) fn ops() -> [(Op, &'static str, Icon); 4] {
     [(Op::New, t("Neuer Körper", "New body"), Icon::New), (Op::Join, t("Verbinden", "Join"), Icon::AddTo), (Op::Cut, t("Ausschneiden", "Cut"), Icon::Subtract), (Op::Intersect, t("Schnittmenge", "Intersect"), Icon::Intersect)]
 }
 pub fn plane_name(p: &PlaneRef) -> &'static str {
@@ -1329,7 +1331,7 @@ pub fn auto_op(f: &mut Form, st: &State) {
     }
 }
 
-fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64, f64, usize)>) {
+pub(super) fn kind_ui(ui: &mut Ui, f: &mut Form, v: &Vars, st: &State, st_weld: Option<(f64, f64, usize)>) {
     let fo = &mut f.focus;
     let mm = "mm";
     match &mut f.kind {

@@ -481,3 +481,57 @@ fn a_building_over_mcp() {
     }
     assert_eq!(call(&mut s, "set_building", json!({"model": m, "rooms": [{"at": [90000, 0, 0], "name": "x"}]}))["isError"], true);
 }
+
+#[test]
+fn steps_are_arranged_over_mcp() {
+    dir();
+    let mut s = Server::default();
+    let m = ok(&mut s, "new_model", json!({}))["model"].clone();
+    let cube = |x: f64| json!({"type": "primitive", "shape": "box", "on": "xy", "at": [x, 0, 0], "size": [10, 10, 10], "op": "new"});
+    for x in [0.0, 20.0, 40.0] {
+        ok(&mut s, "add_feature", json!({"model": m, "feature": cube(x)}));
+    }
+    let v = ok(&mut s, "add_feature", json!({"model": m, "feature": {"type": "fillet", "edges": [{"at": [0, 5, 10]}], "r": 2}}));
+    let order = |v: &Value| v["steps"].as_array().unwrap().iter().map(|s| s["step"].as_u64().unwrap()).collect::<Vec<_>>();
+    let id = order(&v);
+    let go = |s: &mut Server, v: Value| {
+        let mut a = json!({"model": m});
+        a.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        call(s, "arrange_steps", a)
+    };
+    let look = |s: &mut Server| ok(s, "describe_model", json!({"model": m, "details": true}));
+    go(&mut s, json!({"step_numbers": [id[2]], "after": 0, "color": "#ff8800"}));
+    go(&mut s, json!({"step_numbers": [id[0], id[1]], "group": "Base"}));
+    let v = look(&mut s);
+    assert_eq!(order(&v), [id[2], id[0], id[1], id[3]]);
+    assert_eq!((&v["steps"][0]["color"], &v["steps"][1]["group"], &v["steps"][3]["needs"]), (&json!("#ff8800"), &json!("Base"), &json!([id[0]])), "{v}");
+    // Vor seine Grundlage kommt nichts, und gelöscht wird nichts unbemerkt.
+    for a in [json!({"step_numbers": [id[3]], "after": 0}), json!({"step_numbers": [id[0]], "delete": true}), json!({"step_numbers": [99], "after": 0}), json!({"step_numbers": []})] {
+        assert_eq!(go(&mut s, a)["isError"], true);
+    }
+    assert_eq!(look(&mut s)["steps"], v["steps"]);
+    go(&mut s, json!({"step_numbers": [id[2]], "group": "Base", "suppress": true}));
+    let v = look(&mut s);
+    assert_eq!((v["bodies"].as_array().unwrap().len(), v["steps"].as_array().unwrap().iter().filter(|s| s["group"] == "Base").count()), (2, 3), "{v}");
+    go(&mut s, json!({"step_numbers": [id[1]], "copy": true}));
+    assert_eq!(look(&mut s)["steps"].as_array().unwrap().len(), 5);
+    go(&mut s, json!({"step_numbers": [id[0]], "delete": true, "dependents": true}));
+    assert_eq!(look(&mut s)["steps"].as_array().unwrap().len(), 3);
+}
+
+/// Ein Werkzeug mit ungültigem Schema lehnen viele Dienste ganz ab.
+#[test]
+fn every_tool_schema_is_valid() {
+    fn walk(v: &Value, tool: &str) {
+        let good = |t: &Value| matches!(t.as_str(), Some("string" | "number" | "integer" | "boolean" | "object" | "array" | "null"));
+        let t = &v["type"];
+        assert!(good(t) || t.as_array().is_some_and(|l| l.iter().all(good)), "{tool}: {v}");
+        v["properties"].as_object().into_iter().flatten().for_each(|(k, p)| walk(p, &format!("{tool}.{k}")));
+        if !v["items"].is_null() {
+            walk(&v["items"], tool);
+        }
+    }
+    let l = pixelflop::mcp::tools();
+    assert_eq!(l.len(), 67);
+    l.iter().for_each(|t| walk(&t["inputSchema"], t["name"].as_str().unwrap()));
+}
